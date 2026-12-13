@@ -75,11 +75,11 @@ explicitly explained in the commit message).
 - `lean-toolchain` ⇄ `formalization.yaml` (`toolchain.lean`) ⇄ `README.md` & `README.zh-CN.md`
 - Every `FermixFormal/*.lean` module ⇄ `FermixFormalCore.lean` (import-reachable) ⇄
   `AuditAxioms.lean` (`#print axioms`) ⇄ `SpecCheck.lean` (`rfl`/`exact` lock) ⇄
-  `README.md` ⇄ `formalization.yaml` (`modules:`)
+  `README.md` & `README.zh-CN.md` ⇄ `formalization.yaml` (`modules:`)
 - `comparator.json` (`theorem_names`) ⇄ `Challenge.lean` ⇄ `FermixFormal/Basic.lean` ⇄
   `AuditAxioms.lean`
 - Core CI workflows & scripts ⇄ `formalization.yaml` (and every GitHub Action `uses:` must
-  pin a 40-char commit SHA)
+  pin a 40-char (SHA-1) or 64-char (SHA-256) commit SHA)
 
 ## 7. Proof Style
 

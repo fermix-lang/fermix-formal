@@ -27,3 +27,6 @@ jobs:
 
       - name: SSOT gate
         run: python3 scripts/verify_ssot.py
+
+      - name: SSOT unit tests
+        run: python3 -m unittest discover -s tests -v

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,24 @@ class VerifySsotShaPinTests(unittest.TestCase):
             "actions/checkout",
         ):
             self.assertIsNone(ssot.SHA_PIN_RE.match(bad), f"expected rejection for {bad}")
+
+    def test_doc_governance_invariants_rejects_stale_sha40_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "AGENTS.md").write_text("Pin a 40-char commit SHA.\n", encoding="utf-8")
+            (tmp / "README.zh-CN.md").write_text("锁定 40 位 SHA。\n", encoding="utf-8")
+            errors = ssot.check_doc_governance_invariants(tmp)
+            self.assertEqual(len(errors), 2)
+
+            (tmp / "AGENTS.md").write_text(
+                "Pin a 40-char (SHA-1) or 64-char (SHA-256) commit SHA.\n",
+                encoding="utf-8",
+            )
+            (tmp / "README.zh-CN.md").write_text(
+                "锁定 40 位（SHA-1）/ 64 位（SHA-256）SHA。\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(ssot.check_doc_governance_invariants(tmp), [])
 
     def test_verify_ssot_passes_on_workspace(self) -> None:
         ssot.failures.clear()

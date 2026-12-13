@@ -44,14 +44,14 @@ the compiler MUST enforce five orthogonal invariants:
 Auditing `bootstrap/stage1/src/checker.fmx` and `crates/fermix-check/src/interval.rs` against the
 theorems above uncovered **six concrete gaps** (four already backed by machine-checked Lean 4 counterexamples):
 
-| Priority | Gap ID | Compiler Location | What Is Currently Missing / Unsound | Machine-Checked Witness |
-| :--- | :--- | :--- | :--- | :--- |
-| **P0** | **G1** | `bootstrap/stage1/src/checker.fmx:459-535` | `check_call_inout_args` only checks `inout × inout` overlap; `f(inout x, x)` (`inout × let`), method receivers `x.m(inout x)`, and dynamic array index overlap `f(inout a[i], inout a[j])` pass unchecked. | `stage1_inout_only_misses_rw_alias` |
-| **P0** | **G2** | `bootstrap/stage1/src/checker.fmx:959-1010` | `while` / `for` bodies are checked in a **single pass** without a loop-invariant fixpoint: moving an outer variable via `sink x` inside a loop produces **no `E1002`** and causes UAM / double-free on iteration 2. Also missing conditional drop-flags for `maybeMoved` branches and non-Copy `Drop` duplication prevention (`let y = x`). | `single_pass_while_unsound_witness` |
-| **P0** | **G3** | `crates/fermix-check/src/interval.rs:85-133` | `add`/`sub`/`mul`/`neg` use unbounded `i128` saturating arithmetic without `[I64_MIN, I64_MAX]` wraparound widening; under `-fwrapv` (`ADR-12`), `[1, I64_MAX] + [1, 1]` is falsely proven `> 0` even though `I64_MAX + 1 = I64_MIN < 0`. Also Stage-1 lacks the interval domain entirely. | `unbounded_add_unsound_under_fwrapv` |
-| **P0** | **G4** | `bootstrap/stage1/src/checker.fmx:272-335, 1121-1398` | (a) `using(Mem)`, `using(Asm)`, and `using(Spawn)` are NOT propagated transitively across user-defined helper calls (only `FFI` is propagated, and `Spawn` only matches a hardcoded callee allowlist); (b) `check_concurrency_and_spawn` only scans `struct` declarations for non-`Send` fields, missing `enum` payloads carrying `*T`/`*var T`; (c) `check_spawn_block` only records local types when explicitly annotated (`let x: T = ...`), bypassing `E5001` on type-inferred bindings or temporary call expressions. | `enum_raw_ptr_not_send`, `capability_confinement` |
-| **P1** | **G5** | `bootstrap/stage1/src/checker.fmx:1436-1445` | Stage-1 does not yet implement `E1001` (bare ref in struct), `E1004` (`inout`/`subscript` escape), `E1009` (`yield` placement/mode), `E2005` (`@must_use`), or `E3001`/`E3002` (`UninitBuf`). | `projection_never_dangles`, `yield_mode_consistent` |
-| **P1** | **G6** | `bootstrap/stage1/src/checker.fmx` (architecture) | Stage-1 currently runs token-level scans rather than typed HIR/MIR passes. Soundness of `G1`–`G5` ultimately requires migrating Stage-1 semantic checking onto a typed HIR with resolved symbols, inferred types, and CFG basic blocks. | Entire `FermixFormalCore` assumes typed AST/HIR |
+| Priority | Gap ID | Status (`fermix` `main`) | Compiler Location | Audited Defect & Resolution | Machine-Checked Witness |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **P0** | **G1** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx` | `check_call_inout_args` previously only checked `inout × inout` overlap; upgraded to full place-prefix overlap (`inout × let`, method receivers `x.m(inout x)`, and unproven array index overlap `f(inout a[i], inout a[j])` rejected with `E1003`). | `stage1_inout_only_misses_rw_alias` |
+| **P0** | **G2** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx`, `emit_c23.fmx` | `while` / `for` bodies previously ran a single pass; upgraded to 2-pass loop fixpoint, `Drop` shallow-copy rejection (`E1002`), and C23 runtime drop flags (`_fmx_drop_*`) for `maybeMoved` branches. | `single_pass_while_unsound_witness` |
+| **P0** | **G3** | **Partial** (Stage-0 **closed** in PR #37, `4934c72`; Stage-1 **open**) | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` now widen conservatively to `Top` on `[I64_MIN, I64_MAX]` wraparound under `-fwrapv`. Porting the verified `BitVec 64` interval domain into Stage-1 remains open. | `unbounded_add_unsound_under_fwrapv` |
+| **P0** | **G4** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx`, `prescan.fmx` | All 4 capabilities (`FFI`, `Mem`, `Asm`, `Spawn`) now propagate across the user call graph; non-`Send` fixpoint scans `enum` payloads and nested arrays/slices; `check_spawn_block` resolves inferred local and call-expression return types (`CTX_FN_RETS`). | `enum_raw_ptr_not_send`, `capability_confinement` |
+| **P1** | **G5** | **Open** | `bootstrap/stage1/src/checker.fmx` | Stage-1 does not yet implement `E1001` (bare ref in struct), `E1004` (`inout`/`subscript` escape), `E1009` (`yield` placement/mode), `E2005` (`@must_use`), or `E3001`/`E3002` (`UninitBuf`). | `projection_never_dangles`, `yield_mode_consistent` |
+| **P1** | **G6** | **Open** | `bootstrap/stage1/src/checker.fmx` (architecture) | Stage-1 currently runs token-level scans rather than typed HIR/MIR passes. Full soundness of `G5` and future passes requires migrating Stage-1 semantic checking onto a typed HIR with resolved symbols, inferred types, and CFG basic blocks. | Entire `FermixFormalCore` assumes typed AST/HIR |
 
 ---
 
@@ -65,14 +65,13 @@ theorems above uncovered **six concrete gaps** (four already backed by machine-c
 
 ### Phase 2 — Close P0 Soundness Gaps in Compiler + Deepen Formal Model (v0.2)
 - **In `fermix-lang/fermix`**:
-  - Fix **G1**: Reject `inout × let`, `inout × sink`, receiver aliasing, and same-array `inout a[i]`/`inout a[j]` (unless proven `i ≠ j`).
-  - Fix **G2**: Implement 2-pass / fixpoint loop move checking in Stage-1, emit C23 drop-flags for `maybeMoved` locals, and forbid implicit bitwise copies of `Drop` structs (`let y = x` must require `sink` or `.clone()`).
-  - Fix **G3**: Add `[I64_MIN, I64_MAX]` wraparound widening to `add`/`sub`/`mul`/`neg` in `interval.rs` (and port the verified `BitVec 64` interval domain into Stage-1).
-  - Fix **G4**: Propagate ALL capabilities (`FFI`/`Mem`/`Asm`/`Spawn`) across the full call graph; scan `enum` payloads in non-`Send` fixpoint; resolve inferred types in `E5001`.
+  - [x] **G1** (`PR #42`, `d72a325`): Reject `inout × let`, `inout × sink`, receiver aliasing, and unproven same-array `inout a[i]`/`inout a[j]` overlaps with `E1003`.
+  - [x] **G2** (`PR #42`, `d72a325`): Implemented 2-pass loop `sink` fixpoint in Stage-1, C23 runtime drop flags (`_fmx_drop_*`) for `maybeMoved` locals, and `Drop` shallow-copy rejection (`E1002`).
+  - [ ] **G3** (Stage-0 **done** in `PR #37`, `4934c72`): `[I64_MIN, I64_MAX]` wraparound widening landed in `interval.rs`; porting the verified `BitVec 64` interval domain into Stage-1 remains open.
+  - [x] **G4** (`PR #42`, `d72a325`): Propagated all capabilities (`FFI`/`Mem`/`Asm`/`Spawn`) across the user call graph, added `enum` payloads to the non-`Send` fixpoint, and wired inferred-type resolution in `E5001`.
 - **In `fermix-lang/fermix-formal`**:
-  - Formalize array-element disjointness (`a[i]` vs `a[j]` when `i ≠ j`), partial struct field moves, and `Drop` linearity (`let y = x` on `needsDrop = true`).
-  - Formalize `sub`, `mul`, `neg`, and `shr` wrap-aware transfer functions on `BitVec 64`.
-  - Formalize `UninitBuf` initialization state machine (`E3001`/`E3002`).
+  - [x] Formalized `sub`, `mul`, and `neg` wrap-aware transfer functions + `checked_*`/`saturating_*` specs on `BitVec 64` (`FermixFormal/Interval.lean`), multi-cap `raw(S)` & `raw(Mem)` intrinsic confinement (`Capabilities.lean`), definition-site generics (`Generics.lean`), `"FMX1"` VWT evolution & destructor safety (`ResilientABI.lean`), and `emit-lean` (`EmitLean.lean`).
+  - [ ] Formalize array-element disjointness (`a[i]` vs `a[j]` when `i ≠ j`), partial struct field moves, `Drop` linearity (`let y = x` on `needsDrop = true`), `shr`, and `UninitBuf` initialization state machine (`E3001`/`E3002`).
 
 ### Phase 3 — Typed HIR Checker, `subscript`/`yield`, and Verified Contract Export (v0.3)
 - **In `fermix-lang/fermix`**:

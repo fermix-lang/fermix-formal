@@ -39,14 +39,14 @@
 
 对照上述定理逐行审计 `bootstrap/stage1/src/checker.fmx` 与 `crates/fermix-check/src/interval.rs`，发现 **6 个可立即转化为开发任务的真实缺口**（其中 4 个已在本仓给出机器校验反例）：
 
-| 优先级 | 编号 | 编译器位置 | 当前实现缺失 / 不可靠之处 | 对应 Lean 4 反例/定理 |
-| :--- | :--- | :--- | :--- | :--- |
-| **P0** | **G1** | `bootstrap/stage1/src/checker.fmx:459-535` | `check_call_inout_args` 只查 `inout × inout` 重叠，漏查 **`inout × let` 读写别名**（如 `f(inout x, x)`）、方法接收者 `x.m(inout x)` 以及数组动态下标别名 `f(inout a[i], inout a[j])`。 | `stage1_inout_only_misses_rw_alias` |
-| **P0** | **G2** | `bootstrap/stage1/src/checker.fmx:959-1010` | `while` / `for` 循环体只做**单遍扫描**，未做循环不动点检查：循环内 `sink x` 移走外层变量不会报 `E1002`，第 2 轮迭代直接 UAM / 双重释放；另缺 `maybeMoved` 分支动态 drop flag 及 `Drop` 类型防隐式浅拷贝（`let y = x`）检查。 | `single_pass_while_unsound_witness` |
-| **P0** | **G3** | `crates/fermix-check/src/interval.rs:85-133` | `add`/`sub`/`mul`/`neg` 使用无界 `i128` 饱和算术，未对 `[I64_MIN, I64_MAX]` 做回绕扩宽；在 `-fwrapv`（ADR-12）下，`[1, I64_MAX] + [1, 1]` 会被误证为 `> 0`，但运行时 `I64_MAX + 1 = I64_MIN < 0`！且 Stage-1 尚未移植区间域。 | `unbounded_add_unsound_under_fwrapv` |
-| **P0** | **G4** | `bootstrap/stage1/src/checker.fmx:272-335, 1121-1398` | (a) `using(Mem)` / `using(Asm)` / `using(Spawn)` 未沿调用图传递（目前只传递了 `FFI`，`Spawn` 仅匹配硬编码函数名）；(b) 非 `Send` 不动点仅扫描 `struct`，**漏扫 `enum` 载荷里的 `*T`/`*var T`**；(c) `check_spawn_block` 仅记录显式标注类型 `: Type` 的局部变量，类型推导变量或临时表达式调用可绕过 `E5001`。 | `enum_raw_ptr_not_send`、`capability_confinement` |
-| **P1** | **G5** | `bootstrap/stage1/src/checker.fmx:1436-1445` | Stage-1 尚未实现 `E1001`（结构体存裸引用）、`E1004`（`inout`/`subscript` 逃逸）、`E1009`（`yield` 位置与模式）、`E2005`（`@must_use`）与 `E3001`/`E3002`（`UninitBuf` 初始化追踪）。 | `projection_never_dangles`、`yield_mode_consistent` |
-| **P1** | **G6** | `bootstrap/stage1/src/checker.fmx`（架构层） | Stage-1 目前基于词法 Token 流扫描而非带类型 HIR/CFG；要彻底闭环 `G1`–`G5`，必须把 Stage-1 语义检查升级到带符号解析、类型推导与基本块 CFG 的 Typed HIR 层。 | 整个 `FermixFormalCore` 以 Typed AST/HIR 为前提 |
+| 优先级 | 编号 | 当前状态（`fermix` `main`） | 编译器位置 | 审计缺陷与闭环进展 | 对应 Lean 4 反例/定理 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **P0** | **G1** | **已闭环**（`fermix` PR #42，`d72a325`） | `bootstrap/stage1/src/checker.fmx` | `check_call_inout_args` 已升级为完整路径前缀重叠校验，拦截 `inout × let`、方法接收者 `x.m(inout x)` 及未证明不等的数组下标重叠（报 `E1003`）。 | `stage1_inout_only_misses_rw_alias` |
+| **P0** | **G2** | **已闭环**（`fermix` PR #42，`d72a325`） | `bootstrap/stage1/src/checker.fmx`、`emit_c23.fmx` | `while` / `for` 循环体已升级为二遍不动点检查，禁止 `Drop` 类型隐式浅拷贝（`E1002`），并为 `maybeMoved` 分支发射 C23 运行时析构标志（`_fmx_drop_*`）。 | `single_pass_while_unsound_witness` |
+| **P0** | **G3** | **部分闭环**（Stage-0 已于 PR #37 / `4934c72` **闭环**；Stage-1 **待办**） | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` 已在 `-fwrapv` 下加入 `[I64_MIN, I64_MAX]` 回绕保守扩宽至 `Top`；将已证可靠的 `BitVec 64` 区间域移植至 Stage-1 仍待办。 | `unbounded_add_unsound_under_fwrapv` |
+| **P0** | **G4** | **已闭环**（`fermix` PR #42，`d72a325`） | `bootstrap/stage1/src/checker.fmx`、`prescan.fmx` | 全部四类能力（`FFI`/`Mem`/`Asm`/`Spawn`）已沿用户调用图传递校验；非 `Send` 不动点已覆盖 `enum` 载荷与嵌套数组/切片；`check_spawn_block` 已接入类型推导与函数返回类型表（`CTX_FN_RETS`）。 | `enum_raw_ptr_not_send`、`capability_confinement` |
+| **P1** | **G5** | **待办** | `bootstrap/stage1/src/checker.fmx` | Stage-1 尚未实现 `E1001`（结构体存裸引用）、`E1004`（`inout`/`subscript` 逃逸）、`E1009`（`yield` 位置与模式）、`E2005`（`@must_use`）与 `E3001`/`E3002`（`UninitBuf` 初始化追踪）。 | `projection_never_dangles`、`yield_mode_consistent` |
+| **P1** | **G6** | **待办** | `bootstrap/stage1/src/checker.fmx`（架构层） | Stage-1 目前基于词法 Token 流扫描而非带类型 HIR/CFG；要彻底闭环 `G5` 及后续分析，需把 Stage-1 语义检查升级到带符号解析、类型推导与基本块 CFG 的 Typed HIR 层。 | 整个 `FermixFormalCore` 以 Typed AST/HIR 为前提 |
 
 ---
 
@@ -60,14 +60,13 @@
 
 ### Phase 2 — 修复编译器 P0 缺口 & 深化形式化模型（v0.2）
 - **`fermix-lang/fermix` 侧**：
-  - 修复 **G1**：补齐 `inout × let` / `inout × sink`、方法接收者与数组下标别名检查。
-  - 修复 **G2**：Stage-1 循环 `sink` 检查改为不动点/二遍校验；C23 代码生成为 `maybeMoved` 局部 `Drop` 变量补齐 drop flag；禁止 `Drop` 结构体隐式按位拷贝。
-  - 修复 **G3**：为 `interval.rs` 算术运算加上 `[I64_MIN, I64_MAX]` 回绕守卫，并将该已证可靠的 `BitVec 64` 区间域移植至 Stage-1。
-  - 修复 **G4**：全能力（`FFI`/`Mem`/`Asm`/`Spawn`）调用图传递；非 `Send` 不动点覆盖 `enum`；`E5001` 接入真实类型推导结果。
+  - [x] **G1**（`PR #42`，`d72a325`）：补齐 `inout × let` / `inout × sink`、方法接收者与数组下标别名检查（`E1003`）。
+  - [x] **G2**（`PR #42`，`d72a325`）：Stage-1 循环 `sink` 升级为二遍不动点校验；C23 代码生成补齐 `maybeMoved` 运行时 drop flag（`_fmx_drop_*`）并禁止 `Drop` 隐式浅拷贝（`E1002`）。
+  - [ ] **G3**（Stage-0 已于 `PR #37` / `4934c72` **完成**）：`interval.rs` 算术运算已加 `[I64_MIN, I64_MAX]` 回绕守卫；将已证可靠的 `BitVec 64` 区间域移植至 Stage-1 仍待办。
+  - [x] **G4**（`PR #42`，`d72a325`）：全能力（`FFI`/`Mem`/`Asm`/`Spawn`）调用图传递、非 `Send` 不动点覆盖 `enum` 载荷及 `E5001` 推导类型校验均已闭环。
 - **`fermix-lang/fermix-formal` 侧**：
-  - 形式化数组元素不相交性（`i ≠ j → a[i] ⊥ a[j]`）、结构体字段级局部 `sink` 移动，以及 `needsDrop` 线性防拷贝语义。
-  - 补齐 `sub`/`mul`/`neg`/`shr` 的 `BitVec 64` 回绕守卫定理。
-  - 形式化 `UninitBuf` 初始化状态机（`E3001`/`E3002`）。
+  - [x] 已补齐 `sub`/`mul`/`neg` 回绕守卫与 `checked_*`/`saturating_*` 规约（`FermixFormal/Interval.lean`）、多能力 `raw(S)` 与 `raw(Mem)` 隔离（`Capabilities.lean`）、定义点泛型（`Generics.lean`）、`"FMX1"` 弹性 VWT 演进与析构安全（`ResilientABI.lean`）及 `emit-lean` 导出契约（`EmitLean.lean`）。
+  - [ ] 形式化数组元素不相交性（`i ≠ j → a[i] ⊥ a[j]`）、结构体字段级局部 `sink` 移动、`needsDrop` 线性防拷贝语义、`shr` 及 `UninitBuf` 初始化状态机（`E3001`/`E3002`）。
 
 ### Phase 3 — Typed HIR 检查器、`subscript`/`yield` 与证明义务导出（v0.3）
 - **`fermix-lang/fermix` 侧**：
