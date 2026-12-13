@@ -108,6 +108,53 @@ example (a b : Interval) (x y : I64) (hx : a.contains x) (hy : b.contains y) :
     (a.addWrapSound b).contains (x + y) :=
   FermixFormal.Interval.add_wrap_sound a b x y hx hy
 
+example (a b : Interval) (x y : I64) (hx : a.contains x) (hy : b.contains y) :
+    (a.subWrapSound b).contains (x - y) :=
+  FermixFormal.Interval.sub_wrap_sound a b x y hx hy
+
+example (a b : Interval) (x y : I64) (hx : a.contains x) (hy : b.contains y) :
+    (a.mulWrapSound b).contains (x * y) :=
+  FermixFormal.Interval.mul_wrap_sound a b x y hx hy
+
+example (a : Interval) (x : I64) (hx : a.contains x) :
+    a.negWrapSound.contains (-x) :=
+  FermixFormal.Interval.neg_wrap_sound a x hx
+
+example : (Interval.const I64_MIN).negWrapSound = Interval.top := by decide
+
+example (x y : I64) :
+    (∀ r, checkedAdd x y = some r →
+      r.toInt = x.toInt + y.toInt ∧ I64_MIN ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt ≤ I64_MAX) ∧
+    (checkedAdd x y = none ↔ x.toInt + y.toInt < I64_MIN ∨ x.toInt + y.toInt > I64_MAX) :=
+  FermixFormal.Interval.checked_add_spec x y
+
+example (x y : I64) :
+    (∀ r, checkedSub x y = some r →
+      r.toInt = x.toInt - y.toInt ∧ I64_MIN ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt ≤ I64_MAX) ∧
+    (checkedSub x y = none ↔ x.toInt - y.toInt < I64_MIN ∨ x.toInt - y.toInt > I64_MAX) :=
+  FermixFormal.Interval.checked_sub_spec x y
+
+example (x y : I64) :
+    (∀ r, checkedMul x y = some r →
+      r.toInt = x.toInt * y.toInt ∧ I64_MIN ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt ≤ I64_MAX) ∧
+    (checkedMul x y = none ↔ x.toInt * y.toInt < I64_MIN ∨ x.toInt * y.toInt > I64_MAX) :=
+  FermixFormal.Interval.checked_mul_spec x y
+
+example (x y : I64) :
+    (saturatingAdd x y).toInt = max I64_MIN (min I64_MAX (x.toInt + y.toInt)) :=
+  FermixFormal.Interval.saturating_add_spec x y
+
+example (x y : I64) :
+    (saturatingSub x y).toInt = max I64_MIN (min I64_MAX (x.toInt - y.toInt)) :=
+  FermixFormal.Interval.saturating_sub_spec x y
+
+example (x y : I64) :
+    (saturatingMul x y).toInt = max I64_MIN (min I64_MAX (x.toInt * y.toInt)) :=
+  FermixFormal.Interval.saturating_mul_spec x y
+
+example : checkedAdd (BitVec.ofInt 64 I64_MAX) (BitVec.ofInt 64 1) = none := by decide
+example : saturatingAdd (BitVec.ofInt 64 I64_MAX) (BitVec.ofInt 64 1) = BitVec.ofInt 64 I64_MAX := by decide
+
 example :
     let x : I64 := BitVec.ofInt 64 I64_MAX
     let y : I64 := BitVec.ofInt 64 1
@@ -153,6 +200,20 @@ example {st : ConcState} (hinv : DisjointOwned st)
     t1 = t2 :=
   FermixFormal.Capabilities.disjoint_owned_no_cross_thread_alias hinv h1 h2
 
+example {P : MultiCapProgram} (hwf : MultiCapsWellFormed P)
+    {f g : FnId} (hreach : MultiCallsReach P f g) {S : CapSet} (hblk : S ∈ (P g).rawBlocks) :
+    ∀ c ∈ S, c ∈ (P f).caps :=
+  FermixFormal.Capabilities.multi_cap_confinement hwf hreach hblk
+
+example {P : IntrinsicProgram} (hwf : IntrinsicProgWellFormed P)
+    {f g : FnId} (hnomem : Cap.mem ∉ (P f).caps)
+    (hreach : IntrinsicCallsReach P f g) {op : ExprOp} (hop : op ∈ (P g).ops) :
+    op.forgesRawPtrOrMMIO = false :=
+  FermixFormal.Capabilities.pure_safe_no_raw_ptr_or_mmio hwf hnomem hreach hop
+
+example : (ExprOp.memIntrinsic .intToPtr).requiredCaps = [.mem] := rfl
+example : (ExprOp.safeCastIntToInt).forgesRawPtrOrMMIO = false := rfl
+
 end SpecCheck.Capabilities
 
 /-! ## `FermixFormal.Projection` -/
@@ -178,6 +239,87 @@ example {sc sc' : ScopeState} {op : ScopeOp}
 
 end SpecCheck.Projection
 
+/-! ## `FermixFormal.Generics` -/
+
+namespace SpecCheck.Generics
+
+open FermixFormal
+open FermixFormal.Generics
+
+example (p : TypeParamId) (σ : TypeParamId → ConcreteTyId) :
+    (IfaceTy.selfTy.instParam p).subst σ = IfaceTy.selfTy.instConcrete (σ p) := rfl
+
+example {ifaces : InterfaceTable} {impls : ImplRegistry} {bounds : List GenericBound}
+    {Γ : VarId → GenTy} {e : GenExpr} {ty : GenTy}
+    (hchk : CheckGenExpr ifaces bounds Γ e ty)
+    {σ : TypeParamId → ConcreteTyId}
+    (hconf : ∀ b ∈ bounds, Conforms ifaces impls (σ b.param) b.iface) :
+    CheckMonoExpr impls (fun x => (Γ x).subst σ) e (ty.subst σ) :=
+  FermixFormal.Generics.definition_site_generic_soundness hchk hconf
+
+end SpecCheck.Generics
+
+/-! ## `FermixFormal.ResilientABI` -/
+
+namespace SpecCheck.ResilientABI
+
+open FermixFormal
+open FermixFormal.ResilientABI
+
+example : FMX1_MAGIC = 0x31584D46#32 := rfl
+
+example {v1 v2 : VWT} {clientFields : List FieldId}
+    (hevo : ABICompatibleEvolution v1 v2 clientFields)
+    {fid : FieldId} {sz : Nat}
+    (hmem : fid ∈ clientFields) (hsz1 : v1.fieldSize fid = some sz) :
+    ∃ off2,
+      v2.fieldOffset fid = some off2 ∧
+      v2.fieldSize fid = some sz ∧
+      off2 + sz ≤ v2.size ∧
+      (∀ fid' off2' sz',
+        fid' ≠ fid →
+        v2.fieldOffset fid' = some off2' →
+        v2.fieldSize fid' = some sz' →
+        off2 + sz ≤ off2' ∨ off2' + sz' ≤ off2) :=
+  FermixFormal.ResilientABI.vwt_evolution_field_access_safe hevo hmem hsz1
+
+example {v : VWT} (hv : VWTValid v) (hd : v.hasDestructor = true) :
+    ∃ sym, v.destroySymbol = some sym :=
+  FermixFormal.ResilientABI.vwt_evolution_destructor_safe hv hd
+
+example : ABICompatibleEvolution exampleVWTv1 exampleVWTv2 [0, 1] :=
+  FermixFormal.ResilientABI.vwt_reorder_and_add_field_safe
+
+end SpecCheck.ResilientABI
+
+/-! ## `FermixFormal.EmitLean` -/
+
+namespace SpecCheck.EmitLean
+
+open FermixFormal
+open FermixFormal.EmitLean
+
+example : OBLIGATION_SCHEMA_VERSION = "fmx-lean-v1" := rfl
+example : NeedsExport .unknown = true := by decide
+example : NeedsExport .proven = false := by decide
+
+example {ob : ProofObligation} (hdis : ObligationHolds ob)
+    {ρ : VarId → Interval.I64} (henv : EnvSatisfies ob.hyps ρ) :
+    ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = true :=
+  FermixFormal.EmitLean.emit_lean_discharge_sound hdis henv
+
+example {ob : ProofObligation} {ivL ivR : Interval.Interval}
+    (hl : ⟨ob.lhs, ivL⟩ ∈ ob.hyps) (hr : ⟨ob.rhs, ivR⟩ ∈ ob.hyps)
+    (hprov : Interval.evalCmp ob.op ivL ivR = .proven) :
+    ObligationHolds ob :=
+  FermixFormal.EmitLean.emit_lean_proven_implies_obligation_holds hl hr hprov
+
+example :
+    NeedsExport (Interval.evalCmp .lt (Interval.Interval.range 0 10) (Interval.Interval.range 5 15)) = true :=
+  FermixFormal.EmitLean.emit_lean_unknown_needs_export
+
+end SpecCheck.EmitLean
+
 /-! ## `FermixFormal.Basic` (Advertised Surface Lock) -/
 
 namespace SpecCheck.Basic
@@ -189,5 +331,10 @@ example (t : Ty) (h : t.isSend = true) : t.containsRawPtr = false :=
 example (x c : Interval.I64) (hc : 0 ≤ c.toInt) :
     0 ≤ (x &&& c).toInt ∧ (x &&& c).toInt ≤ c.toInt :=
   FermixFormal.bit_and_nonneg_sound x c hc
+example (a b : Interval.Interval) (x y : Interval.I64) (hx : a.contains x) (hy : b.contains y) :
+    (a.mulWrapSound b).contains (x * y) :=
+  FermixFormal.mul_wrap_sound a b x y hx hy
+example : ResilientABI.ABICompatibleEvolution ResilientABI.exampleVWTv1 ResilientABI.exampleVWTv2 [0, 1] :=
+  FermixFormal.vwt_reorder_and_add_field_safe
 
 end SpecCheck.Basic

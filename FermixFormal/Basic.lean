@@ -3,6 +3,9 @@ import FermixFormal.MVS
 import FermixFormal.Interval
 import FermixFormal.Capabilities
 import FermixFormal.Projection
+import FermixFormal.Generics
+import FermixFormal.ResilientABI
+import FermixFormal.EmitLean
 
 /-!
 # `FermixFormal.Basic` — Advertised theorem surface matching `Challenge.lean`
@@ -120,5 +123,144 @@ theorem projection_never_dangles {sc sc' : Projection.ScopeState} {op : Projecti
     (hlive : Projection.ProjectionsLive sc) (hstep : Projection.stepScope sc op = some sc') :
     Projection.ProjectionsLive sc' :=
   Projection.projection_never_dangles hlive hstep
+
+/-- Theorem 16 (F1 `-fwrapv` Subtraction): Wrap-guarded subtraction is sound over `BitVec 64`. -/
+theorem sub_wrap_sound (a b : Interval.Interval) (x y : Interval.I64)
+    (hx : a.contains x) (hy : b.contains y) :
+    (a.subWrapSound b).contains (x - y) :=
+  Interval.sub_wrap_sound a b x y hx hy
+
+/-- Theorem 17 (F1 `-fwrapv` Multiplication): Wrap-guarded multiplication is sound over `BitVec 64`. -/
+theorem mul_wrap_sound (a b : Interval.Interval) (x y : Interval.I64)
+    (hx : a.contains x) (hy : b.contains y) :
+    (a.mulWrapSound b).contains (x * y) :=
+  Interval.mul_wrap_sound a b x y hx hy
+
+/-- Theorem 18 (F1 `-fwrapv` Negation): Wrap-guarded negation is sound over `BitVec 64`. -/
+theorem neg_wrap_sound (a : Interval.Interval) (x : Interval.I64) (hx : a.contains x) :
+    a.negWrapSound.contains (-x) :=
+  Interval.neg_wrap_sound a x hx
+
+/-- Theorem 19 (F1 `checked_add` Spec): Exact mathematical addition iff in `[I64_MIN, I64_MAX]`. -/
+theorem checked_add_spec (x y : Interval.I64) :
+    (∀ r, Interval.checkedAdd x y = some r →
+      r.toInt = x.toInt + y.toInt ∧
+      Interval.I64_MIN ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt ≤ Interval.I64_MAX) ∧
+    (Interval.checkedAdd x y = none ↔
+      x.toInt + y.toInt < Interval.I64_MIN ∨ x.toInt + y.toInt > Interval.I64_MAX) :=
+  Interval.checked_add_spec x y
+
+/-- Theorem 20 (F1 `checked_sub` Spec): Exact mathematical subtraction iff in `[I64_MIN, I64_MAX]`. -/
+theorem checked_sub_spec (x y : Interval.I64) :
+    (∀ r, Interval.checkedSub x y = some r →
+      r.toInt = x.toInt - y.toInt ∧
+      Interval.I64_MIN ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt ≤ Interval.I64_MAX) ∧
+    (Interval.checkedSub x y = none ↔
+      x.toInt - y.toInt < Interval.I64_MIN ∨ x.toInt - y.toInt > Interval.I64_MAX) :=
+  Interval.checked_sub_spec x y
+
+/-- Theorem 21 (F1 `checked_mul` Spec): Exact mathematical multiplication iff in `[I64_MIN, I64_MAX]`. -/
+theorem checked_mul_spec (x y : Interval.I64) :
+    (∀ r, Interval.checkedMul x y = some r →
+      r.toInt = x.toInt * y.toInt ∧
+      Interval.I64_MIN ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt ≤ Interval.I64_MAX) ∧
+    (Interval.checkedMul x y = none ↔
+      x.toInt * y.toInt < Interval.I64_MIN ∨ x.toInt * y.toInt > Interval.I64_MAX) :=
+  Interval.checked_mul_spec x y
+
+/-- Theorem 22 (F1 `saturating_add` Spec): Exact clamping to `[I64_MIN, I64_MAX]`. -/
+theorem saturating_add_spec (x y : Interval.I64) :
+    (Interval.saturatingAdd x y).toInt =
+      max Interval.I64_MIN (min Interval.I64_MAX (x.toInt + y.toInt)) :=
+  Interval.saturating_add_spec x y
+
+/-- Theorem 23 (F1 `saturating_sub` Spec): Exact clamping to `[I64_MIN, I64_MAX]`. -/
+theorem saturating_sub_spec (x y : Interval.I64) :
+    (Interval.saturatingSub x y).toInt =
+      max Interval.I64_MIN (min Interval.I64_MAX (x.toInt - y.toInt)) :=
+  Interval.saturating_sub_spec x y
+
+/-- Theorem 24 (F1 `saturating_mul` Spec): Exact clamping to `[I64_MIN, I64_MAX]`. -/
+theorem saturating_mul_spec (x y : Interval.I64) :
+    (Interval.saturatingMul x y).toInt =
+      max Interval.I64_MIN (min Interval.I64_MAX (x.toInt * y.toInt)) :=
+  Interval.saturating_mul_spec x y
+
+/-- Theorem 25 (F2 Multi-Cap `raw(S)` Confinement): Reachable `raw(S)` sets stay in caller caps. -/
+theorem multi_cap_confinement {P : Capabilities.MultiCapProgram}
+    (hwf : Capabilities.MultiCapsWellFormed P)
+    {f g : FnId} (hreach : Capabilities.MultiCallsReach P f g) {S : CapSet}
+    (hblk : S ∈ (P g).rawBlocks) :
+    ∀ c ∈ S, c ∈ (P f).caps :=
+  Capabilities.multi_cap_confinement hwf hreach hblk
+
+/-- Theorem 26 (F2 Raw Pointer & MMIO Confinement): Pure safe functions never forge raw pointers or MMIO. -/
+theorem pure_safe_no_raw_ptr_or_mmio {P : Capabilities.IntrinsicProgram}
+    (hwf : Capabilities.IntrinsicProgWellFormed P)
+    {f g : FnId} (hnomem : Cap.mem ∉ (P f).caps)
+    (hreach : Capabilities.IntrinsicCallsReach P f g) {op : Capabilities.ExprOp}
+    (hop : op ∈ (P g).ops) :
+    op.forgesRawPtrOrMMIO = false :=
+  Capabilities.pure_safe_no_raw_ptr_or_mmio hwf hnomem hreach hop
+
+/-- Theorem 27 (F3 ADR-02 Generic Bound Soundness): Definition-site checked generics monomorphize safely. -/
+theorem definition_site_generic_soundness
+    {ifaces : Generics.InterfaceTable} {impls : Generics.ImplRegistry}
+    {bounds : List Generics.GenericBound} {Γ : VarId → Generics.GenTy}
+    {e : Generics.GenExpr} {ty : Generics.GenTy}
+    (hchk : Generics.CheckGenExpr ifaces bounds Γ e ty)
+    {σ : Generics.TypeParamId → Generics.ConcreteTyId}
+    (hconf : ∀ b ∈ bounds, Generics.Conforms ifaces impls (σ b.param) b.iface) :
+    Generics.CheckMonoExpr impls (fun x => (Γ x).subst σ) e (ty.subst σ) :=
+  Generics.definition_site_generic_soundness hchk hconf
+
+/-- Theorem 28 (F3 `"FMX1"` VWT Layout-Evolution Safety): Reordered/extended VWT field access stays safe. -/
+theorem vwt_evolution_field_access_safe
+    {v1 v2 : ResilientABI.VWT} {clientFields : List FieldId}
+    (hevo : ResilientABI.ABICompatibleEvolution v1 v2 clientFields)
+    {fid : FieldId} {sz : Nat}
+    (hmem : fid ∈ clientFields) (hsz1 : v1.fieldSize fid = some sz) :
+    ∃ off2,
+      v2.fieldOffset fid = some off2 ∧
+      v2.fieldSize fid = some sz ∧
+      off2 + sz ≤ v2.size ∧
+      (∀ fid' off2' sz',
+        fid' ≠ fid →
+        v2.fieldOffset fid' = some off2' →
+        v2.fieldSize fid' = some sz' →
+        off2 + sz ≤ off2' ∨ off2' + sz' ≤ off2) :=
+  ResilientABI.vwt_evolution_field_access_safe hevo hmem hsz1
+
+/-- Theorem 29 (F3 `"FMX1"` VWT Destructor Safety): Valid VWT with destructor exposes a destroy symbol. -/
+theorem vwt_evolution_destructor_safe {v : ResilientABI.VWT}
+    (hv : ResilientABI.VWTValid v) (hd : v.hasDestructor = true) :
+    ∃ sym, v.destroySymbol = some sym :=
+  ResilientABI.vwt_evolution_destructor_safe hv hd
+
+/-- Theorem 30 (F3 `"FMX1"` Concrete Evolution Witness): Reordering + adding a field is ABI-compatible. -/
+theorem vwt_reorder_and_add_field_safe :
+    ResilientABI.ABICompatibleEvolution ResilientABI.exampleVWTv1 ResilientABI.exampleVWTv2 [0, 1] :=
+  ResilientABI.vwt_reorder_and_add_field_safe
+
+/-- Theorem 31 (F4 `fermix1 emit-lean` Discharge Soundness): Discharged obligations imply concrete truth. -/
+theorem emit_lean_discharge_sound {ob : EmitLean.ProofObligation}
+    (hdis : EmitLean.ObligationHolds ob)
+    {ρ : VarId → Interval.I64} (henv : EmitLean.EnvSatisfies ob.hyps ρ) :
+    ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = true :=
+  EmitLean.emit_lean_discharge_sound hdis henv
+
+/-- Theorem 32 (F4 `fermix1 emit-lean` Consistency): Compiler-proven contracts satisfy `ObligationHolds`. -/
+theorem emit_lean_proven_implies_obligation_holds
+    {ob : EmitLean.ProofObligation} {ivL ivR : Interval.Interval}
+    (hl : ⟨ob.lhs, ivL⟩ ∈ ob.hyps) (hr : ⟨ob.rhs, ivR⟩ ∈ ob.hyps)
+    (hprov : Interval.evalCmp ob.op ivL ivR = .proven) :
+    EmitLean.ObligationHolds ob :=
+  EmitLean.emit_lean_proven_implies_obligation_holds hl hr hprov
+
+/-- Theorem 33 (F4 `fermix1 emit-lean` Trigger Witness): Overlapping intervals trigger `Unknown` export. -/
+theorem emit_lean_unknown_needs_export :
+    EmitLean.NeedsExport
+      (Interval.evalCmp .lt (Interval.Interval.range 0 10) (Interval.Interval.range 5 15)) = true :=
+  EmitLean.emit_lean_unknown_needs_export
 
 end FermixFormal

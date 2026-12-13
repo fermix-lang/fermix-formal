@@ -309,6 +309,56 @@ def Interval.addWrapSound (a b : Interval) : Interval :=
         Interval.top
   | _, _, _, _ => Interval.top
 
+def Interval.subWrapSound (a b : Interval) : Interval :=
+  match a.lo, a.hi, b.lo, b.hi with
+  | some l1, some h1, some l2, some h2 =>
+      if I64_MIN ≤ l1 - h2 ∧ h1 - l2 ≤ I64_MAX then
+        ⟨some (l1 - h2), some (h1 - l2)⟩
+      else
+        Interval.top
+  | _, _, _, _ => Interval.top
+
+def Interval.mulWrapSound (a b : Interval) : Interval :=
+  match a.lo, a.hi, b.lo, b.hi with
+  | some l1, some h1, some l2, some h2 =>
+      let lo := min (min (l1 * l2) (l1 * h2)) (min (h1 * l2) (h1 * h2))
+      let hi := max (max (l1 * l2) (l1 * h2)) (max (h1 * l2) (h1 * h2))
+      if I64_MIN ≤ lo ∧ hi ≤ I64_MAX then
+        ⟨some lo, some hi⟩
+      else
+        Interval.top
+  | _, _, _, _ => Interval.top
+
+def Interval.negWrapSound (a : Interval) : Interval :=
+  match a.lo, a.hi with
+  | some l1, some h1 =>
+      if I64_MIN ≤ -h1 ∧ -l1 ≤ I64_MAX then
+        ⟨some (-h1), some (-l1)⟩
+      else
+        Interval.top
+  | _, _ => Interval.top
+
+def checkedAdd (x y : I64) : Option I64 :=
+  let s := x.toInt + y.toInt
+  if I64_MIN ≤ s ∧ s ≤ I64_MAX then some (x + y) else none
+
+def checkedSub (x y : I64) : Option I64 :=
+  let d := x.toInt - y.toInt
+  if I64_MIN ≤ d ∧ d ≤ I64_MAX then some (x - y) else none
+
+def checkedMul (x y : I64) : Option I64 :=
+  let p := x.toInt * y.toInt
+  if I64_MIN ≤ p ∧ p ≤ I64_MAX then some (x * y) else none
+
+def clampI64 (n : Int) : I64 :=
+  if n < I64_MIN then BitVec.ofInt 64 I64_MIN
+  else if n > I64_MAX then BitVec.ofInt 64 I64_MAX
+  else BitVec.ofInt 64 n
+
+def saturatingAdd (x y : I64) : I64 := clampI64 (x.toInt + y.toInt)
+def saturatingSub (x y : I64) : I64 := clampI64 (x.toInt - y.toInt)
+def saturatingMul (x y : I64) : I64 := clampI64 (x.toInt * y.toInt)
+
 inductive CmpOp where
   | lt | le | eq | ne | ge | gt
   deriving DecidableEq, Repr
@@ -425,6 +475,68 @@ def sinkTransfer (st : ConcState) (tSrc : ThreadId) (xSrc : VarId)
       else none
   | _, _ => none
 
+structure MultiCapFnDecl where
+  caps : CapSet
+  rawBlocks : List CapSet
+  callees : List FnId
+  deriving Repr
+
+abbrev MultiCapProgram := FnId → MultiCapFnDecl
+
+def MultiCapsWellFormed (P : MultiCapProgram) : Prop :=
+  ∀ f : FnId,
+    (∀ S ∈ (P f).rawBlocks, ∀ c ∈ S, c ∈ (P f).caps) ∧
+    (∀ g ∈ (P f).callees, ∀ c ∈ (P g).caps, c ∈ (P f).caps)
+
+inductive MultiCallsReach (P : MultiCapProgram) : FnId → FnId → Prop where
+  | refl (f : FnId) : MultiCallsReach P f f
+  | step {f g h : FnId} : g ∈ (P f).callees → MultiCallsReach P g h → MultiCallsReach P f h
+
+inductive MemIntrinsic where
+  | ptrOf
+  | ptrMut
+  | intToPtr
+  | volatileRead
+  | volatileWrite
+  deriving DecidableEq, Repr, BEq
+
+inductive ExprOp where
+  | safeArith
+  | safeCastIntToInt
+  | memIntrinsic (op : MemIntrinsic)
+  | asmBlock
+  | ffiCall
+  deriving DecidableEq, Repr, BEq
+
+def ExprOp.requiredCaps : ExprOp → CapSet
+  | .safeArith => []
+  | .safeCastIntToInt => []
+  | .memIntrinsic _ => [.mem]
+  | .asmBlock => [.asm]
+  | .ffiCall => [.ffi]
+
+def ExprOp.forgesRawPtrOrMMIO : ExprOp → Bool
+  | .memIntrinsic _ => true
+  | _ => false
+
+structure IntrinsicFnDecl where
+  caps : CapSet
+  ops : List ExprOp
+  callees : List FnId
+  deriving Repr
+
+abbrev IntrinsicProgram := FnId → IntrinsicFnDecl
+
+def IntrinsicProgWellFormed (P : IntrinsicProgram) : Prop :=
+  ∀ f : FnId,
+    (∀ op ∈ (P f).ops, ∀ c ∈ op.requiredCaps, c ∈ (P f).caps) ∧
+    (∀ g ∈ (P f).callees, ∀ c ∈ (P g).caps, c ∈ (P f).caps)
+
+inductive IntrinsicCallsReach (P : IntrinsicProgram) : FnId → FnId → Prop where
+  | refl (f : FnId) : IntrinsicCallsReach P f f
+  | step {f g h : FnId} :
+      g ∈ (P f).callees → IntrinsicCallsReach P g h → IntrinsicCallsReach P f h
+
 end Capabilities
 
 namespace Projection
@@ -458,6 +570,202 @@ def stepScope (sc : ScopeState) (op : ScopeOp) : Option ScopeState :=
       else some { sc with liveOwners := fun v => if v = owner then false else sc.liveOwners v }
 
 end Projection
+
+namespace Generics
+
+abbrev TypeParamId := Nat
+abbrev InterfaceId := Nat
+abbrev MethodId := Nat
+abbrev ConcreteTyId := Nat
+
+inductive IfaceTy where
+  | selfTy
+  | concrete (c : ConcreteTyId)
+  | unit
+  | i64
+  | bool
+  deriving DecidableEq, Repr, BEq
+
+inductive GenTy where
+  | concrete (c : ConcreteTyId)
+  | param (p : TypeParamId)
+  | unit
+  | i64
+  | bool
+  deriving DecidableEq, Repr, BEq
+
+def IfaceTy.instParam (p : TypeParamId) : IfaceTy → GenTy
+  | .selfTy => .param p
+  | .concrete c => .concrete c
+  | .unit => .unit
+  | .i64 => .i64
+  | .bool => .bool
+
+def IfaceTy.instConcrete (c : ConcreteTyId) : IfaceTy → GenTy
+  | .selfTy => .concrete c
+  | .concrete c' => .concrete c'
+  | .unit => .unit
+  | .i64 => .i64
+  | .bool => .bool
+
+def GenTy.subst (σ : TypeParamId → ConcreteTyId) : GenTy → GenTy
+  | .param p => .concrete (σ p)
+  | .concrete c => .concrete c
+  | .unit => .unit
+  | .i64 => .i64
+  | .bool => .bool
+
+structure MethodSig where
+  id : MethodId
+  paramTy : IfaceTy
+  retTy : IfaceTy
+  deriving DecidableEq, Repr, BEq
+
+structure ConcreteMethodSig where
+  id : MethodId
+  paramTy : GenTy
+  retTy : GenTy
+  deriving DecidableEq, Repr, BEq
+
+def MethodSig.instConcrete (c : ConcreteTyId) (ms : MethodSig) : ConcreteMethodSig :=
+  ⟨ms.id, ms.paramTy.instConcrete c, ms.retTy.instConcrete c⟩
+
+abbrev InterfaceTable := InterfaceId → List MethodSig
+
+structure GenericBound where
+  param : TypeParamId
+  iface : InterfaceId
+  deriving DecidableEq, Repr, BEq
+
+structure ImplRegistry where
+  hasMethod : ConcreteTyId → ConcreteMethodSig → Prop
+
+def Conforms (ifaces : InterfaceTable) (impls : ImplRegistry)
+    (c : ConcreteTyId) (iface : InterfaceId) : Prop :=
+  ∀ ms ∈ ifaces iface, impls.hasMethod c (ms.instConcrete c)
+
+inductive GenExpr where
+  | litI64 (n : Int)
+  | litBool (b : Bool)
+  | var (x : VarId)
+  | callMethod (recv : GenExpr) (iface : InterfaceId) (ms : MethodSig) (arg : GenExpr)
+  | seq (e1 e2 : GenExpr)
+  deriving Repr
+
+inductive CheckGenExpr (ifaces : InterfaceTable) (bounds : List GenericBound)
+    (Γ : VarId → GenTy) : GenExpr → GenTy → Prop where
+  | litI64 (n : Int) : CheckGenExpr ifaces bounds Γ (.litI64 n) .i64
+  | litBool (b : Bool) : CheckGenExpr ifaces bounds Γ (.litBool b) .bool
+  | var (x : VarId) : CheckGenExpr ifaces bounds Γ (.var x) (Γ x)
+  | callMethod {recv arg : GenExpr} {p : TypeParamId} {iface : InterfaceId} {ms : MethodSig} :
+      CheckGenExpr ifaces bounds Γ recv (.param p) →
+      ⟨p, iface⟩ ∈ bounds →
+      ms ∈ ifaces iface →
+      CheckGenExpr ifaces bounds Γ arg (ms.paramTy.instParam p) →
+      CheckGenExpr ifaces bounds Γ (.callMethod recv iface ms arg) (ms.retTy.instParam p)
+  | seq {e1 e2 : GenExpr} {t1 t2 : GenTy} :
+      CheckGenExpr ifaces bounds Γ e1 t1 →
+      CheckGenExpr ifaces bounds Γ e2 t2 →
+      CheckGenExpr ifaces bounds Γ (.seq e1 e2) t2
+
+inductive CheckMonoExpr (impls : ImplRegistry) (Γ : VarId → GenTy) : GenExpr → GenTy → Prop where
+  | litI64 (n : Int) : CheckMonoExpr impls Γ (.litI64 n) .i64
+  | litBool (b : Bool) : CheckMonoExpr impls Γ (.litBool b) .bool
+  | var (x : VarId) : CheckMonoExpr impls Γ (.var x) (Γ x)
+  | callMethod {recv arg : GenExpr} {c : ConcreteTyId} {iface : InterfaceId} {ms : MethodSig} :
+      CheckMonoExpr impls Γ recv (.concrete c) →
+      impls.hasMethod c (ms.instConcrete c) →
+      CheckMonoExpr impls Γ arg (ms.paramTy.instConcrete c) →
+      CheckMonoExpr impls Γ (.callMethod recv iface ms arg) (ms.retTy.instConcrete c)
+  | seq {e1 e2 : GenExpr} {t1 t2 : GenTy} :
+      CheckMonoExpr impls Γ e1 t1 →
+      CheckMonoExpr impls Γ e2 t2 →
+      CheckMonoExpr impls Γ (.seq e1 e2) t2
+
+end Generics
+
+namespace ResilientABI
+
+def FMX1_MAGIC : BitVec 32 := 0x31584D46#32
+
+structure VWT where
+  magic : BitVec 32
+  size : Nat
+  align : Nat
+  fieldOffset : FieldId → Option Nat
+  fieldSize : FieldId → Option Nat
+  hasDestructor : Bool
+  destroySymbol : Option Nat
+
+def VWTValid (v : VWT) : Prop :=
+  v.magic = FMX1_MAGIC ∧
+  0 < v.align ∧
+  v.size % v.align = 0 ∧
+  (∀ fid, (v.fieldOffset fid).isSome = (v.fieldSize fid).isSome) ∧
+  (∀ fid off sz, v.fieldOffset fid = some off → v.fieldSize fid = some sz → off + sz ≤ v.size) ∧
+  (∀ f1 f2 off1 sz1 off2 sz2,
+    f1 ≠ f2 →
+    v.fieldOffset f1 = some off1 → v.fieldSize f1 = some sz1 →
+    v.fieldOffset f2 = some off2 → v.fieldSize f2 = some sz2 →
+    off1 + sz1 ≤ off2 ∨ off2 + sz2 ≤ off1) ∧
+  (v.hasDestructor = true → v.destroySymbol.isSome = true)
+
+def ABICompatibleEvolution (v1 v2 : VWT) (clientFields : List FieldId) : Prop :=
+  VWTValid v1 ∧
+  VWTValid v2 ∧
+  (∀ fid ∈ clientFields, ∀ sz, v1.fieldSize fid = some sz → v2.fieldSize fid = some sz)
+
+def exampleVWTv1 : VWT where
+  magic := FMX1_MAGIC
+  size := 16
+  align := 8
+  fieldOffset := fun f => if f = 0 then some 0 else if f = 1 then some 8 else none
+  fieldSize := fun f => if f = 0 then some 8 else if f = 1 then some 8 else none
+  hasDestructor := false
+  destroySymbol := none
+
+def exampleVWTv2 : VWT where
+  magic := FMX1_MAGIC
+  size := 24
+  align := 8
+  fieldOffset := fun f =>
+    if f = 1 then some 0 else if f = 2 then some 8 else if f = 0 then some 16 else none
+  fieldSize := fun f =>
+    if f = 1 then some 8 else if f = 2 then some 4 else if f = 0 then some 8 else none
+  hasDestructor := true
+  destroySymbol := some 1001
+
+end ResilientABI
+
+namespace EmitLean
+
+def OBLIGATION_SCHEMA_VERSION : String := "fmx-lean-v1"
+
+structure VarBound where
+  varId : VarId
+  interval : Interval.Interval
+  deriving DecidableEq, Repr
+
+structure ProofObligation where
+  id : Nat
+  schemaVersion : String
+  hyps : List VarBound
+  op : Interval.CmpOp
+  lhs : VarId
+  rhs : VarId
+  deriving DecidableEq, Repr
+
+def EnvSatisfies (hyps : List VarBound) (ρ : VarId → Interval.I64) : Prop :=
+  ∀ b ∈ hyps, b.interval.contains (ρ b.varId)
+
+def ObligationHolds (ob : ProofObligation) : Prop :=
+  ∀ ρ : VarId → Interval.I64,
+    EnvSatisfies ob.hyps ρ → ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = true
+
+def NeedsExport (verdict : Interval.ContractVerdict) : Bool :=
+  verdict == .unknown
+
+end EmitLean
 
 /-! ## Advertised Theorems (Discharged in `Solution.lean` / `FermixFormal.Basic`) -/
 
@@ -551,6 +859,127 @@ theorem send_sink_preserves_disjoint_ownership
 theorem projection_never_dangles {sc sc' : Projection.ScopeState} {op : Projection.ScopeOp}
     (hlive : Projection.ProjectionsLive sc) (hstep : Projection.stepScope sc op = some sc') :
     Projection.ProjectionsLive sc' := by
+  sorry
+
+theorem sub_wrap_sound (a b : Interval.Interval) (x y : Interval.I64)
+    (hx : a.contains x) (hy : b.contains y) :
+    (a.subWrapSound b).contains (x - y) := by
+  sorry
+
+theorem mul_wrap_sound (a b : Interval.Interval) (x y : Interval.I64)
+    (hx : a.contains x) (hy : b.contains y) :
+    (a.mulWrapSound b).contains (x * y) := by
+  sorry
+
+theorem neg_wrap_sound (a : Interval.Interval) (x : Interval.I64) (hx : a.contains x) :
+    a.negWrapSound.contains (-x) := by
+  sorry
+
+theorem checked_add_spec (x y : Interval.I64) :
+    (∀ r, Interval.checkedAdd x y = some r →
+      r.toInt = x.toInt + y.toInt ∧
+      Interval.I64_MIN ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt ≤ Interval.I64_MAX) ∧
+    (Interval.checkedAdd x y = none ↔
+      x.toInt + y.toInt < Interval.I64_MIN ∨ x.toInt + y.toInt > Interval.I64_MAX) := by
+  sorry
+
+theorem checked_sub_spec (x y : Interval.I64) :
+    (∀ r, Interval.checkedSub x y = some r →
+      r.toInt = x.toInt - y.toInt ∧
+      Interval.I64_MIN ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt ≤ Interval.I64_MAX) ∧
+    (Interval.checkedSub x y = none ↔
+      x.toInt - y.toInt < Interval.I64_MIN ∨ x.toInt - y.toInt > Interval.I64_MAX) := by
+  sorry
+
+theorem checked_mul_spec (x y : Interval.I64) :
+    (∀ r, Interval.checkedMul x y = some r →
+      r.toInt = x.toInt * y.toInt ∧
+      Interval.I64_MIN ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt ≤ Interval.I64_MAX) ∧
+    (Interval.checkedMul x y = none ↔
+      x.toInt * y.toInt < Interval.I64_MIN ∨ x.toInt * y.toInt > Interval.I64_MAX) := by
+  sorry
+
+theorem saturating_add_spec (x y : Interval.I64) :
+    (Interval.saturatingAdd x y).toInt =
+      max Interval.I64_MIN (min Interval.I64_MAX (x.toInt + y.toInt)) := by
+  sorry
+
+theorem saturating_sub_spec (x y : Interval.I64) :
+    (Interval.saturatingSub x y).toInt =
+      max Interval.I64_MIN (min Interval.I64_MAX (x.toInt - y.toInt)) := by
+  sorry
+
+theorem saturating_mul_spec (x y : Interval.I64) :
+    (Interval.saturatingMul x y).toInt =
+      max Interval.I64_MIN (min Interval.I64_MAX (x.toInt * y.toInt)) := by
+  sorry
+
+theorem multi_cap_confinement {P : Capabilities.MultiCapProgram}
+    (hwf : Capabilities.MultiCapsWellFormed P)
+    {f g : FnId} (hreach : Capabilities.MultiCallsReach P f g) {S : CapSet}
+    (hblk : S ∈ (P g).rawBlocks) :
+    ∀ c ∈ S, c ∈ (P f).caps := by
+  sorry
+
+theorem pure_safe_no_raw_ptr_or_mmio {P : Capabilities.IntrinsicProgram}
+    (hwf : Capabilities.IntrinsicProgWellFormed P)
+    {f g : FnId} (hnomem : Cap.mem ∉ (P f).caps)
+    (hreach : Capabilities.IntrinsicCallsReach P f g) {op : Capabilities.ExprOp}
+    (hop : op ∈ (P g).ops) :
+    op.forgesRawPtrOrMMIO = false := by
+  sorry
+
+theorem definition_site_generic_soundness
+    {ifaces : Generics.InterfaceTable} {impls : Generics.ImplRegistry}
+    {bounds : List Generics.GenericBound} {Γ : VarId → Generics.GenTy}
+    {e : Generics.GenExpr} {ty : Generics.GenTy}
+    (hchk : Generics.CheckGenExpr ifaces bounds Γ e ty)
+    {σ : Generics.TypeParamId → Generics.ConcreteTyId}
+    (hconf : ∀ b ∈ bounds, Generics.Conforms ifaces impls (σ b.param) b.iface) :
+    Generics.CheckMonoExpr impls (fun x => (Γ x).subst σ) e (ty.subst σ) := by
+  sorry
+
+theorem vwt_evolution_field_access_safe
+    {v1 v2 : ResilientABI.VWT} {clientFields : List FieldId}
+    (hevo : ResilientABI.ABICompatibleEvolution v1 v2 clientFields)
+    {fid : FieldId} {sz : Nat}
+    (hmem : fid ∈ clientFields) (hsz1 : v1.fieldSize fid = some sz) :
+    ∃ off2,
+      v2.fieldOffset fid = some off2 ∧
+      v2.fieldSize fid = some sz ∧
+      off2 + sz ≤ v2.size ∧
+      (∀ fid' off2' sz',
+        fid' ≠ fid →
+        v2.fieldOffset fid' = some off2' →
+        v2.fieldSize fid' = some sz' →
+        off2 + sz ≤ off2' ∨ off2' + sz' ≤ off2) := by
+  sorry
+
+theorem vwt_evolution_destructor_safe {v : ResilientABI.VWT}
+    (hv : ResilientABI.VWTValid v) (hd : v.hasDestructor = true) :
+    ∃ sym, v.destroySymbol = some sym := by
+  sorry
+
+theorem vwt_reorder_and_add_field_safe :
+    ResilientABI.ABICompatibleEvolution ResilientABI.exampleVWTv1 ResilientABI.exampleVWTv2 [0, 1] := by
+  sorry
+
+theorem emit_lean_discharge_sound {ob : EmitLean.ProofObligation}
+    (hdis : EmitLean.ObligationHolds ob)
+    {ρ : VarId → Interval.I64} (henv : EmitLean.EnvSatisfies ob.hyps ρ) :
+    ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = true := by
+  sorry
+
+theorem emit_lean_proven_implies_obligation_holds
+    {ob : EmitLean.ProofObligation} {ivL ivR : Interval.Interval}
+    (hl : ⟨ob.lhs, ivL⟩ ∈ ob.hyps) (hr : ⟨ob.rhs, ivR⟩ ∈ ob.hyps)
+    (hprov : Interval.evalCmp ob.op ivL ivR = .proven) :
+    EmitLean.ObligationHolds ob := by
+  sorry
+
+theorem emit_lean_unknown_needs_export :
+    EmitLean.NeedsExport
+      (Interval.evalCmp .lt (Interval.Interval.range 0 10) (Interval.Interval.range 5 15)) = true := by
   sorry
 
 end FermixFormal

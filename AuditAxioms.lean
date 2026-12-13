@@ -33,6 +33,15 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.Interval.bit_or_nonneg_sound
 #print axioms FermixFormal.Interval.bit_xor_nonneg_sound
 #print axioms FermixFormal.Interval.add_wrap_sound
+#print axioms FermixFormal.Interval.sub_wrap_sound
+#print axioms FermixFormal.Interval.mul_wrap_sound
+#print axioms FermixFormal.Interval.neg_wrap_sound
+#print axioms FermixFormal.Interval.checked_add_spec
+#print axioms FermixFormal.Interval.checked_sub_spec
+#print axioms FermixFormal.Interval.checked_mul_spec
+#print axioms FermixFormal.Interval.saturating_add_spec
+#print axioms FermixFormal.Interval.saturating_sub_spec
+#print axioms FermixFormal.Interval.saturating_mul_spec
 #print axioms FermixFormal.Interval.unbounded_add_unsound_under_fwrapv
 #print axioms FermixFormal.Interval.eval_cmp_sound
 
@@ -41,11 +50,27 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.Capabilities.main_lacks_privileged_caps
 #print axioms FermixFormal.Capabilities.send_sink_preserves_disjoint_ownership
 #print axioms FermixFormal.Capabilities.disjoint_owned_no_cross_thread_alias
+#print axioms FermixFormal.Capabilities.multi_cap_confinement
+#print axioms FermixFormal.Capabilities.pure_safe_no_raw_ptr_or_mmio
 
 -- FermixFormal.Projection
 #print axioms FermixFormal.Projection.projected_cannot_escape
 #print axioms FermixFormal.Projection.yield_mode_consistent
 #print axioms FermixFormal.Projection.projection_never_dangles
+
+-- FermixFormal.Generics
+#print axioms FermixFormal.Generics.IfaceTy.instParam_subst
+#print axioms FermixFormal.Generics.definition_site_generic_soundness
+
+-- FermixFormal.ResilientABI
+#print axioms FermixFormal.ResilientABI.vwt_evolution_field_access_safe
+#print axioms FermixFormal.ResilientABI.vwt_evolution_destructor_safe
+#print axioms FermixFormal.ResilientABI.vwt_reorder_and_add_field_safe
+
+-- FermixFormal.EmitLean
+#print axioms FermixFormal.EmitLean.emit_lean_discharge_sound
+#print axioms FermixFormal.EmitLean.emit_lean_proven_implies_obligation_holds
+#print axioms FermixFormal.EmitLean.emit_lean_unknown_needs_export
 
 -- FermixFormal.Basic (advertised Comparator surface)
 #print axioms FermixFormal.send_no_raw_ptr
@@ -63,3 +88,21 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.capability_confinement
 #print axioms FermixFormal.send_sink_preserves_disjoint_ownership
 #print axioms FermixFormal.projection_never_dangles
+#print axioms FermixFormal.sub_wrap_sound
+#print axioms FermixFormal.mul_wrap_sound
+#print axioms FermixFormal.neg_wrap_sound
+#print axioms FermixFormal.checked_add_spec
+#print axioms FermixFormal.checked_sub_spec
+#print axioms FermixFormal.checked_mul_spec
+#print axioms FermixFormal.saturating_add_spec
+#print axioms FermixFormal.saturating_sub_spec
+#print axioms FermixFormal.saturating_mul_spec
+#print axioms FermixFormal.multi_cap_confinement
+#print axioms FermixFormal.pure_safe_no_raw_ptr_or_mmio
+#print axioms FermixFormal.definition_site_generic_soundness
+#print axioms FermixFormal.vwt_evolution_field_access_safe
+#print axioms FermixFormal.vwt_evolution_destructor_safe
+#print axioms FermixFormal.vwt_reorder_and_add_field_safe
+#print axioms FermixFormal.emit_lean_discharge_sound
+#print axioms FermixFormal.emit_lean_proven_implies_obligation_holds
+#print axioms FermixFormal.emit_lean_unknown_needs_export

@@ -23,7 +23,7 @@
 本仓库遵循严格的科研级形式化治理规范（详见 [AGENTS.md](AGENTS.md)）：
 
 1. **命题与证明严格分离**：
-   - [Challenge.lean](Challenge.lean)：**全仓唯一允许出现 `sorry` 的文件**，仅声明核心定义与对外承诺的 15 条定理签名，供人工或自动工具独立审计命题本身。
+   - [Challenge.lean](Challenge.lean)：**全仓唯一允许出现 `sorry` 的文件**，仅声明核心定义与对外承诺的 33 条定理签名，供人工或自动工具独立审计命题本身。
    - [Solution.lean](Solution.lean)（经 [FermixFormal/Basic.lean](FermixFormal/Basic.lean)）：正式证明入口，零 `sorry`、零自定义 `axiom`。
    - [SpecCheck.lean](SpecCheck.lean)：只读机械锁，用 `rfl` 锁死核心定义、用 `exact` 锁死定理签名、用 `decide` 锁死具体反例与锚点。
    - [AuditAxioms.lean](AuditAxioms.lean)：对每个核心定理执行 `#print axioms` 审计，严格限定公理集合为 `{propext, Quot.sound, Classical.choice}`（禁止 `sorryAx` 与 `native_decide`）。
@@ -41,10 +41,13 @@
 | :--- | :--- | :--- |
 | [FermixFormal/Types.lean](FermixFormal/Types.lean) | 结构化 `Send` 与 `Drop`（ADR-01 / ADR-12） | `send_no_raw_ptr`；**缺口 #4 反例** `enum_raw_ptr_not_send`（Stage-1 仅扫描 `struct`，遗漏 `enum` 裸指针载荷） |
 | [FermixFormal/MVS.lean](FermixFormal/MVS.lean) | MVS 独占律、流敏感 `sink` 与 LIFO `Drop` | `exclusivity_forbids_rw_and_ww_alias`、`sink_flow_soundness`、`lifo_drop_sound`；**缺口 #1 反例** `stage1_inout_only_misses_rw_alias`（`f(inout x, x)`）；**缺口 #2 反例** `single_pass_while_unsound_witness`（`while` 循环体内 `sink` 外层变量） |
-| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64`（`-fwrapv`）区间域与双轨 `where`（ADR-04 / 12 / 13） | `bit_and_nonneg_sound`、`bit_and_bounds_elim`、`bit_and_interval_sound`、`bit_or_nonneg_sound`、`bit_xor_nonneg_sound`、`add_wrap_sound`、`eval_cmp_sound`；**缺口 #5 反例** `unbounded_add_unsound_under_fwrapv`（`I64_MAX + 1` 回绕为负） |
-| [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | 传递式 `using(...)` 能力隔离与零数据竞争并发（ADR-09 / 12） | `capability_confinement`、`main_lacks_privileged_caps`、`send_sink_preserves_disjoint_ownership`、`disjoint_owned_no_cross_thread_alias` |
+| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64`（`-fwrapv`）区间域、显式溢出算术与双轨 `where`（ADR-04 / 12 / 13，F1） | `bit_and_nonneg_sound`、`bit_and_bounds_elim`、`bit_and_interval_sound`、`bit_or_nonneg_sound`、`bit_xor_nonneg_sound`、`add_wrap_sound`、`sub_wrap_sound`、`mul_wrap_sound`、`neg_wrap_sound`、`checked_*_spec`、`saturating_*_spec`、`eval_cmp_sound`；**缺口 #5 反例** `unbounded_add_unsound_under_fwrapv`（`I64_MAX + 1` 回绕为负） |
+| [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | 传递式 `using(...)`、多能力 `raw(S)`、裸指针/MMIO 隔离与零数据竞争并发（ADR-09 / 12，F2） | `capability_confinement`、`main_lacks_privileged_caps`、`multi_cap_confinement`、`pure_safe_no_raw_ptr_or_mmio`、`send_sink_preserves_disjoint_ownership`、`disjoint_owned_no_cross_thread_alias` |
 | [FermixFormal/Projection.lean](FermixFormal/Projection.lean) | 非逃逸 `subscript`/`yield` 双层词法域（ADR-03） | `projected_cannot_escape`、`yield_mode_consistent`、`projection_never_dangles` |
-| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 15 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
+| [FermixFormal/Generics.lean](FermixFormal/Generics.lean) | 定义点泛型约束健全性（ADR-02，F3） | `definition_site_generic_soundness` |
+| [FermixFormal/ResilientABI.lean](FermixFormal/ResilientABI.lean) | `"FMX1"` 弹性结构体 VWT 布局演进与析构安全（ADR-01，F3） | `vwt_evolution_field_access_safe`、`vwt_evolution_destructor_safe`、`vwt_reorder_and_add_field_safe` |
+| [FermixFormal/EmitLean.lean](FermixFormal/EmitLean.lean) | `fermix1 emit-lean` 静态契约证明义务导出契约（`fmx-lean-v1`，F4） | `emit_lean_discharge_sound`、`emit_lean_proven_implies_obligation_holds`、`emit_lean_unknown_needs_export`（[docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md)、[scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py)） |
+| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---
 
