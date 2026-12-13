@@ -48,10 +48,13 @@ Verification layers in CI:
 | :--- | :--- | :--- |
 | [FermixFormal/Types.lean](FermixFormal/Types.lean) | Structural `Send` & `Drop` (ADR-01, ADR-12) | `send_no_raw_ptr`; **Gap #4 witness** `enum_raw_ptr_not_send` (Stage-1 only scans `struct`, missing `enum` raw-pointer payloads) |
 | [FermixFormal/MVS.lean](FermixFormal/MVS.lean) | MVS Exclusivity, Flow-Sensitive `sink` & LIFO `Drop` (SPEC §3.1–3.2) | `exclusivity_forbids_rw_and_ww_alias`, `sink_flow_soundness`, `lifo_drop_sound`; **Gap #1 witness** `stage1_inout_only_misses_rw_alias` (`f(inout x, x)`); **Gap #2 witness** `single_pass_while_unsound_witness` (`while { sink x; }`) |
-| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64` (`-fwrapv`) Intervals & Dual-Track `where` (ADR-04, ADR-12, ADR-13) | `bit_and_nonneg_sound`, `bit_and_bounds_elim`, `bit_and_interval_sound`, `bit_or_nonneg_sound`, `bit_xor_nonneg_sound`, `add_wrap_sound`, `eval_cmp_sound`; **Gap #5 witness** `unbounded_add_unsound_under_fwrapv` (`I64_MAX + 1 < 0`) |
-| [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | Transitive `using(...)` & Zero-Data-Race Concurrency (ADR-09, ADR-12) | `capability_confinement`, `main_lacks_privileged_caps`, `send_sink_preserves_disjoint_ownership`, `disjoint_owned_no_cross_thread_alias` |
+| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64` (`-fwrapv`) Intervals, Checked/Saturating Ops & Dual-Track `where` (ADR-04, ADR-12, ADR-13, F1) | `bit_and_nonneg_sound`, `bit_and_bounds_elim`, `bit_and_interval_sound`, `bit_or_nonneg_sound`, `bit_xor_nonneg_sound`, `add_wrap_sound`, `sub_wrap_sound`, `mul_wrap_sound`, `neg_wrap_sound`, `checked_*_spec`, `saturating_*_spec`, `eval_cmp_sound`; **Gap #5 witness** `unbounded_add_unsound_under_fwrapv` (`I64_MAX + 1 < 0`) |
+| [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | Transitive `using(...)`, Multi-Cap `raw(S)`, Raw Pointer/MMIO Confinement & Zero-Data-Race Concurrency (ADR-09, ADR-12, F2) | `capability_confinement`, `main_lacks_privileged_caps`, `multi_cap_confinement`, `pure_safe_no_raw_ptr_or_mmio`, `send_sink_preserves_disjoint_ownership`, `disjoint_owned_no_cross_thread_alias` |
 | [FermixFormal/Projection.lean](FermixFormal/Projection.lean) | Non-Escaping `subscript`/`yield` Regions (ADR-03) | `projected_cannot_escape`, `yield_mode_consistent`, `projection_never_dangles` |
-| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 15 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
+| [FermixFormal/Generics.lean](FermixFormal/Generics.lean) | Definition-Site Generic Bound Soundness (ADR-02, F3) | `definition_site_generic_soundness` |
+| [FermixFormal/ResilientABI.lean](FermixFormal/ResilientABI.lean) | `"FMX1"` `resilient struct` Value Witness Table Layout Evolution (ADR-01, F3) | `vwt_evolution_field_access_safe`, `vwt_evolution_destructor_safe`, `vwt_reorder_and_add_field_safe` |
+| [FermixFormal/EmitLean.lean](FermixFormal/EmitLean.lean) | `fermix1 emit-lean` Proof-Obligation Export Contract (`fmx-lean-v1`, F4) | `emit_lean_discharge_sound`, `emit_lean_proven_implies_obligation_holds`, `emit_lean_unknown_needs_export` ([docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md), [scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py)) |
+| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---
 
@@ -80,6 +83,7 @@ lake env leanchecker FermixFormalCore
 ## Documentation & Governance
 
 - **Memory Safety Audit & Compiler Hardening Roadmap**: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/ROADMAP.zh-CN.md](docs/ROADMAP.zh-CN.md)
+- **`fermix1 emit-lean` Export Contract (`fmx-lean-v1`)**: [docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md)
 - **Architecture Decisions**: [docs/DECISIONS.md](docs/DECISIONS.md)
 - **Agent & Contributor Discipline**: [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 - **Citation**: [CITATION.cff](CITATION.cff) · [.zenodo.json](.zenodo.json)

@@ -4,9 +4,12 @@
 Proves:
 1. Bitwise mask narrowing `x &&& c ∈ [0, c]` for all `I64` `x` and `c ≥ 0` (ADR-13).
 2. Abstract `Interval.bitAnd`, `|||`, and `^^^` soundness over `BitVec 64`.
-3. Wrap-guarded addition soundness under `-fwrapv` (ADR-12) and a concrete counterexample
+3. Complete `-fwrapv` wrap-guarded interval arithmetic soundness (`add_wrap_sound`,
+   `sub_wrap_sound`, `mul_wrap_sound`, `neg_wrap_sound`, ADR-12) and a concrete counterexample
    witness showing that Stage-0's unbounded saturating addition (`interval.rs:85-95`) is unsound.
-4. Dual-track `where` comparison verdict soundness (ADR-04).
+4. Explicit overflow arithmetic (`checkedAdd`, `checkedSub`, `checkedMul`, `saturatingAdd`,
+   `saturatingSub`, `saturatingMul`) specifications and correctness theorems over `BitVec 64`.
+5. Dual-track `where` comparison verdict soundness (ADR-04).
 -/
 
 namespace FermixFormal.Interval
@@ -239,6 +242,148 @@ theorem add_wrap_sound (a b : Interval) (x y : I64)
           · simp only [hfit]
             exact Interval.top_contains _
 
+/-- Wrap-aware interval subtraction for `-fwrapv` `I64`: widens to `top` on potential wraparound. -/
+def Interval.subWrapSound (a b : Interval) : Interval :=
+  match a.lo, a.hi, b.lo, b.hi with
+  | some l1, some h1, some l2, some h2 =>
+      if I64_MIN ≤ l1 - h2 ∧ h1 - l2 ≤ I64_MAX then
+        ⟨some (l1 - h2), some (h1 - l2)⟩
+      else
+        Interval.top
+  | _, _, _, _ => Interval.top
+
+theorem sub_wrap_sound (a b : Interval) (x y : I64)
+    (hx : a.contains x) (hy : b.contains y) :
+    (a.subWrapSound b).contains (x - y) := by
+  unfold Interval.subWrapSound
+  cases halo : a.lo with
+  | none => exact Interval.top_contains _
+  | some l1 =>
+    cases hahi : a.hi with
+    | none => exact Interval.top_contains _
+    | some h1 =>
+      cases hblo : b.lo with
+      | none => exact Interval.top_contains _
+      | some l2 =>
+        cases hbhi : b.hi with
+        | none => exact Interval.top_contains _
+        | some h2 =>
+          by_cases hfit : I64_MIN ≤ l1 - h2 ∧ h1 - l2 ≤ I64_MAX
+          · simp only [hfit]
+            have hx1 := hx.1; have hx2 := hx.2; simp [halo, hahi] at hx1 hx2
+            have hy1 := hy.1; have hy2 := hy.2; simp [hblo, hbhi] at hy1 hy2
+            have hsub : (x - y).toInt = x.toInt - y.toInt := by
+              rw [BitVec.toInt_sub]
+              rw [Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hfit <;> omega
+            exact ⟨by simp [hsub]; omega, by simp [hsub]; omega⟩
+          · simp only [hfit]
+            exact Interval.top_contains _
+
+/-- Pure-kernel helper: bilinear corner bounds for `Int` multiplication over `[l1, h1] × [l2, h2]`. -/
+private theorem int_mul_bounds {l1 h1 l2 h2 x y : Int}
+    (hx1 : l1 ≤ x) (hx2 : x ≤ h1) (hy1 : l2 ≤ y) (hy2 : y ≤ h2) :
+    min (min (l1 * l2) (l1 * h2)) (min (h1 * l2) (h1 * h2)) ≤ x * y ∧
+    x * y ≤ max (max (l1 * l2) (l1 * h2)) (max (h1 * l2) (h1 * h2)) := by
+  have step1 : min (l1 * y) (h1 * y) ≤ x * y ∧ x * y ≤ max (l1 * y) (h1 * y) := by
+    by_cases hy : 0 ≤ y
+    · have h1le : l1 * y ≤ x * y := Int.mul_le_mul_of_nonneg_right hx1 hy
+      have h2le : x * y ≤ h1 * y := Int.mul_le_mul_of_nonneg_right hx2 hy
+      omega
+    · have hy' : 0 ≤ -y := by omega
+      have h1le : l1 * (-y) ≤ x * (-y) := Int.mul_le_mul_of_nonneg_right hx1 hy'
+      have h2le : x * (-y) ≤ h1 * (-y) := Int.mul_le_mul_of_nonneg_right hx2 hy'
+      have e1 : l1 * (-y) = -(l1 * y) := Int.mul_neg l1 y
+      have e2 : x * (-y) = -(x * y) := Int.mul_neg x y
+      have e3 : h1 * (-y) = -(h1 * y) := Int.mul_neg h1 y
+      omega
+  have step2 : ∀ a : Int,
+      min (a * l2) (a * h2) ≤ a * y ∧ a * y ≤ max (a * l2) (a * h2) := by
+    intro a
+    by_cases ha : 0 ≤ a
+    · have h1le : a * l2 ≤ a * y := Int.mul_le_mul_of_nonneg_left hy1 ha
+      have h2le : a * y ≤ a * h2 := Int.mul_le_mul_of_nonneg_left hy2 ha
+      omega
+    · have ha' : 0 ≤ -a := by omega
+      have h1le : (-a) * l2 ≤ (-a) * y := Int.mul_le_mul_of_nonneg_left hy1 ha'
+      have h2le : (-a) * y ≤ (-a) * h2 := Int.mul_le_mul_of_nonneg_left hy2 ha'
+      have e1 : (-a) * l2 = -(a * l2) := Int.neg_mul a l2
+      have e2 : (-a) * y = -(a * y) := Int.neg_mul a y
+      have e3 : (-a) * h2 = -(a * h2) := Int.neg_mul a h2
+      omega
+  have hl := step2 l1
+  have hh := step2 h1
+  omega
+
+/-- Wrap-aware interval multiplication for `-fwrapv` `I64`: computes corner bounds and widens to `top`
+on potential wraparound. -/
+def Interval.mulWrapSound (a b : Interval) : Interval :=
+  match a.lo, a.hi, b.lo, b.hi with
+  | some l1, some h1, some l2, some h2 =>
+      let lo := min (min (l1 * l2) (l1 * h2)) (min (h1 * l2) (h1 * h2))
+      let hi := max (max (l1 * l2) (l1 * h2)) (max (h1 * l2) (h1 * h2))
+      if I64_MIN ≤ lo ∧ hi ≤ I64_MAX then
+        ⟨some lo, some hi⟩
+      else
+        Interval.top
+  | _, _, _, _ => Interval.top
+
+theorem mul_wrap_sound (a b : Interval) (x y : I64)
+    (hx : a.contains x) (hy : b.contains y) :
+    (a.mulWrapSound b).contains (x * y) := by
+  unfold Interval.mulWrapSound
+  cases halo : a.lo with
+  | none => exact Interval.top_contains _
+  | some l1 =>
+    cases hahi : a.hi with
+    | none => exact Interval.top_contains _
+    | some h1 =>
+      cases hblo : b.lo with
+      | none => exact Interval.top_contains _
+      | some l2 =>
+        cases hbhi : b.hi with
+        | none => exact Interval.top_contains _
+        | some h2 =>
+          dsimp only
+          split
+          · rename_i hfit
+            have hx1 := hx.1; have hx2 := hx.2; simp [halo, hahi] at hx1 hx2
+            have hy1 := hy.1; have hy2 := hy.2; simp [hblo, hbhi] at hy1 hy2
+            have ⟨hlo, hhi⟩ := int_mul_bounds hx1 hx2 hy1 hy2
+            have hmul : (x * y).toInt = x.toInt * y.toInt := by
+              rw [BitVec.toInt_mul]
+              rw [Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hfit <;> omega
+            exact ⟨by simp [hmul]; omega, by simp [hmul]; omega⟩
+          · exact Interval.top_contains _
+
+/-- Wrap-aware unary negation for `-fwrapv` `I64`: widens to `top` if `-I64_MIN` can occur. -/
+def Interval.negWrapSound (a : Interval) : Interval :=
+  match a.lo, a.hi with
+  | some l1, some h1 =>
+      if I64_MIN ≤ -h1 ∧ -l1 ≤ I64_MAX then
+        ⟨some (-h1), some (-l1)⟩
+      else
+        Interval.top
+  | _, _ => Interval.top
+
+theorem neg_wrap_sound (a : Interval) (x : I64) (hx : a.contains x) :
+    a.negWrapSound.contains (-x) := by
+  unfold Interval.negWrapSound
+  cases halo : a.lo with
+  | none => exact Interval.top_contains _
+  | some l1 =>
+    cases hahi : a.hi with
+    | none => exact Interval.top_contains _
+    | some h1 =>
+      dsimp only
+      split
+      · rename_i hfit
+        have hx1 := hx.1; have hx2 := hx.2; simp [halo, hahi] at hx1 hx2
+        have hneg : (-x).toInt = -x.toInt := by
+          rw [BitVec.toInt_neg]
+          rw [Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hfit <;> omega
+        exact ⟨by simp [hneg]; omega, by simp [hneg]; omega⟩
+      · exact Interval.top_contains _
+
 /-- Counterexample witness for Stage-0 `interval.rs:85-95` unbounded `add` under `-fwrapv`. -/
 theorem unbounded_add_unsound_under_fwrapv :
     let x : I64 := BitVec.ofInt 64 I64_MAX
@@ -249,6 +394,142 @@ theorem unbounded_add_unsound_under_fwrapv :
     ivX.contains x ∧ ivY.contains y ∧ ¬ naiveSum.contains (x + y) ∧ (x + y).toInt < 0 := by
   simp only [Interval.contains, Interval.range, Interval.const, I64_MAX]
   decide
+
+/-! ## Explicit Overflow Arithmetic Specs (`checked_*` and `saturating_*`) -/
+
+def checkedAdd (x y : I64) : Option I64 :=
+  let s := x.toInt + y.toInt
+  if I64_MIN ≤ s ∧ s ≤ I64_MAX then some (x + y) else none
+
+def checkedSub (x y : I64) : Option I64 :=
+  let d := x.toInt - y.toInt
+  if I64_MIN ≤ d ∧ d ≤ I64_MAX then some (x - y) else none
+
+def checkedMul (x y : I64) : Option I64 :=
+  let p := x.toInt * y.toInt
+  if I64_MIN ≤ p ∧ p ≤ I64_MAX then some (x * y) else none
+
+theorem checked_add_spec (x y : I64) :
+    (∀ r, checkedAdd x y = some r →
+      r.toInt = x.toInt + y.toInt ∧ I64_MIN ≤ x.toInt + y.toInt ∧ x.toInt + y.toInt ≤ I64_MAX) ∧
+    (checkedAdd x y = none ↔ x.toInt + y.toInt < I64_MIN ∨ x.toInt + y.toInt > I64_MAX) := by
+  unfold checkedAdd
+  dsimp only
+  split
+  · rename_i hfit
+    constructor
+    · intro r hr
+      injection hr with hr
+      subst hr
+      have hval : (x + y).toInt = x.toInt + y.toInt := by
+        rw [BitVec.toInt_add, Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hfit <;> omega
+      exact ⟨hval, hfit.1, hfit.2⟩
+    · constructor
+      · intro h; cases h
+      · omega
+  · rename_i hfit
+    constructor
+    · intro r hr; cases hr
+    · constructor
+      · intro _; omega
+      · intro _; rfl
+
+theorem checked_sub_spec (x y : I64) :
+    (∀ r, checkedSub x y = some r →
+      r.toInt = x.toInt - y.toInt ∧ I64_MIN ≤ x.toInt - y.toInt ∧ x.toInt - y.toInt ≤ I64_MAX) ∧
+    (checkedSub x y = none ↔ x.toInt - y.toInt < I64_MIN ∨ x.toInt - y.toInt > I64_MAX) := by
+  unfold checkedSub
+  dsimp only
+  split
+  · rename_i hfit
+    constructor
+    · intro r hr
+      injection hr with hr
+      subst hr
+      have hval : (x - y).toInt = x.toInt - y.toInt := by
+        rw [BitVec.toInt_sub, Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hfit <;> omega
+      exact ⟨hval, hfit.1, hfit.2⟩
+    · constructor
+      · intro h; cases h
+      · omega
+  · rename_i hfit
+    constructor
+    · intro r hr; cases hr
+    · constructor
+      · intro _; omega
+      · intro _; rfl
+
+theorem checked_mul_spec (x y : I64) :
+    (∀ r, checkedMul x y = some r →
+      r.toInt = x.toInt * y.toInt ∧ I64_MIN ≤ x.toInt * y.toInt ∧ x.toInt * y.toInt ≤ I64_MAX) ∧
+    (checkedMul x y = none ↔ x.toInt * y.toInt < I64_MIN ∨ x.toInt * y.toInt > I64_MAX) := by
+  unfold checkedMul
+  dsimp only
+  split
+  · rename_i hfit
+    constructor
+    · intro r hr
+      injection hr with hr
+      subst hr
+      have hval : (x * y).toInt = x.toInt * y.toInt := by
+        rw [BitVec.toInt_mul, Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hfit <;> omega
+      exact ⟨hval, hfit.1, hfit.2⟩
+    · constructor
+      · intro h; cases h
+      · omega
+  · rename_i hfit
+    constructor
+    · intro r hr; cases hr
+    · constructor
+      · intro _; omega
+      · intro _; rfl
+
+/-- Clamps an arbitrary mathematical integer to the signed 64-bit range `[I64_MIN, I64_MAX]`. -/
+def clampI64 (n : Int) : I64 :=
+  if n < I64_MIN then BitVec.ofInt 64 I64_MIN
+  else if n > I64_MAX then BitVec.ofInt 64 I64_MAX
+  else BitVec.ofInt 64 n
+
+def saturatingAdd (x y : I64) : I64 := clampI64 (x.toInt + y.toInt)
+def saturatingSub (x y : I64) : I64 := clampI64 (x.toInt - y.toInt)
+def saturatingMul (x y : I64) : I64 := clampI64 (x.toInt * y.toInt)
+
+private theorem clampI64_toInt (n : Int) :
+    (clampI64 n).toInt = max I64_MIN (min I64_MAX n) := by
+  unfold clampI64
+  by_cases hlo : n < I64_MIN
+  · simp only [hlo, ↓reduceIte]
+    have hmin : (BitVec.ofInt 64 I64_MIN).toInt = I64_MIN := by
+      rw [BitVec.toInt_ofInt, Int.bmod_eq_of_le] <;> simp only [I64_MIN] <;> omega
+    rw [hmin]
+    simp only [I64_MIN, I64_MAX] at hlo ⊢
+    omega
+  · simp only [hlo, ↓reduceIte]
+    by_cases hhi : n > I64_MAX
+    · simp only [hhi, ↓reduceIte]
+      have hmax : (BitVec.ofInt 64 I64_MAX).toInt = I64_MAX := by
+        rw [BitVec.toInt_ofInt, Int.bmod_eq_of_le] <;> simp only [I64_MAX] <;> omega
+      rw [hmax]
+      simp only [I64_MIN, I64_MAX] at hlo hhi ⊢
+      omega
+    · simp only [hhi, ↓reduceIte]
+      have hmid : (BitVec.ofInt 64 n).toInt = n := by
+        rw [BitVec.toInt_ofInt, Int.bmod_eq_of_le] <;> simp only [I64_MIN, I64_MAX] at hlo hhi <;> omega
+      rw [hmid]
+      simp only [I64_MIN, I64_MAX] at hlo hhi ⊢
+      omega
+
+theorem saturating_add_spec (x y : I64) :
+    (saturatingAdd x y).toInt = max I64_MIN (min I64_MAX (x.toInt + y.toInt)) :=
+  clampI64_toInt (x.toInt + y.toInt)
+
+theorem saturating_sub_spec (x y : I64) :
+    (saturatingSub x y).toInt = max I64_MIN (min I64_MAX (x.toInt - y.toInt)) :=
+  clampI64_toInt (x.toInt - y.toInt)
+
+theorem saturating_mul_spec (x y : I64) :
+    (saturatingMul x y).toInt = max I64_MIN (min I64_MAX (x.toInt * y.toInt)) :=
+  clampI64_toInt (x.toInt * y.toInt)
 
 /-! ## Dual-Track `where` Contract Verdict Soundness (ADR-04) -/
 

@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Standalone verifier for `fermix1 emit-lean` proof-obligation `.lean` files (`fmx-lean-v1`).
+
+Zero third-party dependencies.  Validates that an emitted `.lean` proof-obligation file:
+1. Declares the `fmx-lean-v1` schema header;
+2. Has zero `import` statements (strictly zero external dependencies);
+3. Contains zero `sorry`, `admit`, `native_decide`, or custom `axiom` declarations;
+4. Type-checks cleanly with `lean -D warningAsError=true`;
+5. Uses only axioms within `{propext, Quot.sound, Classical.choice}` for every `#print axioms`.
+
+Usage:
+    python3 scripts/verify_emitted_lean.py path/to/obligation.lean
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SCHEMA_MARKER = "-- fermix1 emit-lean schema: fmx-lean-v1"
+ALLOWED_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
+AXIOM_LINE = re.compile(
+    r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)",
+    re.DOTALL,
+)
+
+
+def strip_comments(src: str) -> str:
+    src = re.sub(r"/-.*?-/", "", src, flags=re.S)
+    src = re.sub(r"--[^\n]*", "", src)
+    return src
+
+
+def verify_file(path: Path) -> int:
+    if not path.is_file():
+        print(f"ERROR: file not found: {path}", file=sys.stderr)
+        return 1
+
+    raw = path.read_text(encoding="utf-8")
+    if SCHEMA_MARKER not in raw:
+        print(f"ERROR: missing schema header `{SCHEMA_MARKER}` in {path}", file=sys.stderr)
+        return 1
+
+    code = strip_comments(raw)
+    if re.search(r"^\s*(?:public\s+)?import\b", code, re.M):
+        print(f"ERROR: emitted obligation {path} must not contain `import` statements", file=sys.stderr)
+        return 1
+
+    for kw in ("sorry", "admit", "native_decide"):
+        if re.search(rf"\b{kw}\b", code):
+            print(f"ERROR: forbidden `{kw}` in {path}", file=sys.stderr)
+            return 1
+
+    if re.search(r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*axiom\b", code, re.M):
+        print(f"ERROR: custom `axiom` declaration forbidden in {path}", file=sys.stderr)
+        return 1
+
+    proc = subprocess.run(
+        ["lean", "-D", "warningAsError=true", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    output = proc.stdout + proc.stderr
+    if output:
+        print(output, end="")
+    if proc.returncode != 0:
+        print(f"ERROR: `lean -D warningAsError=true {path}` failed", file=sys.stderr)
+        return 1
+
+    if "sorryAx" in output:
+        print(f"ERROR: `sorryAx` detected in {path}", file=sys.stderr)
+        return 1
+
+    seen = 0
+    for m in AXIOM_LINE.finditer(output):
+        seen += 1
+        name = m.group(1)
+        axioms_str = m.group(2)
+        used = {a.strip() for a in axioms_str.split(",") if a.strip()} if axioms_str else set()
+        extra = used - ALLOWED_AXIOMS
+        if extra:
+            print(f"ERROR: {name} uses disallowed axioms: {sorted(extra)}", file=sys.stderr)
+            return 1
+
+    if seen == 0:
+        print(f"ERROR: no `#print axioms` audit output found in {path}", file=sys.stderr)
+        return 1
+
+    print(f"verify_emitted_lean: OK ({path}; {seen} declaration(s) verified, zero external deps)")
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return verify_file(Path(sys.argv[1]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

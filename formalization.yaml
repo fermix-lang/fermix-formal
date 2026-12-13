@@ -6,15 +6,19 @@ project:
   description: >-
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     and static-contract soundness guarantees of the Fermix systems programming language
-    (SPEC v0.2, ADR-01 through ADR-13).  Covers five verified pillars: (1) structural `Send`
+    (SPEC v0.2, ADR-01 through ADR-13).  Covers eight verified modules: (1) structural `Send`
     and `Drop` classification (proving `Send` types contain no raw pointers and exposing
     Stage-1's enum payload gap); (2) Mutable Value Semantics (MVS) Law of Exclusivity
     (`inout` vs `inout` and `inout` vs `let`), flow-sensitive `sink` ownership with loop
     fixpoint soundness, and deterministic LIFO `Drop`; (3) two's-complement `BitVec 64`
-    (`-fwrapv`) interval and bitwise mask narrowing soundness, plus a counterexample witness
-    for unbounded saturating addition; (4) transitive `using(...)` capability confinement and
-    disjoint thread-ownership preservation under `sink` transfer; and (5) `'a`-free 2-level
-    lexical `subscript`/`yield` non-escaping projection soundness.
+    (`-fwrapv`) interval and bitwise mask narrowing soundness, full wrap-guarded arithmetic
+    (`add`/`sub`/`mul`/`neg`), and `checked_*`/`saturating_*` specifications; (4) transitive
+    `using(...)` capability confinement, generalized multi-capability `raw(S)` blocks,
+    raw-pointer/MMIO `raw(Mem)` intrinsic confinement, and disjoint thread-ownership
+    preservation under `sink` transfer; (5) `'a`-free 2-level lexical `subscript`/`yield`
+    non-escaping projection soundness; (6) ADR-02 definition-site generic bound soundness;
+    (7) `"FMX1"` `resilient struct` Value Witness Table layout-evolution and destructor safety;
+    and (8) standalone `fermix1 emit-lean` (`fmx-lean-v1`) proof-obligation export soundness.
   authors:
     - name: "Su MingKai"
       github: "3y3y3y-huaiji"
@@ -30,6 +34,9 @@ project:
     - "FermixFormal/Interval.lean"
     - "FermixFormal/Capabilities.lean"
     - "FermixFormal/Projection.lean"
+    - "FermixFormal/Generics.lean"
+    - "FermixFormal/ResilientABI.lean"
+    - "FermixFormal/EmitLean.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
@@ -50,16 +57,21 @@ related_formalizations: []
 
 status:
   scope: >-
-    Formalized in v0.1: Core-Fermix structural `Send` soundness, field-granular MVS Law of
+    Formalized in v0.2: Core-Fermix structural `Send` soundness, field-granular MVS Law of
     Exclusivity, flow-sensitive `sink` ownership with loop-invariant fixpoint, LIFO `Drop`
     zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise mask narrowing (`&&&`, `|||`,
-    `^^^`), wrap-guarded interval addition, dual-track `where` comparison soundness,
-    transitive `using(...)` capability confinement, 2-thread disjoint ownership under `sink`,
-    2-level lexical `subscript`/`yield` non-escaping projections, and four machine-checked
-    counterexample witnesses corresponding to current Stage-0/Stage-1 compiler gaps.
+    `^^^`), complete wrap-guarded interval arithmetic (`add`/`sub`/`mul`/`neg`), explicit
+    `checked_*` and `saturating_*` arithmetic specs, dual-track `where` comparison soundness,
+    transitive `using(...)` and multi-capability `raw(S)` confinement, `raw(Mem)` intrinsic
+    confinement for raw pointers and volatile MMIO, 2-thread disjoint ownership under `sink`,
+    2-level lexical `subscript`/`yield` non-escaping projections, ADR-02 definition-site
+    generic bound soundness, `"FMX1"` `resilient struct` Value Witness Table layout-evolution
+    and destructor dispatch safety, `fermix1 emit-lean` (`fmx-lean-v1`) proof-obligation export
+    soundness, and four machine-checked counterexample witnesses corresponding to Stage-0/Stage-1
+    compiler gaps.
     Not yet formalized (tracked on roadmap): full MIR-to-C23 compilation correctness,
     array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
-    resilient ABI Value Witness Table destruction dispatch, and relaxed memory atomics.
+    and relaxed memory atomics.
   sorry_count: 0
   sorry_in_definitions: 0
   axioms: []
@@ -81,11 +93,13 @@ automation:
 
 fidelity:
   divergences: >-
-    This v0.1 formalization models Core-Fermix (intraprocedural ownership, field-path
-    exclusivity, 64-bit two's-complement intervals, transitive capabilities, 2-level lexical
-    projections, and exclusive thread-heap transfer).  Divergences between the idealized
-    sound rules and the current Stage-0/Stage-1 compiler are explicitly formalized as
-    counterexample witnesses and tracked in `docs/ROADMAP.md` and `fermix-lang/fermix`.
+    This formalization models Core-Fermix (intraprocedural ownership, field-path exclusivity,
+    64-bit two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)`
+    intrinsic confinement, 2-level lexical projections, exclusive thread-heap transfer, ADR-02
+    definition-site generics, `"FMX1"` VWT layout evolution, and `emit-lean` obligations).
+    Divergences between the idealized sound rules and the current Stage-0/Stage-1 compiler are
+    explicitly formalized as counterexample witnesses and tracked in `docs/ROADMAP.md` and
+    `fermix-lang/fermix`.
 
 review:
   status: "self-assessed"
@@ -96,7 +110,8 @@ review:
     The reproducible gate is wired through `.github/workflows/guards.yml`,
     `.github/workflows/lean_build.yml`, `.github/workflows/independent-kernel.yml`, and
     `.github/workflows/pr-cleanup.yml`, supported by `scripts/check_no_secrets.py`,
-    `scripts/verify_ssot.py`, `scripts/check_axioms.py`, and `scripts/classify_changes.py`;
+    `scripts/verify_ssot.py`, `scripts/check_axioms.py`, `scripts/classify_changes.py`,
+    and `scripts/verify_emitted_lean.py`;
     `scripts/verify_ssot.py` fails if any of these artifacts is missing.
 
 alignment:
@@ -152,6 +167,51 @@ alignment:
       module: "FermixFormal.Interval"
       status: "proved"
       note: "Addition widening to top outside [I64_MIN, I64_MAX] is sound on BitVec 64."
+    - source: "F1 / ADR-12 -fwrapv wrap-guarded interval subtraction"
+      lean: "FermixFormal.sub_wrap_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "Subtraction widening to top outside [I64_MIN, I64_MAX] is sound on BitVec 64."
+    - source: "F1 / ADR-12 -fwrapv wrap-guarded interval multiplication"
+      lean: "FermixFormal.mul_wrap_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "Corner-bound multiplication widening to top outside [I64_MIN, I64_MAX] is sound on BitVec 64."
+    - source: "F1 / ADR-12 -fwrapv wrap-guarded interval negation"
+      lean: "FermixFormal.neg_wrap_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "Unary negation widening to top on I64_MIN wraparound is sound on BitVec 64."
+    - source: "F1 / fermix#35 E5 checked_add specification"
+      lean: "FermixFormal.checked_add_spec"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "checkedAdd returns exact sum iff in [I64_MIN, I64_MAX] and none iff overflow."
+    - source: "F1 / fermix#35 E5 checked_sub specification"
+      lean: "FermixFormal.checked_sub_spec"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "checkedSub returns exact difference iff in [I64_MIN, I64_MAX] and none iff overflow."
+    - source: "F1 / fermix#35 E5 checked_mul specification"
+      lean: "FermixFormal.checked_mul_spec"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "checkedMul returns exact product iff in [I64_MIN, I64_MAX] and none iff overflow."
+    - source: "F1 / fermix#35 E5 saturating_add specification"
+      lean: "FermixFormal.saturating_add_spec"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "saturatingAdd clamps x.toInt + y.toInt exactly to [I64_MIN, I64_MAX]."
+    - source: "F1 / fermix#35 E5 saturating_sub specification"
+      lean: "FermixFormal.saturating_sub_spec"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "saturatingSub clamps x.toInt - y.toInt exactly to [I64_MIN, I64_MAX]."
+    - source: "F1 / fermix#35 E5 saturating_mul specification"
+      lean: "FermixFormal.saturating_mul_spec"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "saturatingMul clamps x.toInt * y.toInt exactly to [I64_MIN, I64_MAX]."
     - source: "Stage-0 Gap #5 witness (interval.rs:85-95)"
       lean: "FermixFormal.unbounded_add_unsound_under_fwrapv"
       module: "FermixFormal.Interval"
@@ -167,6 +227,16 @@ alignment:
       module: "FermixFormal.Capabilities"
       status: "proved"
       note: "Reachable raw(Cap) effects remain within caller's declared using(...) set."
+    - source: "F2 / fermix#35 S2 multi-capability raw(S) confinement"
+      lean: "FermixFormal.multi_cap_confinement"
+      module: "FermixFormal.Capabilities"
+      status: "proved"
+      note: "Every capability in any reachable raw(S) block remains within caller's caps."
+    - source: "F2 / fermix#35 E1/E1-bis raw pointer & MMIO confinement"
+      lean: "FermixFormal.pure_safe_no_raw_ptr_or_mmio"
+      module: "FermixFormal.Capabilities"
+      status: "proved"
+      note: "Functions lacking Cap.mem can never transitively forge raw pointers or perform MMIO."
     - source: "SPEC §3.10 / ADR-12 zero-data-race ownership transfer"
       lean: "FermixFormal.send_sink_preserves_disjoint_ownership"
       module: "FermixFormal.Capabilities"
@@ -177,3 +247,38 @@ alignment:
       module: "FermixFormal.Projection"
       status: "proved"
       note: "Checked lexical scope transitions never leave a dangling projection."
+    - source: "F3 / ADR-02 definition-site generic bound soundness"
+      lean: "FermixFormal.definition_site_generic_soundness"
+      module: "FermixFormal.Generics"
+      status: "proved"
+      note: "Definition-site generic checking guarantees type-safe monomorphization for any conforming type."
+    - source: "F3 / fermix-os#2 K9 FMX1 resilient VWT layout-evolution safety"
+      lean: "FermixFormal.vwt_evolution_field_access_safe"
+      module: "FermixFormal.ResilientABI"
+      status: "proved"
+      note: "VWT-mediated field accesses remain in-bounds, size-preserving, and disjoint across layout evolution."
+    - source: "F3 / ADR-01 FMX1 resilient VWT destructor dispatch safety"
+      lean: "FermixFormal.vwt_evolution_destructor_safe"
+      module: "FermixFormal.ResilientABI"
+      status: "proved"
+      note: "Every valid FMX1 VWT with hasDestructor = true exposes a concrete destroySymbol."
+    - source: "F3 / FMX1 concrete reorder + add field evolution witness"
+      lean: "FermixFormal.vwt_reorder_and_add_field_safe"
+      module: "FermixFormal.ResilientABI"
+      status: "proved"
+      note: "Concrete witness of ABI-compatible VWT evolution across field reordering and insertion."
+    - source: "F4 / fermix#34 G7 emit-lean discharge soundness"
+      lean: "FermixFormal.emit_lean_discharge_sound"
+      module: "FermixFormal.EmitLean"
+      status: "proved"
+      note: "Discharging an exported ProofObligation implies concrete BitVec 64 contract validity."
+    - source: "F4 / fermix#34 G7 emit-lean compiler-proven consistency"
+      lean: "FermixFormal.emit_lean_proven_implies_obligation_holds"
+      module: "FermixFormal.EmitLean"
+      status: "proved"
+      note: "Contracts proven by Interval.evalCmp automatically satisfy ObligationHolds."
+    - source: "F4 / fermix#34 G7 emit-lean Unknown export trigger witness"
+      lean: "FermixFormal.emit_lean_unknown_needs_export"
+      module: "FermixFormal.EmitLean"
+      status: "proved"
+      note: "Overlapping intervals yield ContractVerdict.unknown and trigger emit-lean export."

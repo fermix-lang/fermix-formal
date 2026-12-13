@@ -152,6 +152,9 @@ jobs:
             FermixFormal.Interval \
             FermixFormal.Capabilities \
             FermixFormal.Projection \
+            FermixFormal.Generics \
+            FermixFormal.ResilientABI \
+            FermixFormal.EmitLean \
             FermixFormal.Basic \
             FermixFormalCore \
             Solution \

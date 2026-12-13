@@ -12,6 +12,13 @@ Proves:
 3. Disjoint thread ownership & zero data races (`send_sink_preserves_disjoint_ownership`):
    Transferring `Send` values across threads via `sink` preserves single-thread exclusive
    ownership of every heap location, eliminating concurrent read-write and write-write races.
+4. Multi-capability `raw(S)` confinement (`multi_cap_confinement`, `fermix#35` S2):
+   Generalizes `raw(c)` to finite capability sets `raw(S)` (`S ⊆ fn.caps`), proving that
+   every capability in any transitively reachable `raw(S)` block is declared in the caller.
+5. Raw pointer & MMIO intrinsic confinement (`pure_safe_no_raw_ptr_or_mmio`, `fermix#35` E1/E1-bis):
+   When raw pointer creation and MMIO are confined to `raw(Mem)` intrinsics (`@ptr_of`,
+   `@ptr_mut`, `@int_to_ptr`, `@volatile_read`, `@volatile_write`, with no int↔ptr `as` casts),
+   pure safe functions (and any function lacking `Mem`) can never forge raw pointers or perform MMIO.
 -/
 
 namespace FermixFormal.Capabilities
@@ -172,5 +179,117 @@ theorem disjoint_owned_no_cross_thread_alias {st : ConcState} (hinv : DisjointOw
     (h1 : st.locals t1 x1 = some (loc, ty1)) (h2 : st.locals t2 x2 = some (loc, ty2)) :
     t1 = t2 :=
   (hinv.2 t1 x1 t2 x2 loc ty1 ty2 h1 h2).1
+
+/-! ## Part 3: Multi-Capability `raw(S)` Confinement (`fermix#35` S2) -/
+
+/-- Function descriptor generalized to multi-capability `raw(S)` blocks (e.g. `raw(Mem, Asm)`). -/
+structure MultiCapFnDecl where
+  caps : CapSet
+  rawBlocks : List CapSet
+  callees : List FnId
+  deriving Repr
+
+abbrev MultiCapProgram := FnId → MultiCapFnDecl
+
+/-- Every `raw(S)` block satisfies `S ⊆ f.caps` and every callee `g` satisfies `g.caps ⊆ f.caps`. -/
+def MultiCapsWellFormed (P : MultiCapProgram) : Prop :=
+  ∀ f : FnId,
+    (∀ S ∈ (P f).rawBlocks, ∀ c ∈ S, c ∈ (P f).caps) ∧
+    (∀ g ∈ (P f).callees, ∀ c ∈ (P g).caps, c ∈ (P f).caps)
+
+inductive MultiCallsReach (P : MultiCapProgram) : FnId → FnId → Prop where
+  | refl (f : FnId) : MultiCallsReach P f f
+  | step {f g h : FnId} : g ∈ (P f).callees → MultiCallsReach P g h → MultiCallsReach P f h
+
+/-- Generalized Transitive Capability Confinement:
+For any transitively reachable `raw(S)` block in `g`, every capability `c ∈ S` is in `(P f).caps`. -/
+theorem multi_cap_confinement {P : MultiCapProgram} (hwf : MultiCapsWellFormed P)
+    {f g : FnId} (hreach : MultiCallsReach P f g) {S : CapSet}
+    (hblk : S ∈ (P g).rawBlocks) :
+    ∀ c ∈ S, c ∈ (P f).caps := by
+  induction hreach with
+  | refl f => exact (hwf f).1 S hblk
+  | step hg _ ih =>
+      intro c hc
+      exact (hwf _).2 _ hg c (ih hblk c hc)
+
+/-! ## Part 4: Raw Pointer & MMIO Intrinsic Confinement (`fermix#35` E1 / E1-bis) -/
+
+/-- The five `raw(Mem)`-gated intrinsics for raw pointer creation and volatile MMIO. -/
+inductive MemIntrinsic where
+  | ptrOf
+  | ptrMut
+  | intToPtr
+  | volatileRead
+  | volatileWrite
+  deriving DecidableEq, Repr, BEq
+
+/-- Core expression operations; `as` permits only integer-to-integer casts (no int↔ptr `as`). -/
+inductive ExprOp where
+  | safeArith
+  | safeCastIntToInt
+  | memIntrinsic (op : MemIntrinsic)
+  | asmBlock
+  | ffiCall
+  deriving DecidableEq, Repr, BEq
+
+/-- Capabilities required to execute each expression operation. -/
+def ExprOp.requiredCaps : ExprOp → CapSet
+  | .safeArith => []
+  | .safeCastIntToInt => []
+  | .memIntrinsic _ => [.mem]
+  | .asmBlock => [.asm]
+  | .ffiCall => [.ffi]
+
+/-- Whether an operation can forge/derive a raw pointer or perform volatile MMIO. -/
+def ExprOp.forgesRawPtrOrMMIO : ExprOp → Bool
+  | .memIntrinsic _ => true
+  | _ => false
+
+structure IntrinsicFnDecl where
+  caps : CapSet
+  ops : List ExprOp
+  callees : List FnId
+  deriving Repr
+
+abbrev IntrinsicProgram := FnId → IntrinsicFnDecl
+
+/-- Well-formedness when raw pointers and MMIO are confined to `raw(Mem)` intrinsics. -/
+def IntrinsicProgWellFormed (P : IntrinsicProgram) : Prop :=
+  ∀ f : FnId,
+    (∀ op ∈ (P f).ops, ∀ c ∈ op.requiredCaps, c ∈ (P f).caps) ∧
+    (∀ g ∈ (P f).callees, ∀ c ∈ (P g).caps, c ∈ (P f).caps)
+
+inductive IntrinsicCallsReach (P : IntrinsicProgram) : FnId → FnId → Prop where
+  | refl (f : FnId) : IntrinsicCallsReach P f f
+  | step {f g h : FnId} :
+      g ∈ (P f).callees → IntrinsicCallsReach P g h → IntrinsicCallsReach P f h
+
+private theorem intrinsic_cap_reach {P : IntrinsicProgram} (hwf : IntrinsicProgWellFormed P)
+    {f g : FnId} (hreach : IntrinsicCallsReach P f g) {op : ExprOp}
+    (hop : op ∈ (P g).ops) {c : Cap} (hc : c ∈ op.requiredCaps) :
+    c ∈ (P f).caps := by
+  induction hreach with
+  | refl f => exact (hwf f).1 op hop c hc
+  | step hg _ ih => exact (hwf _).2 _ hg c (ih hop)
+
+/-- Raw Pointer & MMIO Confinement Theorem:
+When raw pointer creation and MMIO are confined to `raw(Mem)` intrinsics (`@ptr_of`, `@ptr_mut`,
+`@int_to_ptr`, `@volatile_read`, `@volatile_write`) with no int↔ptr `as` casts, no function
+lacking `Cap.mem` (in particular, any pure safe function with `caps = []`) can ever transitively
+forge a raw pointer or perform volatile MMIO. -/
+theorem pure_safe_no_raw_ptr_or_mmio {P : IntrinsicProgram} (hwf : IntrinsicProgWellFormed P)
+    {f g : FnId} (hnomem : Cap.mem ∉ (P f).caps)
+    (hreach : IntrinsicCallsReach P f g) {op : ExprOp} (hop : op ∈ (P g).ops) :
+    op.forgesRawPtrOrMMIO = false := by
+  cases op with
+  | safeArith => rfl
+  | safeCastIntToInt => rfl
+  | asmBlock => rfl
+  | ffiCall => rfl
+  | memIntrinsic m =>
+      have hmem : Cap.mem ∈ (P f).caps :=
+        intrinsic_cap_reach hwf hreach hop (by simp [ExprOp.requiredCaps])
+      exact absurd hmem hnomem
 
 end FermixFormal.Capabilities

@@ -3,6 +3,9 @@ import FermixFormal.MVS
 import FermixFormal.Interval
 import FermixFormal.Capabilities
 import FermixFormal.Projection
+import FermixFormal.Generics
+import FermixFormal.ResilientABI
+import FermixFormal.EmitLean
 import FermixFormal.Basic
 
 /-!
