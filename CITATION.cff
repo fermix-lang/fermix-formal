@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this formalization in academic or engineering work, please cite it as below."
+authors:
+  - family-names: "Su"
+    given-names: "MingKai"
+    orcid: "https://orcid.org/0009-0008-2312-6913"
+title: "Core-Fermix Memory Safety Metatheory (Lean 4 Formalization)"
+version: "0.1.0"
+date-released: "2026-12-14"
+url: "https://github.com/fermix-lang/fermix-formal"
+repository-code: "https://github.com/fermix-lang/fermix-formal"
+keywords:
+  - "Lean 4"
+  - "Fermix"
+  - "Mutable Value Semantics"
+  - "Memory Safety"
+  - "Formal Verification"
+  - "Abstract Interpretation"
+  - "Capability Safety"
+  - "Programming Languages"
+license: "Apache-2.0"

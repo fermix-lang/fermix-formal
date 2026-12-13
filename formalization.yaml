@@ -1,0 +1,179 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathlib-initiative/formalization.yaml/main/schema/formalization.schema.json
+version: "v0.4"
+
+project:
+  name: "Core-Fermix Memory Safety Metatheory (Lean 4 Formalization)"
+  description: >-
+    A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
+    and static-contract soundness guarantees of the Fermix systems programming language
+    (SPEC v0.2, ADR-01 through ADR-13).  Covers five verified pillars: (1) structural `Send`
+    and `Drop` classification (proving `Send` types contain no raw pointers and exposing
+    Stage-1's enum payload gap); (2) Mutable Value Semantics (MVS) Law of Exclusivity
+    (`inout` vs `inout` and `inout` vs `let`), flow-sensitive `sink` ownership with loop
+    fixpoint soundness, and deterministic LIFO `Drop`; (3) two's-complement `BitVec 64`
+    (`-fwrapv`) interval and bitwise mask narrowing soundness, plus a counterexample witness
+    for unbounded saturating addition; (4) transitive `using(...)` capability confinement and
+    disjoint thread-ownership preservation under `sink` transfer; and (5) `'a`-free 2-level
+    lexical `subscript`/`yield` non-escaping projection soundness.
+  authors:
+    - name: "Su MingKai"
+      github: "3y3y3y-huaiji"
+      orcid: "0009-0008-2312-6913"
+  license: "Apache-2.0"
+  # Single source of truth: `lean-toolchain`.  `scripts/verify_ssot.py` fails if
+  # this differs from the pinned toolchain.
+  toolchain:
+    lean: "v4.36.0"
+  modules:
+    - "FermixFormal/Types.lean"
+    - "FermixFormal/MVS.lean"
+    - "FermixFormal/Interval.lean"
+    - "FermixFormal/Capabilities.lean"
+    - "FermixFormal/Projection.lean"
+    - "FermixFormal/Basic.lean"
+  responsible_maintainers:
+    - name: "Su MingKai"
+      github: "3y3y3y-huaiji"
+      orcid: "0009-0008-2312-6913"
+
+classification:
+  arxiv: ["cs.PL", "cs.LO"]
+
+sources:
+  - title: "Fermix v0.2 Language Specification and Architecture Decision Records"
+    id: "https://github.com/fermix-lang/fermix"
+    type: "web post"
+    relationship: background
+    note: "Target language specification (SPEC.md, docs/DECISIONS.md ADR-01..ADR-13) and Stage-0/Stage-1 compiler implementations audited by this formalization."
+
+related_formalizations: []
+
+status:
+  scope: >-
+    Formalized in v0.1: Core-Fermix structural `Send` soundness, field-granular MVS Law of
+    Exclusivity, flow-sensitive `sink` ownership with loop-invariant fixpoint, LIFO `Drop`
+    zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise mask narrowing (`&&&`, `|||`,
+    `^^^`), wrap-guarded interval addition, dual-track `where` comparison soundness,
+    transitive `using(...)` capability confinement, 2-thread disjoint ownership under `sink`,
+    2-level lexical `subscript`/`yield` non-escaping projections, and four machine-checked
+    counterexample witnesses corresponding to current Stage-0/Stage-1 compiler gaps.
+    Not yet formalized (tracked on roadmap): full MIR-to-C23 compilation correctness,
+    array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
+    resilient ABI Value Witness Table destruction dispatch, and relaxed memory atomics.
+  sorry_count: 0
+  sorry_in_definitions: 0
+  axioms: []
+
+automation:
+  methods:
+    - method: "agent"
+      models: ["Gemini"]
+      framework: "Lean 4 (zero external dependencies; agent-driven formalization and CI gating)"
+      tool_setup: >-
+        Proofs default to `grind`, falling back to `omega`, `simp`, or `decide` where lighter;
+        every change is validated by `lake build -KwarningAsError=true`, `SpecCheck.lean`,
+        `scripts/check_axioms.py`, `leanchecker`, and independent Rust kernel replay (`nanoda`).
+      hardware: "local machine + GitHub Actions"
+  notes: >-
+    Human maintainer set the language specification and formalization governance baseline;
+    agent audited Stage-0/Stage-1 compiler code, formulated the Core-Fermix semantics and
+    counterexample witnesses, and verified all proofs mechanically.
+
+fidelity:
+  divergences: >-
+    This v0.1 formalization models Core-Fermix (intraprocedural ownership, field-path
+    exclusivity, 64-bit two's-complement intervals, transitive capabilities, 2-level lexical
+    projections, and exclusive thread-heap transfer).  Divergences between the idealized
+    sound rules and the current Stage-0/Stage-1 compiler are explicitly formalized as
+    counterexample witnesses and tracked in `docs/ROADMAP.md` and `fermix-lang/fermix`.
+
+review:
+  status: "self-assessed"
+  reviewers: []
+  notes: >-
+    Every core theorem is verified by Lean 4's kernel (`lake build -KwarningAsError=true`
+    plus `leanchecker`) and audited by `nanoda` in `.github/workflows/independent-kernel.yml`.
+    The reproducible gate is wired through `.github/workflows/guards.yml`,
+    `.github/workflows/lean_build.yml`, `.github/workflows/independent-kernel.yml`, and
+    `.github/workflows/pr-cleanup.yml`, supported by `scripts/check_no_secrets.py`,
+    `scripts/verify_ssot.py`, `scripts/check_axioms.py`, and `scripts/classify_changes.py`;
+    `scripts/verify_ssot.py` fails if any of these artifacts is missing.
+
+alignment:
+  namespace: "FermixFormal"
+  statements:
+    - source: "SPEC §3.10 / ADR-12 structural Send"
+      lean: "FermixFormal.send_no_raw_ptr"
+      module: "FermixFormal.Types"
+      status: "proved"
+      note: "No Send type contains an unencapsulated raw pointer."
+    - source: "Stage-1 Gap #4 witness (enum Send leak)"
+      lean: "FermixFormal.enum_raw_ptr_not_send"
+      module: "FermixFormal.Types"
+      status: "proved"
+      note: "Enum carrying `*var i64` is non-Send."
+    - source: "SPEC §3.1 / E1003 Law of Exclusivity"
+      lean: "FermixFormal.exclusivity_forbids_rw_and_ww_alias"
+      module: "FermixFormal.MVS"
+      status: "proved"
+      note: "Full exclusivity forbids both inout×inout and inout×let aliasing."
+    - source: "Stage-1 Gap #1 witness (checker.fmx:459-535)"
+      lean: "FermixFormal.stage1_inout_only_misses_rw_alias"
+      module: "FermixFormal.MVS"
+      status: "proved"
+      note: "f(inout x, x) bypasses inout-only check."
+    - source: "SPEC §3.1 / E1002 flow-sensitive sink ownership"
+      lean: "FermixFormal.sink_flow_soundness"
+      module: "FermixFormal.MVS"
+      status: "proved"
+      note: "Well-checked statements never trigger use-after-move."
+    - source: "Stage-1 Gap #2 witness (checker.fmx:959-980)"
+      lean: "FermixFormal.single_pass_while_unsound_witness"
+      module: "FermixFormal.MVS"
+      status: "proved"
+      note: "Moving an outer variable inside while triggers UAM on iteration 2."
+    - source: "SPEC §3.2 / ADR-01 deterministic LIFO Drop"
+      lean: "FermixFormal.lifo_drop_sound"
+      module: "FermixFormal.MVS"
+      status: "proved"
+      note: "LIFO Drop over distinct locals never double-frees and reclaims all resources."
+    - source: "SPEC §3.7 / ADR-13 bitwise mask narrowing"
+      lean: "FermixFormal.bit_and_nonneg_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "0 <= (x &&& c).toInt <= c.toInt for all BitVec 64 x and non-negative c."
+    - source: "ADR-13 abstract Interval.bitAnd soundness"
+      lean: "FermixFormal.bit_and_interval_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "Interval.bitAnd over-approximates BitVec 64 bitwise AND."
+    - source: "ADR-12 -fwrapv wrap-guarded interval addition"
+      lean: "FermixFormal.add_wrap_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "Addition widening to top outside [I64_MIN, I64_MAX] is sound on BitVec 64."
+    - source: "Stage-0 Gap #5 witness (interval.rs:85-95)"
+      lean: "FermixFormal.unbounded_add_unsound_under_fwrapv"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "I64_MAX + 1 wraps negative under -fwrapv, falsifying unbounded interval proof."
+    - source: "SPEC §3.7 / ADR-04 dual-track where comparison soundness"
+      lean: "FermixFormal.eval_cmp_sound"
+      module: "FermixFormal.Interval"
+      status: "proved"
+      note: "Proven/Violated verdicts imply concrete truth/falsity on BitVec 64."
+    - source: "SPEC §3.5 / ADR-09/12 transitive capability confinement"
+      lean: "FermixFormal.capability_confinement"
+      module: "FermixFormal.Capabilities"
+      status: "proved"
+      note: "Reachable raw(Cap) effects remain within caller's declared using(...) set."
+    - source: "SPEC §3.10 / ADR-12 zero-data-race ownership transfer"
+      lean: "FermixFormal.send_sink_preserves_disjoint_ownership"
+      module: "FermixFormal.Capabilities"
+      status: "proved"
+      note: "Send sink transfer preserves single-thread exclusive heap ownership."
+    - source: "SPEC §3.3 / ADR-03 non-escaping subscript/yield"
+      lean: "FermixFormal.projection_never_dangles"
+      module: "FermixFormal.Projection"
+      status: "proved"
+      note: "Checked lexical scope transitions never leave a dangling projection."

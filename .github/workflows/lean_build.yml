@@ -1,0 +1,162 @@
+name: Lean 4 CI
+
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/**'
+      - 'LICENSE*'
+      - 'AGENTS.md'
+  pull_request:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/**'
+      - 'LICENSE*'
+      - 'AGENTS.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    name: Secret and layout gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Refuse credentials and scratch files
+        run: python3 scripts/check_no_secrets.py --tree
+
+      - name: SSOT gate
+        run: python3 scripts/verify_ssot.py
+
+  classify:
+    name: Classify change set
+    runs-on: ubuntu-latest
+    outputs:
+      lean: ${{ steps.classify.outputs.lean }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/classify_changes.py
+
+  build:
+    name: Build and Verify
+    needs: [guards, classify]
+    if: needs.classify.outputs.lean == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install elan
+        run: |
+          curl -sSfL --retry 5 --retry-connrefused https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          rm elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Lean & Lake Toolchain
+        run: |
+          lean --version
+          lake --version
+
+      - name: Lean build (all audited targets)
+        run: |
+          lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
+
+      - name: Lean build (audit module)
+        run: |
+          lake env lean -D warningAsError=true AuditAxioms.lean
+
+      - name: Comparator targets (Solution & Challenge)
+        run: |
+          lake build Solution
+          lake build Challenge
+
+      - name: Core source gate (no sorry/admit/native_decide/axiom)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          def strip_comments(s: str) -> str:
+              s = re.sub(r"/-.*?-/", "", s, flags=re.S)
+              s = re.sub(r"--[^\n]*", "", s)
+              return s
+
+          core = sorted(pathlib.Path("FermixFormal").glob("*.lean")) + [
+              pathlib.Path("FermixFormalCore.lean"),
+              pathlib.Path("FermixFormal.lean"),
+              pathlib.Path("Solution.lean"),
+              pathlib.Path("SpecCheck.lean"),
+          ]
+          bad = False
+          for f in core:
+              text = strip_comments(f.read_text(encoding="utf-8"))
+              for kw in ("sorry", "admit", "native_decide"):
+                  for m in re.finditer(r"\b" + kw + r"\b", text):
+                      line = text[: m.start()].count("\n") + 1
+                      print(f"::error file={f},line={line}::forbidden `{kw}` in core module")
+                      bad = True
+              if re.search(r"^\s*(private\s+|protected\s+|noncomputable\s+)*axiom\b", text, re.M):
+                  print(f"::error file={f}::core modules must not declare axioms")
+                  bad = True
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Verify root library surface
+        run: lake env lean -D warningAsError=true FermixFormal.lean
+
+      - name: Kernel Axioms Verification
+        run: |
+          python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+
+      - name: SpecCheck (definition, statement and witness lock)
+        run: |
+          lake env lean -D warningAsError=true SpecCheck.lean
+
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 5 --retry-connrefused -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.9/actionlint_1.7.9_linux_amd64.tar.gz
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: Kernel replay (leanchecker)
+        run: |
+          set -euo pipefail
+          for m in \
+            FermixFormal.Types \
+            FermixFormal.MVS \
+            FermixFormal.Interval \
+            FermixFormal.Capabilities \
+            FermixFormal.Projection \
+            FermixFormal.Basic \
+            FermixFormalCore \
+            Solution \
+            SpecCheck; do
+            echo "::group::leanchecker $m"
+            lake env leanchecker "$m"
+            echo "::endgroup::"
+          done

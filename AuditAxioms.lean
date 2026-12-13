@@ -1,0 +1,65 @@
+import FermixFormalCore
+
+/-!
+# Kernel axiom audit for the zero-axiom core (`AuditAxioms.lean`)
+
+Run with:
+
+```bash
+lake env lean AuditAxioms.lean
+```
+
+CI wraps this in `scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice`,
+rejecting `sorryAx` and any axiom outside the Lean standard triple.
+-/
+
+-- FermixFormal.Types
+#print axioms FermixFormal.Types.send_no_raw_ptr
+#print axioms FermixFormal.Types.enum_raw_ptr_not_send
+
+-- FermixFormal.MVS
+#print axioms FermixFormal.MVS.Place.overlaps_symm
+#print axioms FermixFormal.MVS.Place.disjoint_diff_first_field
+#print axioms FermixFormal.MVS.exclusivity_forbids_rw_and_ww_alias
+#print axioms FermixFormal.MVS.stage1_inout_only_misses_rw_alias
+#print axioms FermixFormal.MVS.sink_flow_soundness
+#print axioms FermixFormal.MVS.single_pass_while_unsound_witness
+#print axioms FermixFormal.MVS.lifo_drop_sound
+
+-- FermixFormal.Interval
+#print axioms FermixFormal.Interval.bit_and_nonneg_sound
+#print axioms FermixFormal.Interval.bit_and_bounds_elim
+#print axioms FermixFormal.Interval.bit_and_interval_sound
+#print axioms FermixFormal.Interval.bit_or_nonneg_sound
+#print axioms FermixFormal.Interval.bit_xor_nonneg_sound
+#print axioms FermixFormal.Interval.add_wrap_sound
+#print axioms FermixFormal.Interval.unbounded_add_unsound_under_fwrapv
+#print axioms FermixFormal.Interval.eval_cmp_sound
+
+-- FermixFormal.Capabilities
+#print axioms FermixFormal.Capabilities.capability_confinement
+#print axioms FermixFormal.Capabilities.main_lacks_privileged_caps
+#print axioms FermixFormal.Capabilities.send_sink_preserves_disjoint_ownership
+#print axioms FermixFormal.Capabilities.disjoint_owned_no_cross_thread_alias
+
+-- FermixFormal.Projection
+#print axioms FermixFormal.Projection.projected_cannot_escape
+#print axioms FermixFormal.Projection.yield_mode_consistent
+#print axioms FermixFormal.Projection.projection_never_dangles
+
+-- FermixFormal.Basic (advertised Comparator surface)
+#print axioms FermixFormal.send_no_raw_ptr
+#print axioms FermixFormal.enum_raw_ptr_not_send
+#print axioms FermixFormal.exclusivity_forbids_rw_and_ww_alias
+#print axioms FermixFormal.stage1_inout_only_misses_rw_alias
+#print axioms FermixFormal.sink_flow_soundness
+#print axioms FermixFormal.single_pass_while_unsound_witness
+#print axioms FermixFormal.lifo_drop_sound
+#print axioms FermixFormal.bit_and_nonneg_sound
+#print axioms FermixFormal.bit_and_interval_sound
+#print axioms FermixFormal.add_wrap_sound
+#print axioms FermixFormal.unbounded_add_unsound_under_fwrapv
+#print axioms FermixFormal.eval_cmp_sound
+#print axioms FermixFormal.capability_confinement
+#print axioms FermixFormal.send_sink_preserves_disjoint_ownership
+#print axioms FermixFormal.projection_never_dangles

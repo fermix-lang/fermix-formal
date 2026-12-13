@@ -1,0 +1,14 @@
+import FermixFormal.Types
+import FermixFormal.MVS
+import FermixFormal.Interval
+import FermixFormal.Capabilities
+import FermixFormal.Projection
+import FermixFormal.Basic
+
+/-!
+# `FermixFormalCore` — Zero-axiom core entry point
+
+Imports all verified Core-Fermix memory-safety formalization modules.
+Every `FermixFormal/*.lean` module must be import-reachable from this file
+(mechanically enforced by `scripts/verify_ssot.py`).
+-/

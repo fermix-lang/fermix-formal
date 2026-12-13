@@ -1,0 +1,90 @@
+<h3>English | <a href="README.zh-CN.md">简体中文</a></h3>
+
+# Fermix Formal — Lean 4 Memory Safety Metatheory
+
+[![Secret and layout gate](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml)
+[![Lean 4 CI](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml)
+[![Independent kernel (nanoda)](https://github.com/fermix-lang/fermix-formal/actions/workflows/independent-kernel.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/independent-kernel.yml)
+[![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
+
+Machine-checked **Lean v4.36.0** (zero external dependencies) formalization of the memory-safety,
+concurrency-safety, and static-contract soundness properties of the
+[Fermix](https://github.com/fermix-lang/fermix) systems programming language (`SPEC.md` v0.2,
+ADR-01 through ADR-13).
+
+> **Design goal:** Prove *exactly* what guarantees make Fermix strictly memory-safe and
+> data-race-free without `'a` lifetimes, **and** expose every concrete gap where the current
+> Stage-0/Stage-1 compiler falls short — turning formal proofs directly into an executable
+> compiler hardening roadmap ([docs/ROADMAP.md](docs/ROADMAP.md) ·
+> [中文路线图](docs/ROADMAP.zh-CN.md)).
+
+---
+
+## Architecture: Statement / Proof Separation & Triple Verification
+
+This repository follows the strict **Comparator (Challenge–Solution)** formalization standard:
+
+| Component | Role | Rules |
+| :--- | :--- | :--- |
+| [Challenge.lean](Challenge.lean) | Standalone statement surface (definitions + advertised theorems) | **Only** file allowed to contain `sorry` |
+| [Solution.lean](Solution.lean) | Comparator proof entry point (`import FermixFormal.Basic`) | Zero `sorry`, zero custom axioms |
+| [FermixFormalCore.lean](FermixFormalCore.lean) | Zero-axiom core aggregator | Must transitively import every `FermixFormal/*.lean` |
+| [SpecCheck.lean](SpecCheck.lean) | Read-only definition (`rfl`), statement (`exact`), and anchor (`decide`) locks | Compiled with `-KwarningAsError=true` |
+| [AuditAxioms.lean](AuditAxioms.lean) | `#print axioms` audit for every core theorem | Strictly within `{propext, Quot.sound, Classical.choice}` |
+| [comparator.json](comparator.json) | Comparator manifest (`enable_nanoda: true`) | Mechanically cross-checked by [scripts/verify_ssot.py](scripts/verify_ssot.py) |
+| [formalization.yaml](formalization.yaml) | Structured formalization registry metadata | Bidirectional SSOT with [lean-toolchain](lean-toolchain) and CI |
+
+Verification layers in CI:
+1. **Lean 4 kernel**: `lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck`
+2. **Standalone `leanchecker`**: per-module `.olean` kernel replay
+3. **Independent Rust kernel (`nanoda`)**: `lean4export` + `nanoda_bin` from-scratch type checking in [.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)
+4. **SSOT & Secret gates**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py), [scripts/verify_ssot.py](scripts/verify_ssot.py), [scripts/check_axioms.py](scripts/check_axioms.py)
+
+---
+
+## Verified Core Modules (`Lean v4.36.0`, zero `sorry`, zero custom axioms)
+
+| Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
+| :--- | :--- | :--- |
+| [FermixFormal/Types.lean](FermixFormal/Types.lean) | Structural `Send` & `Drop` (ADR-01, ADR-12) | `send_no_raw_ptr`; **Gap #4 witness** `enum_raw_ptr_not_send` (Stage-1 only scans `struct`, missing `enum` raw-pointer payloads) |
+| [FermixFormal/MVS.lean](FermixFormal/MVS.lean) | MVS Exclusivity, Flow-Sensitive `sink` & LIFO `Drop` (SPEC §3.1–3.2) | `exclusivity_forbids_rw_and_ww_alias`, `sink_flow_soundness`, `lifo_drop_sound`; **Gap #1 witness** `stage1_inout_only_misses_rw_alias` (`f(inout x, x)`); **Gap #2 witness** `single_pass_while_unsound_witness` (`while { sink x; }`) |
+| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64` (`-fwrapv`) Intervals & Dual-Track `where` (ADR-04, ADR-12, ADR-13) | `bit_and_nonneg_sound`, `bit_and_bounds_elim`, `bit_and_interval_sound`, `bit_or_nonneg_sound`, `bit_xor_nonneg_sound`, `add_wrap_sound`, `eval_cmp_sound`; **Gap #5 witness** `unbounded_add_unsound_under_fwrapv` (`I64_MAX + 1 < 0`) |
+| [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | Transitive `using(...)` & Zero-Data-Race Concurrency (ADR-09, ADR-12) | `capability_confinement`, `main_lacks_privileged_caps`, `send_sink_preserves_disjoint_ownership`, `disjoint_owned_no_cross_thread_alias` |
+| [FermixFormal/Projection.lean](FermixFormal/Projection.lean) | Non-Escaping `subscript`/`yield` Regions (ADR-03) | `projected_cannot_escape`, `yield_mode_consistent`, `projection_never_dangles` |
+| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 15 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
+
+---
+
+## Local Verification
+
+Requires Lean `v4.36.0` (automatically selected via `elan` from [lean-toolchain](lean-toolchain))
+and Python 3:
+
+```bash
+# Install pre-commit secret/layout guard once per clone
+git config core.hooksPath .githooks
+
+# Lightweight governance & SSOT gates
+python3 scripts/check_no_secrets.py --tree
+python3 scripts/verify_ssot.py
+
+# Full Lean 4 build with warnings-as-errors + axiom audit + leanchecker
+lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
+lake build Challenge
+python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+lake env leanchecker FermixFormalCore
+```
+
+---
+
+## Documentation & Governance
+
+- **Memory Safety Audit & Compiler Hardening Roadmap**: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/ROADMAP.zh-CN.md](docs/ROADMAP.zh-CN.md)
+- **Architecture Decisions**: [docs/DECISIONS.md](docs/DECISIONS.md)
+- **Agent & Contributor Discipline**: [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
+- **Citation**: [CITATION.cff](CITATION.cff) · [.zenodo.json](.zenodo.json)
+
+## License
+
+Dual-licensed under Apache License 2.0 ([LICENSE](LICENSE)) or Mulan Permissive Software License
+v2 ([LICENSE-MULAN](LICENSE-MULAN)), at your option.

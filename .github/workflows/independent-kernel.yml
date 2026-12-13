@@ -1,0 +1,106 @@
+name: Independent kernel (nanoda)
+
+# Second, fully independent kernel replay: `lean4export` serializes the compiled
+# environment to the portable export format and `nanoda_bin` (Rust) type-checks
+# every proof term from scratch.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+    types: [ labeled ]
+  schedule:
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned to the commits validated against Lean v4.36.0 (export format 3.1.0).
+  LEAN4EXPORT_REV: df81913eee5519d5a88ae5b0fd701b5298cc29ab
+  NANODA_REV: 0da9f98feadd3a0a2ef4b3dbcf52a298a6fef929
+
+jobs:
+  nanoda-check:
+    name: nanoda check (FermixFormalCore)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.label.name == 'run-independent-kernel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install elan
+        run: |
+          curl -sSfL --retry 5 --retry-connrefused https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          rm elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Lean & Lake Toolchain
+        run: |
+          lean --version
+          lake --version
+
+      - name: Lake Build (FermixFormalCore)
+        run: lake build -KwarningAsError=true FermixFormalCore
+
+      - name: Build lean4export
+        run: |
+          set -euo pipefail
+          git clone https://github.com/leanprover/lean4export.git "$RUNNER_TEMP/lean4export"
+          cd "$RUNNER_TEMP/lean4export"
+          git checkout "$LEAN4EXPORT_REV"
+          cp "$GITHUB_WORKSPACE/lean-toolchain" lean-toolchain
+          lake build
+          echo "LEAN4EXPORT_BIN=$RUNNER_TEMP/lean4export/.lake/build/bin/lean4export" >> "$GITHUB_ENV"
+
+      - name: Build nanoda_lib
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ammkrn/nanoda_lib.git "$RUNNER_TEMP/nanoda_lib"
+          cd "$RUNNER_TEMP/nanoda_lib"
+          git checkout "$NANODA_REV"
+          cargo build --release
+          echo "NANODA_BIN=$RUNNER_TEMP/nanoda_lib/target/release/nanoda_bin" >> "$GITHUB_ENV"
+
+      - name: Export FermixFormalCore
+        run: |
+          set -euo pipefail
+          lake env "$LEAN4EXPORT_BIN" FermixFormalCore > "$RUNNER_TEMP/core.export"
+          head -c 200 "$RUNNER_TEMP/core.export"; echo
+          ls -lh "$RUNNER_TEMP/core.export"
+
+      - name: nanoda check (FermixFormalCore)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/nanoda-core.json" <<JSON
+          {
+            "export_file_path": "$RUNNER_TEMP/core.export",
+            "use_stdin": false,
+            "num_threads": 4,
+            "unsafe_permit_all_axioms": true,
+            "unpermitted_axiom_hard_error": false,
+            "nat_extension": true,
+            "string_extension": true
+          }
+          JSON
+          "$NANODA_BIN" "$RUNNER_TEMP/nanoda-core.json"
+
+  nanoda:
+    name: nanoda independent kernel
+    needs: [ nanoda-check ]
+    if: always() && needs['nanoda-check'].result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Independent kernel verified
+        run: echo "FermixFormalCore export passed nanoda independent kernel check."

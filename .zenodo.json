@@ -1,0 +1,35 @@
+{
+  "title": "Core-Fermix Memory Safety Metatheory (Lean 4 Formalization)",
+  "description": "Machine-checked zero-external-dependency Lean 4 formalization of the memory safety, concurrency safety, and static contract soundness of the Fermix systems programming language (Mutable Value Semantics, flow-sensitive sink ownership, deterministic LIFO Drop, BitVec 64 -fwrapv interval and bitwise narrowing soundness, transitive capability confinement, and non-escaping subscript/yield projections), verified with zero sorry, leanchecker, and nanoda.",
+  "creators": [
+    {
+      "name": "Su, MingKai",
+      "affiliation": "Fermix Language Project",
+      "orcid": "0009-0008-2312-6913"
+    }
+  ],
+  "keywords": [
+    "Lean 4",
+    "Fermix",
+    "Mutable Value Semantics",
+    "Memory Safety",
+    "Formal Verification",
+    "Abstract Interpretation",
+    "Interactive Theorem Proving"
+  ],
+  "license": "Apache-2.0",
+  "upload_type": "software",
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/fermix-lang/fermix-formal",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/fermix-lang/fermix",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
+  ]
+}
