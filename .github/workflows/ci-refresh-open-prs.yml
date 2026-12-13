@@ -1,0 +1,34 @@
+name: CI · Refresh Open PRs on Gate Upgrade
+run-name: CI Refresh Open PRs · ${{ github.sha }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/guards.yml'
+      - '.github/workflows/lean_build.yml'
+      - '.github/workflows/independent-kernel.yml'
+      - '.github/workflows/pr-governance.yml'
+      - 'scripts/verify_ssot.py'
+      - 'scripts/check_no_secrets.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: ci-refresh-open-prs
+  cancel-in-progress: false
+
+jobs:
+  refresh-open-prs:
+    name: Refresh Stale Open PRs
+    uses: fermix-lang/.github/.github/workflows/ci-refresh-open-prs.yml@12bdb80c571065082bf6f29d070e12348d6c3dff
+    with:
+      base_branch: main
+      ci_workflow: lean_build.yml
+      control_plane_ref: 12bdb80c571065082bf6f29d070e12348d6c3dff
+    secrets:
+      ci_bot_token: ${{ secrets.CI_BOT_TOKEN }}
