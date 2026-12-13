@@ -14,7 +14,7 @@ Enforces bidirectional mechanical coupling across:
    and `FermixFormal/Basic.lean` (exported via `Solution.lean`) and is audited in
    `AuditAxioms.lean`.
 4. CI artifacts: every core workflow and script exists and is named in `formalization.yaml`;
-   all GitHub Actions `uses:` pins are 40-char commit SHAs.
+   all GitHub Actions `uses:` pins are 40-char (SHA-1) or 64-char (SHA-256) commit SHAs.
 5. License & governance files: dual `LICENSE` + `LICENSE-MULAN`, `CITATION.cff`, `.zenodo.json`,
    `AGENTS.md`, `SECURITY.md`, no root `TODO.md`.
 6. Repository-internal markdown links and backtick paths in `README*.md`, `AGENTS.md`, `docs/*.md`.
@@ -39,7 +39,7 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 CODE_RE = re.compile(r"`([^`\n]+)`")
 MATH_CHARS = set("^+\\${}=* \t")
 USES_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
-SHA_PIN_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+SHA_PIN_RE = re.compile(r"^[^@]+@(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 FORMALIZATION_ARTIFACT_RE = re.compile(
     r"(?:\.github/workflows/[A-Za-z0-9_./-]+\.ya?ml"
     r"|scripts/[A-Za-z0-9_.-]+\.(?:py|sh))"
@@ -228,7 +228,7 @@ def check_ci_artifacts() -> None:
                 if m and not SHA_PIN_RE.match(m.group(1)):
                     fail(
                         f"{wf.relative_to(ROOT)}:{lineno}: unpinned GitHub Action `{m.group(1)}` "
-                        "(must pin 40-char commit SHA)"
+                        "(must pin 40-char SHA-1 or 64-char SHA-256 commit SHA)"
                     )
 
 
