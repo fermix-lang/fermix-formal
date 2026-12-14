@@ -320,6 +320,38 @@ example :
 
 end SpecCheck.EmitLean
 
+/-! ## `FermixFormal.CapKernelBridge` (`fmx-lean-v2` Implementation Bridge Lock) -/
+
+namespace SpecCheck.CapKernelBridge
+
+open FermixFormal.CapKernelBridge
+
+example (parent_rights req_rights : UInt32) :
+    (cap_attenuate parent_rights req_rights &&& parent_rights) =
+      cap_attenuate parent_rights req_rights :=
+  FermixFormal.CapKernelBridge.cap_attenuate_monotonic parent_rights req_rights
+
+example (slots obj_gens : Array UInt32) (slot_idx handle_gen req : UInt32)
+    (h_ovf : slot_idx.toNat * 4 ≥ UInt32.size) :
+    (cap_table_verify slots obj_gens slot_idx handle_gen req).err = CapError.Overflow :=
+  FermixFormal.CapKernelBridge.cap_verify_mul_overflow_safe slots obj_gens slot_idx handle_gen req h_ovf
+
+example (slots obj_gens : Array UInt32) (slot_idx handle_gen req : UInt32)
+    (h_ok : (cap_table_verify slots obj_gens slot_idx handle_gen req).err = CapError.Ok) :
+    let r := cap_table_verify slots obj_gens slot_idx handle_gen req
+    obj_gens.getD r.obj_id.toNat 0 = handle_gen ∧
+    (req &&& r.effective_rights) = req :=
+  FermixFormal.CapKernelBridge.cap_verify_ok_sound slots obj_gens slot_idx handle_gen req h_ok
+
+example (slots obj_gens : Array UInt32) (parent_slot parent_gen req_rights : UInt32)
+    (h_ok : (cap_validate_derive slots obj_gens parent_slot parent_gen req_rights).err = CapError.Ok) :
+    let parent_res := cap_table_verify slots obj_gens parent_slot parent_gen 0
+    parent_res.err = CapError.Ok ∧
+    (req_rights &&& parent_res.effective_rights) = req_rights :=
+  FermixFormal.CapKernelBridge.cap_derive_no_escalation slots obj_gens parent_slot parent_gen req_rights h_ok
+
+end SpecCheck.CapKernelBridge
+
 /-! ## `FermixFormal.Basic` (Advertised Surface Lock) -/
 
 namespace SpecCheck.Basic

@@ -47,6 +47,7 @@
 | [FermixFormal/Generics.lean](FermixFormal/Generics.lean) | 定义点泛型约束健全性（ADR-02，F3） | `definition_site_generic_soundness` |
 | [FermixFormal/ResilientABI.lean](FermixFormal/ResilientABI.lean) | `"FMX1"` 弹性结构体 VWT 布局演进与析构安全（ADR-01，F3） | `vwt_evolution_field_access_safe`、`vwt_evolution_destructor_safe`、`vwt_reorder_and_add_field_safe` |
 | [FermixFormal/EmitLean.lean](FermixFormal/EmitLean.lean) | `fermix1 emit-lean` 静态契约证明义务导出契约（`fmx-lean-v1`，F4） | `emit_lean_discharge_sound`、`emit_lean_proven_implies_obligation_holds`、`emit_lean_unknown_needs_export`（[docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md)、[scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py)） |
+| [FermixFormal/CapKernelBridge.lean](FermixFormal/CapKernelBridge.lean) | `fmx-lean-v2` 实现级形式化桥接（`bridge/cap_kernel.fmx`，`fermix-os#11` 纯能力内核） | `cap_attenuate_monotonic`、`cap_verify_mul_overflow_safe`、`cap_verify_ok_sound`、`cap_derive_no_escalation` （由 [bridge/fmx_to_lean.py](bridge/fmx_to_lean.py) 1:1 机械同步，[bridge/verify_bridge.py](bridge/verify_bridge.py) 跑通 2 万组 Lean 4 ↔ C99 差分预言机） |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---

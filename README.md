@@ -54,6 +54,7 @@ Verification layers in CI:
 | [FermixFormal/Generics.lean](FermixFormal/Generics.lean) | Definition-Site Generic Bound Soundness (ADR-02, F3) | `definition_site_generic_soundness` |
 | [FermixFormal/ResilientABI.lean](FermixFormal/ResilientABI.lean) | `"FMX1"` `resilient struct` Value Witness Table Layout Evolution (ADR-01, F3) | `vwt_evolution_field_access_safe`, `vwt_evolution_destructor_safe`, `vwt_reorder_and_add_field_safe` |
 | [FermixFormal/EmitLean.lean](FermixFormal/EmitLean.lean) | `fermix1 emit-lean` Proof-Obligation Export Contract (`fmx-lean-v1`, F4) | `emit_lean_discharge_sound`, `emit_lean_proven_implies_obligation_holds`, `emit_lean_unknown_needs_export` ([docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md), [scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py)) |
+| [FermixFormal/CapKernelBridge.lean](FermixFormal/CapKernelBridge.lean) | `fmx-lean-v2` implementation bridge (`bridge/cap_kernel.fmx`, `fermix-os#11` pure capability kernel) | `cap_attenuate_monotonic`, `cap_verify_mul_overflow_safe`, `cap_verify_ok_sound`, `cap_derive_no_escalation` (1:1 synced via [bridge/fmx_to_lean.py](bridge/fmx_to_lean.py), 20,000-vector Lean 4 ↔ C99 differential oracle in [bridge/verify_bridge.py](bridge/verify_bridge.py)) |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

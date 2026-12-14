@@ -72,6 +72,12 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.EmitLean.emit_lean_proven_implies_obligation_holds
 #print axioms FermixFormal.EmitLean.emit_lean_unknown_needs_export
 
+-- FermixFormal.CapKernelBridge
+#print axioms FermixFormal.CapKernelBridge.cap_attenuate_monotonic
+#print axioms FermixFormal.CapKernelBridge.cap_verify_mul_overflow_safe
+#print axioms FermixFormal.CapKernelBridge.cap_verify_ok_sound
+#print axioms FermixFormal.CapKernelBridge.cap_derive_no_escalation
+
 -- FermixFormal.Basic (advertised Comparator surface)
 #print axioms FermixFormal.send_no_raw_ptr
 #print axioms FermixFormal.enum_raw_ptr_not_send

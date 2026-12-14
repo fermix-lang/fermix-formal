@@ -1,0 +1,143 @@
+module cap_kernel;
+
+// fermix-os #11 Prototype: Pure Capability Security (no uid/root) + LanguageDomain Dispatch
+// Zero raw, zero heap, freestanding C99, Lean 4 verifiable
+
+pub enum CapError {
+    Ok,
+    InvalidHandle,
+    RightsEscalation,
+    PermissionDenied,
+    Revoked,
+    SlotOutOfBounds,
+    Overflow,
+}
+
+pub frozen struct CapCheckResult {
+    err: CapError,
+    obj_id: u32,
+    effective_rights: u32,
+}
+
+@no_recursion
+export "C" fn cap_attenuate(parent_rights: u32, requested_rights: u32) -> u32
+where requires(parent_rights <= 65535), ensures(result <= parent_rights)
+{
+    return parent_rights & requested_rights;
+}
+
+@no_recursion
+export "C" fn cap_is_monotonic_subset(child_rights: u32, parent_rights: u32) -> u32 {
+    if (child_rights & parent_rights) == child_rights {
+        return 1;
+    }
+    return 0;
+}
+
+// Each CapTable slot is 4 consecutive u32 words:
+//   [base + 0] = active (1 = live, 0 = empty/dropped)
+//   [base + 1] = obj_id (index into obj_gens[])
+//   [base + 2] = rights_mask (bitmask of allowed operations)
+//   [base + 3] = slot_gen (generation stamped when handle was created)
+//
+// O(1) kernel CapTable verification:
+//   - No uid/gid/root
+//   - Checks slot bounds with @checked_mul/@checked_add (zero UB)
+//   - Checks handle_gen == slot_gen == obj_gens[obj_id] (O(1) generational revocation)
+//   - Checks required_rights subset of rights_mask
+@no_recursion
+export "C" fn cap_table_verify(
+    slots: [u32],
+    obj_gens: [u32],
+    slot_idx: u32,
+    handle_gen: u32,
+    required_rights: u32
+) -> CapCheckResult {
+    var res: CapCheckResult = @zeroed();
+    var base: u32 = 0;
+    if !@checked_mul.[u32](slot_idx, 4, inout base) {
+        res.err = CapError.Overflow;
+        return res;
+    }
+    var end_idx: u32 = 0;
+    if !@checked_add.[u32](base, 4, inout end_idx) {
+        res.err = CapError.Overflow;
+        return res;
+    }
+    let total_words: u32 = slots.len as u32;
+    if end_idx > total_words {
+        res.err = CapError.SlotOutOfBounds;
+        return res;
+    }
+
+    let active: u32 = slots[base];
+    if active == 0 {
+        res.err = CapError.InvalidHandle;
+        return res;
+    }
+
+    let obj_id: u32 = slots[base + 1];
+    let rights_mask: u32 = slots[base + 2];
+    let slot_gen: u32 = slots[base + 3];
+
+    if slot_gen != handle_gen {
+        res.err = CapError.Revoked;
+        return res;
+    }
+
+    let obj_count: u32 = obj_gens.len as u32;
+    if obj_id >= obj_count {
+        res.err = CapError.InvalidHandle;
+        return res;
+    }
+
+    let current_obj_gen: u32 = obj_gens[obj_id];
+    if current_obj_gen != handle_gen {
+        res.err = CapError.Revoked;
+        return res;
+    }
+
+    if (required_rights & rights_mask) != required_rights {
+        res.err = CapError.PermissionDenied;
+        res.obj_id = obj_id;
+        res.effective_rights = rights_mask;
+        return res;
+    }
+
+    res.err = CapError.Ok;
+    res.obj_id = obj_id;
+    res.effective_rights = rights_mask;
+    return res;
+}
+
+// Validate a capability derivation request (child_rights MUST be a subset of parent_rights).
+@no_recursion
+export "C" fn cap_validate_derive(
+    slots: [u32],
+    obj_gens: [u32],
+    parent_slot: u32,
+    parent_gen: u32,
+    requested_rights: u32
+) -> CapCheckResult {
+    let parent_res: CapCheckResult = cap_table_verify(slots, obj_gens, parent_slot, parent_gen, 0);
+    match parent_res.err {
+        CapError.Ok => {},
+        CapError.InvalidHandle => { return parent_res; },
+        CapError.RightsEscalation => { return parent_res; },
+        CapError.PermissionDenied => { return parent_res; },
+        CapError.Revoked => { return parent_res; },
+        CapError.SlotOutOfBounds => { return parent_res; },
+        CapError.Overflow => { return parent_res; },
+    }
+    var out: CapCheckResult = @zeroed();
+    if cap_is_monotonic_subset(requested_rights, parent_res.effective_rights) == 0 {
+        out.err = CapError.RightsEscalation;
+        out.obj_id = parent_res.obj_id;
+        out.effective_rights = parent_res.effective_rights;
+        return out;
+    }
+    out.err = CapError.Ok;
+    out.obj_id = parent_res.obj_id;
+    out.effective_rights = requested_rights;
+    return out;
+}
