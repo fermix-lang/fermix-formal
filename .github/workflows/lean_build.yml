@@ -135,6 +135,10 @@ jobs:
         run: |
           lake env lean -D warningAsError=true SpecCheck.lean
 
+      - name: Implementation-to-formal bridge sync & 20,000-vector oracle
+        run: |
+          python3 bridge/verify_bridge.py
+
       - name: actionlint
         run: |
           set -euo pipefail
@@ -155,6 +159,7 @@ jobs:
             FermixFormal.Generics \
             FermixFormal.ResilientABI \
             FermixFormal.EmitLean \
+            FermixFormal.CapKernelBridge \
             FermixFormal.Basic \
             FermixFormalCore \
             Solution \
