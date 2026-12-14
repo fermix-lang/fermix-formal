@@ -58,6 +58,7 @@ Verification layers in CI:
 | [FermixFormal/Atomics.lean](FermixFormal/Atomics.lean) | Weak memory orderings (`fermix#32`) & SMP revocation | `release_acquire_syncs_with`, `release_acquire_observes_at_least`, `smp_revocation_forbids_stale_ok`, counterexample `relaxed_lacks_release_sync_witness` |
 | [FermixFormal/Closures.lean](FermixFormal/Closures.lean) | Non-escaping lexical closures (`fermix#35` E2) | `closure_cannot_escape_captured_scope`, `closure_captures_respect_exclusivity` |
 | [FermixFormal/OsKernel.lean](FermixFormal/OsKernel.lean) | `fermix-os` kernel subsystems (`vmm.fmx`, `spsc.fmx`, `pmm.fmx`) | `vmm_wx_invariant`, `vmm_rwx_rejected`, `spsc_mask_in_bounds`, `spsc_push_preserves_bound`, `spsc_pop_preserves_bound`, `pmm_alloc_disjoint` |
+| [FermixFormal/PackageDeps.lean](FermixFormal/PackageDeps.lean) | Package dependency DAG acyclicity, 40/64-char SHA lockfile pinning, and supply-chain capability confinement | `dep_graph_acyclic`, `supply_chain_cap_confinement`, `zero_cap_dep_cannot_exfiltrate`, `transitive_deps_sha_pinned`, `ambient_dep_poisoning_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

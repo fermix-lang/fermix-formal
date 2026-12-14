@@ -130,3 +130,11 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.emit_lean_discharge_sound
 #print axioms FermixFormal.emit_lean_proven_implies_obligation_holds
 #print axioms FermixFormal.emit_lean_unknown_needs_export
+
+#print axioms FermixFormal.PackageDeps.dep_reach_rank_lt
+#print axioms FermixFormal.PackageDeps.dep_graph_acyclic
+#print axioms FermixFormal.PackageDeps.dep_reach_granted_subset
+#print axioms FermixFormal.PackageDeps.supply_chain_cap_confinement
+#print axioms FermixFormal.PackageDeps.zero_cap_dep_cannot_exfiltrate
+#print axioms FermixFormal.PackageDeps.transitive_deps_sha_pinned
+#print axioms FermixFormal.PackageDeps.ambient_dep_poisoning_witness

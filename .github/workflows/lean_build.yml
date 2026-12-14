@@ -162,7 +162,8 @@ jobs:
             FermixFormal.CapKernelBridge \
             FermixFormal.Atomics \
             FermixFormal.Closures \
-            FermixFormal.OsKernel \
+            FermixFormal.OsKernel
+            FermixFormal.PackageDeps \
             FermixFormal.Basic \
             FermixFormalCore \
             Solution \

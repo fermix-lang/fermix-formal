@@ -10,6 +10,7 @@ import FermixFormal.CapKernelBridge
 import FermixFormal.Atomics
 import FermixFormal.Closures
 import FermixFormal.OsKernel
+import FermixFormal.PackageDeps
 import FermixFormal.Basic
 
 /-!
