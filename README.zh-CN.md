@@ -31,7 +31,7 @@
    - Lean 4 主内核（`lake build -KwarningAsError=true`）
    - 独立工具链内核重放（`leanchecker` 逐模块校验）
    - 独立 Rust 内核复核（[.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml) 运行 `lean4export` + `nanoda_bin`）
-3. **SSOT 双向强联动**：[scripts/verify_ssot.py](scripts/verify_ssot.py) 与 [scripts/check_no_secrets.py](scripts/check_no_secrets.py) 机械校验工具链版本、模块清单、Comparator 清单、CI 动作 40 位 SHA 锁与仓库链接。
+3. **SSOT 双向强联动**：[scripts/verify_ssot.py](scripts/verify_ssot.py) 与 [scripts/check_no_secrets.py](scripts/check_no_secrets.py) 机械校验工具链版本、模块清单、Comparator 清单、CI 动作 40 位（SHA-1）/ 64 位（SHA-256）SHA 锁与仓库链接。
 
 ---
 
@@ -39,9 +39,9 @@
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
-| [FermixFormal/Types.lean](FermixFormal/Types.lean) | 结构化 `Send` 与 `Drop`（ADR-01 / ADR-12） | `send_no_raw_ptr`；**缺口 #4 反例** `enum_raw_ptr_not_send`（Stage-1 仅扫描 `struct`，遗漏 `enum` 裸指针载荷） |
-| [FermixFormal/MVS.lean](FermixFormal/MVS.lean) | MVS 独占律、流敏感 `sink` 与 LIFO `Drop` | `exclusivity_forbids_rw_and_ww_alias`、`sink_flow_soundness`、`lifo_drop_sound`；**缺口 #1 反例** `stage1_inout_only_misses_rw_alias`（`f(inout x, x)`）；**缺口 #2 反例** `single_pass_while_unsound_witness`（`while` 循环体内 `sink` 外层变量） |
-| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64`（`-fwrapv`）区间域、显式溢出算术与双轨 `where`（ADR-04 / 12 / 13，F1） | `bit_and_nonneg_sound`、`bit_and_bounds_elim`、`bit_and_interval_sound`、`bit_or_nonneg_sound`、`bit_xor_nonneg_sound`、`add_wrap_sound`、`sub_wrap_sound`、`mul_wrap_sound`、`neg_wrap_sound`、`checked_*_spec`、`saturating_*_spec`、`eval_cmp_sound`；**缺口 #5 反例** `unbounded_add_unsound_under_fwrapv`（`I64_MAX + 1` 回绕为负） |
+| [FermixFormal/Types.lean](FermixFormal/Types.lean) | 结构化 `Send` 与 `Drop`（ADR-01 / ADR-12） | `send_no_raw_ptr`；**缺口 #4 反例** `enum_raw_ptr_not_send`（曾暴露 Stage-1 遗漏 `enum` 裸指针载荷，已于 `fermix` PR #42 / `d72a325` **闭环**） |
+| [FermixFormal/MVS.lean](FermixFormal/MVS.lean) | MVS 独占律、流敏感 `sink` 与 LIFO `Drop` | `exclusivity_forbids_rw_and_ww_alias`、`sink_flow_soundness`、`lifo_drop_sound`；**缺口 #1 反例** `stage1_inout_only_misses_rw_alias`（`f(inout x, x)`）与 **缺口 #2 反例** `single_pass_while_unsound_witness`（`while` 循环体内 `sink` 外层变量）（均已于 `fermix` PR #42 / `d72a325` **闭环**） |
+| [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64`（`-fwrapv`）区间域、显式溢出算术与双轨 `where`（ADR-04 / 12 / 13，F1） | `bit_and_nonneg_sound`、`bit_and_bounds_elim`、`bit_and_interval_sound`、`bit_or_nonneg_sound`、`bit_xor_nonneg_sound`、`add_wrap_sound`、`sub_wrap_sound`、`mul_wrap_sound`、`neg_wrap_sound`、`checked_*_spec`、`saturating_*_spec`、`eval_cmp_sound`；**缺口 #5 / 路线图 G3 反例** `unbounded_add_unsound_under_fwrapv`（`I64_MAX + 1` 回绕为负；Stage-0 `interval.rs` 已于 `fermix` PR #37 / `4934c72` **闭环**，Stage-1 区间域移植**待办**） |
 | [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | 传递式 `using(...)`、多能力 `raw(S)`、裸指针/MMIO 隔离与零数据竞争并发（ADR-09 / 12，F2） | `capability_confinement`、`main_lacks_privileged_caps`、`multi_cap_confinement`、`pure_safe_no_raw_ptr_or_mmio`、`send_sink_preserves_disjoint_ownership`、`disjoint_owned_no_cross_thread_alias` |
 | [FermixFormal/Projection.lean](FermixFormal/Projection.lean) | 非逃逸 `subscript`/`yield` 双层词法域（ADR-03） | `projected_cannot_escape`、`yield_mode_consistent`、`projection_never_dangles` |
 | [FermixFormal/Generics.lean](FermixFormal/Generics.lean) | 定义点泛型约束健全性（ADR-02，F3） | `definition_site_generic_soundness` |

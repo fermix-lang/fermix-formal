@@ -163,6 +163,7 @@ def check_modules() -> None:
     audit = read_text(ROOT / "AuditAxioms.lean")
     spec = read_text(ROOT / "SpecCheck.lean")
     readme = read_text(ROOT / "README.md")
+    readme_zh = read_text(ROOT / "README.zh-CN.md")
     formalization = read_text(ROOT / "formalization.yaml")
     reachable = reachable_modules()
 
@@ -182,6 +183,8 @@ def check_modules() -> None:
             fail(f"{rel} is not locked in SpecCheck.lean (expected `{name}`)")
         if rel not in readme:
             fail(f"{rel} is not registered in README.md")
+        if rel not in readme_zh:
+            fail(f"{rel} is not registered in README.zh-CN.md")
         if rel not in formalization:
             fail(f"{rel} is not listed in formalization.yaml `modules:`")
 
@@ -230,6 +233,30 @@ def check_ci_artifacts() -> None:
                         f"{wf.relative_to(ROOT)}:{lineno}: unpinned GitHub Action `{m.group(1)}` "
                         "(must pin 40-char SHA-1 or 64-char SHA-256 commit SHA)"
                     )
+
+
+
+STALE_SHA40_EN_RE = re.compile(r"40-char(?![^\n]*64-char)", re.IGNORECASE)
+STALE_SHA40_ZH_RE = re.compile(r"40\s*位(?![^\n]*64\s*位)")
+
+
+def check_doc_governance_invariants(root: Path = ROOT) -> list[str]:
+    """Ensure governance docs do not retain stale 40-char-only SHA pinning rules."""
+    local_errors: list[str] = []
+    for doc_name in ("AGENTS.md", "README.md", "README.zh-CN.md"):
+        doc = root / doc_name
+        if not doc.is_file():
+            continue
+        for lineno, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), start=1):
+            if STALE_SHA40_EN_RE.search(line) or STALE_SHA40_ZH_RE.search(line):
+                msg = (
+                    f"{doc_name}:{lineno}: stale 40-char-only SHA wording "
+                    "(must document both 40-char SHA-1 and 64-char SHA-256)"
+                )
+                local_errors.append(msg)
+                if root == ROOT:
+                    fail(msg)
+    return local_errors
 
 
 def resolves(path: Path, doc_dir: Path) -> bool:
@@ -290,6 +317,7 @@ def main() -> int:
     check_modules()
     check_comparator()
     check_ci_artifacts()
+    check_doc_governance_invariants()
     check_links()
 
     if failures:
