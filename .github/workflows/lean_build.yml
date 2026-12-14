@@ -160,6 +160,9 @@ jobs:
             FermixFormal.ResilientABI \
             FermixFormal.EmitLean \
             FermixFormal.CapKernelBridge \
+            FermixFormal.Atomics \
+            FermixFormal.Closures \
+            FermixFormal.OsKernel \
             FermixFormal.Basic \
             FermixFormalCore \
             Solution \
