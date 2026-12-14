@@ -163,6 +163,7 @@ jobs:
             FermixFormal.Atomics \
             FermixFormal.Closures \
             FermixFormal.OsKernel \
+            FermixFormal.PackageDeps \
             FermixFormal.Basic \
             FermixFormalCore \
             Solution \

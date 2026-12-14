@@ -440,3 +440,10 @@ example : ResilientABI.ABICompatibleEvolution ResilientABI.exampleVWTv1 Resilien
   FermixFormal.vwt_reorder_and_add_field_safe
 
 end SpecCheck.Basic
+
+-- PackageDeps (package dependency DAG & supply-chain capability confinement)
+#check @FermixFormal.PackageDeps.dep_graph_acyclic
+#check @FermixFormal.PackageDeps.supply_chain_cap_confinement
+#check @FermixFormal.PackageDeps.zero_cap_dep_cannot_exfiltrate
+#check @FermixFormal.PackageDeps.transitive_deps_sha_pinned
+#check @FermixFormal.PackageDeps.ambient_dep_poisoning_witness
