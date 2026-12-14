@@ -38,6 +38,9 @@ project:
     - "FermixFormal/ResilientABI.lean"
     - "FermixFormal/EmitLean.lean"
     - "FermixFormal/CapKernelBridge.lean"
+    - "FermixFormal/Atomics.lean"
+    - "FermixFormal/Closures.lean"
+    - "FermixFormal/OsKernel.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"

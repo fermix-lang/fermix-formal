@@ -352,6 +352,76 @@ example (slots obj_gens : Array UInt32) (parent_slot parent_gen req_rights : UIn
 
 end SpecCheck.CapKernelBridge
 
+/-! ## `FermixFormal.Atomics` (Memory Orderings & SMP Revocation Lock) -/
+
+namespace SpecCheck.Atomics
+
+open FermixFormal.Atomics
+
+example : syncsWith .Release .Acquire = true :=
+  FermixFormal.Atomics.release_acquire_syncs_with
+
+example (tr : SmpEpochTrace) (staleGen : UInt32)
+    (hws : tr.storeOrder = .Release) (hrl : tr.loadOrder = .Acquire)
+    (hbump : staleGen < tr.publishedGen) :
+    tr.observedGen ≠ staleGen :=
+  FermixFormal.Atomics.smp_revocation_forbids_stale_ok tr staleGen hws hrl hbump
+
+example : ∃ tr : SmpEpochTrace,
+    tr.storeOrder = .Relaxed ∧ tr.loadOrder = .Relaxed ∧
+    tr.publishedGen = 2 ∧ tr.observedGen = 1 :=
+  FermixFormal.Atomics.relaxed_lacks_release_sync_witness
+
+end SpecCheck.Atomics
+
+/-! ## `FermixFormal.Closures` (Non-Escaping Closures Lock) -/
+
+namespace SpecCheck.Closures
+
+open FermixFormal.Closures
+
+example (c : NonEscapingClosure) (targetScope : ScopeDepth)
+    (hws : c.wellScoped) (hflow : canFlowTo c targetScope) :
+    ∀ cap ∈ c.captures, cap.defScope ≤ targetScope :=
+  FermixFormal.Closures.closure_cannot_escape_captured_scope c targetScope hws hflow
+
+example (c : Capture) (cs : List Capture)
+    (hexcl : capturesExclusive (c :: cs)) (hmode : c.mode = .Inout)
+    (c' : Capture) (hmem : c' ∈ cs) :
+    ¬ c.place.overlaps c'.place :=
+  FermixFormal.Closures.closure_captures_respect_exclusivity c cs hexcl hmode c' hmem
+
+end SpecCheck.Closures
+
+/-! ## `FermixFormal.OsKernel` (`fermix-os` VMM / SPSC / PMM Lock) -/
+
+namespace SpecCheck.OsKernel
+
+open FermixFormal.OsKernel
+
+example (permMode : Nat) (flags : UInt64)
+    (h : pteFlagsForPerm permMode = some flags) :
+    pteSatisfiesWX flags :=
+  FermixFormal.OsKernel.vmm_wx_invariant permMode flags h
+
+example : pteFlagsForPerm permRwxForbidden = none :=
+  FermixFormal.OsKernel.vmm_rwx_rejected
+
+example (idx : UInt64) : (idx &&& spscMask).toNat < spscCap :=
+  FermixFormal.OsKernel.spsc_mask_in_bounds idx
+
+example (q : SpscState) (hv : q.valid) : (spscPushStep q).1.valid :=
+  FermixFormal.OsKernel.spsc_push_preserves_bound q hv
+
+example (q : SpscState) (hv : q.valid) : (spscPopStep q).1.valid :=
+  FermixFormal.OsKernel.spsc_pop_preserves_bound q hv
+
+example (bm : FrameBitmap) (f1 f2 : Nat)
+    (h2 : pmmValidAlloc (pmmMarkUsed bm f1) f2) : f2 ≠ f1 :=
+  FermixFormal.OsKernel.pmm_alloc_disjoint bm f1 f2 h2
+
+end SpecCheck.OsKernel
+
 /-! ## `FermixFormal.Basic` (Advertised Surface Lock) -/
 
 namespace SpecCheck.Basic

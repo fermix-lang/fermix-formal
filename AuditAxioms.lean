@@ -78,6 +78,24 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CapKernelBridge.cap_verify_ok_sound
 #print axioms FermixFormal.CapKernelBridge.cap_derive_no_escalation
 
+-- FermixFormal.Atomics
+#print axioms FermixFormal.Atomics.release_acquire_syncs_with
+#print axioms FermixFormal.Atomics.release_acquire_observes_at_least
+#print axioms FermixFormal.Atomics.smp_revocation_forbids_stale_ok
+#print axioms FermixFormal.Atomics.relaxed_lacks_release_sync_witness
+
+-- FermixFormal.Closures
+#print axioms FermixFormal.Closures.closure_cannot_escape_captured_scope
+#print axioms FermixFormal.Closures.closure_captures_respect_exclusivity
+
+-- FermixFormal.OsKernel
+#print axioms FermixFormal.OsKernel.vmm_wx_invariant
+#print axioms FermixFormal.OsKernel.vmm_rwx_rejected
+#print axioms FermixFormal.OsKernel.spsc_mask_in_bounds
+#print axioms FermixFormal.OsKernel.spsc_push_preserves_bound
+#print axioms FermixFormal.OsKernel.spsc_pop_preserves_bound
+#print axioms FermixFormal.OsKernel.pmm_alloc_disjoint
+
 -- FermixFormal.Basic (advertised Comparator surface)
 #print axioms FermixFormal.send_no_raw_ptr
 #print axioms FermixFormal.enum_raw_ptr_not_send

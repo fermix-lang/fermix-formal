@@ -7,6 +7,9 @@ import FermixFormal.Generics
 import FermixFormal.ResilientABI
 import FermixFormal.EmitLean
 import FermixFormal.CapKernelBridge
+import FermixFormal.Atomics
+import FermixFormal.Closures
+import FermixFormal.OsKernel
 import FermixFormal.Basic
 
 /-!
