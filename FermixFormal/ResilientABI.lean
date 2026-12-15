@@ -1,10 +1,11 @@
 import FermixFormal.Types
 
 /-!
-# `FermixFormal.ResilientABI` — `"FMX1"` `resilient struct` Value Witness Table Layout Safety
+# `FermixFormal.ResilientABI` — `"FMX1"` `resilient struct` Value Witness Table Layout Safety & ABI v1.0
 
 Formalizes Fermix's `"FMX1"` Value Witness Table (VWT) ABI for `resilient struct` (ADR-01,
-`fermix#30`, `fermix-os#2` K9):
+`fermix#30`, `fermix-os#2` K9) and the finalized Fermix ABI v1.0 guarantees (`fermix#124`,
+B4, B8, B10, B16–B26):
 - Models the VWT descriptor (`magic = "FMX1"`, `size`, `align`, `fieldOffset`, `fieldSize`,
   `hasDestructor`, `destroySymbol`).
 - Defines `VWTValid` (magic check, positive alignment, aligned total size, in-bounds fields,
@@ -16,6 +17,17 @@ Formalizes Fermix's `"FMX1"` Value Witness Table (VWT) ABI for `resilient struct
 - Proves (`vwt_evolution_destructor_safe`): any valid VWT with `hasDestructor = true`
   provides a valid `destroySymbol`.
 - Exhibits a concrete machine-checked layout-evolution witness (`vwt_reorder_and_add_field_safe`).
+- Formalizes VWT v1.0 header & dual-half `COMPAT`/`INCOMPAT` flags (`VwtHeader`, `vwtCompatible`,
+  `vwt_compat_load_safe`, `vwt_incompat_flag_rejected`).
+- Formalizes `size`/`align`/`stride` rounding (`alignUp`, `vwtStride`, `alignUp_ge`, `alignUp_dvd`)
+  and `FERMIX_VWT_FLAG_TRIVIAL` bitwise copy + no-op drop equivalence
+  (`trivial_vwt_bitwise_drop_equiv`).
+- Formalizes the "Born Frozen" evolution law (`TypeEvolutionKind`, `evolutionCompatible`,
+  `born_frozen_immutable`, plus positive and counterexample transition theorems).
+- Formalizes ZST/stateless capability erasure (`zst_register_erasure_preserves_abi_slots`),
+  no-unwind `T ! E` 16-byte tagged union disjointness (`no_unwind_result_union_disjoint`),
+  and non-escaping 16-byte thick closure `{fn_ptr, ctx_ptr}` scope safety
+  (`thick_closure_pair_non_escaping`).
 -/
 
 namespace FermixFormal.ResilientABI
@@ -156,5 +168,281 @@ theorem vwt_reorder_and_add_field_safe :
   · intro fid hmem sz hsz1
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
     rcases hmem with rfl | rfl <;> simp [exampleVWTv1, exampleVWTv2] at hsz1 ⊢ <;> exact hsz1
+
+/-! ## Fermix ABI v1.0 Guarantees (`fermix#124`: B4, B8, B10, B16–B26) -/
+
+/-- Canonical ABI v1.0 VWT magic constant `0x464D5831` (`"FMX1"`). -/
+def VWT_V1_MAGIC : Nat := 0x464D5831
+
+/-- Minimum byte size of a valid Fermix ABI v1.0 `VwtHeader`. -/
+def minVwtSize : Nat := 48
+
+/-- Low-16-bit COMPAT flag indicating trivial bitwise copyability and no-op drop. -/
+def FERMIX_VWT_FLAG_TRIVIAL : Nat := 1
+
+/-- Extract the low 16-bit `COMPAT` flag half (older consumers may safely ignore unknown bits). -/
+def compatFlags (flags : Nat) : Nat := flags % 65536
+
+/-- Extract the high 16-bit `INCOMPAT` flag half (any non-zero bit requires consumer rejection). -/
+def incompatFlags (flags : Nat) : Nat := flags / 65536
+
+/-- Fermix ABI v1.0 Value Witness Table header descriptor. -/
+structure VwtHeader where
+  magic : Nat
+  vwt_size : Nat
+  flags : Nat
+  size : Nat
+  align : Nat
+  stride : Nat
+  hasDropFn : Bool
+  deriving DecidableEq, Repr
+
+/-- Compatibility predicate checked by an ABI v1.0 consumer before loading a `VwtHeader`:
+`magic` matches `0x464D5831`, `vwt_size ≥ minVwtSize`, and `incompatFlags = 0`. -/
+def vwtCompatible (hdr : VwtHeader) : Bool :=
+  (hdr.magic == VWT_V1_MAGIC) &&
+  (hdr.vwt_size >= minVwtSize) &&
+  (incompatFlags hdr.flags == 0)
+
+/-- Theorem (`vwt_compat_load_safe`): an ABI v1.0 consumer safely loads a `VwtHeader`
+if and only if `magic = 0x464D5831`, `vwt_size ≥ minVwtSize`, and `incompatFlags = 0`. -/
+theorem vwt_compat_load_safe (hdr : VwtHeader) :
+    vwtCompatible hdr = true ↔
+      hdr.magic = VWT_V1_MAGIC ∧
+      hdr.vwt_size ≥ minVwtSize ∧
+      incompatFlags hdr.flags = 0 := by
+  simp [vwtCompatible, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+/-- Theorem (`vwt_incompat_flag_rejected`): any non-zero high-16-bit `INCOMPAT` flag
+deterministically rejects the `VwtHeader`. -/
+theorem vwt_incompat_flag_rejected (hdr : VwtHeader)
+    (hIncompat : incompatFlags hdr.flags ≠ 0) :
+    vwtCompatible hdr = false := by
+  simp [vwtCompatible, hIncompat]
+
+/-- Corollary: any `flags ≥ 65536` sets at least one high-16-bit `INCOMPAT` bit and is rejected. -/
+theorem vwt_incompat_high_bit_rejected (hdr : VwtHeader)
+    (hHigh : 65536 ≤ hdr.flags) :
+    vwtCompatible hdr = false := by
+  apply vwt_incompat_flag_rejected
+  unfold incompatFlags
+  omega
+
+/-! ### `size` / `align` / `stride` & `FERMIX_VWT_FLAG_TRIVIAL` -/
+
+/-- Round `size` up to the nearest multiple of `align` (identity when `align = 0`). -/
+def alignUp (size align : Nat) : Nat :=
+  if align == 0 then size
+  else ((size + align - 1) / align) * align
+
+/-- ABI v1.0 element stride for a type of given `size` and `align`. -/
+def vwtStride (size align : Nat) : Nat := alignUp size align
+
+/-- Theorem (`alignUp_ge`): rounding up never shrinks `size`. -/
+theorem alignUp_ge (size align : Nat) : size ≤ alignUp size align := by
+  unfold alignUp
+  cases h : (align == 0) with
+  | true => simp
+  | false =>
+      have hpos : 0 < align := by
+        cases align with
+        | zero => simp at h
+        | succ n => exact Nat.succ_pos n
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hdiv := Nat.div_add_mod (size + align - 1) align
+      have hmod := Nat.mod_lt (size + align - 1) hpos
+      rw [Nat.mul_comm]
+      omega
+
+/-- Theorem (`alignUp_dvd`): for any positive alignment, `alignUp size align` is divisible by `align`. -/
+theorem alignUp_dvd (size align : Nat) (hpos : 0 < align) :
+    align ∣ alignUp size align := by
+  unfold alignUp
+  have hne : (align == 0) = false := by
+    cases align with
+    | zero => omega
+    | succ _ => rfl
+  rw [hne]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  exact Nat.dvd_mul_left align ((size + align - 1) / align)
+
+/-- Predicate testing whether `FERMIX_VWT_FLAG_TRIVIAL` is set in the low-16-bit `COMPAT` half. -/
+def hasTrivialFlag (hdr : VwtHeader) : Bool :=
+  (compatFlags hdr.flags &&& FERMIX_VWT_FLAG_TRIVIAL) != 0
+
+/-- Observable outcome of a VWT copy-and-drop operation: resulting byte payload and
+number of `drop_fn` invocations executed. -/
+structure CopyDropOutcome (α : Type) where
+  dst : α
+  dropCalls : Nat
+  deriving DecidableEq, Repr
+
+/-- Bitwise `memcpy` on a raw byte sequence is value-preserving. -/
+def memcpyBytes (bytes : List Nat) : List Nat := bytes
+
+/-- VWT copy-and-drop dispatch: when `FERMIX_VWT_FLAG_TRIVIAL` is set, uses bulk `memcpy`
+and elides `drop_fn` (`dropCalls = 0`); otherwise invokes `drop_fn` (`dropCalls = 1`). -/
+def vwtBulkCopyDrop (hdr : VwtHeader) (bytes : List Nat) : CopyDropOutcome (List Nat) :=
+  if hasTrivialFlag hdr then
+    { dst := memcpyBytes bytes, dropCalls := 0 }
+  else
+    { dst := memcpyBytes bytes, dropCalls := 1 }
+
+/-- Theorem (`trivial_vwt_bitwise_drop_equiv`): when `FERMIX_VWT_FLAG_TRIVIAL` is set,
+bulk `memcpy` + no-op drop preserves value semantics identically without calling `drop_fn`. -/
+theorem trivial_vwt_bitwise_drop_equiv
+    (hdr : VwtHeader) (bytes : List Nat)
+    (htriv : hasTrivialFlag hdr = true) :
+    vwtBulkCopyDrop hdr bytes = { dst := bytes, dropCalls := 0 } := by
+  simp [vwtBulkCopyDrop, memcpyBytes, htriv]
+
+/-! ### "Born Frozen" Evolution Law -/
+
+/-- Publication layout commitment of a public Fermix type. -/
+inductive TypeEvolutionKind where
+  | frozen
+  | resilient
+  deriving DecidableEq, Repr
+
+/-- Compatibility check under the "Born Frozen" evolution law: a published public type's
+evolution kind cannot change across ABI versions. -/
+def evolutionCompatible (oldKind newKind : TypeEvolutionKind) : Bool :=
+  oldKind == newKind
+
+/-- Theorem (`born_frozen_immutable`): changing a published public type between `.frozen`
+and `.resilient` in either direction is always rejected by `evolutionCompatible`. -/
+theorem born_frozen_immutable (oldKind newKind : TypeEvolutionKind) :
+    evolutionCompatible oldKind newKind = true ↔ oldKind = newKind := by
+  cases oldKind <;> cases newKind <;> simp [evolutionCompatible]
+
+/-- Concrete positive witness: `.frozen → .frozen` is ABI-compatible. -/
+theorem born_frozen_preserved : evolutionCompatible .frozen .frozen = true := rfl
+
+/-- Concrete positive witness: `.resilient → .resilient` is ABI-compatible. -/
+theorem born_resilient_preserved : evolutionCompatible .resilient .resilient = true := rfl
+
+/-- Concrete counterexample: `.frozen → .resilient` is rejected. -/
+theorem born_frozen_to_resilient_rejected :
+    evolutionCompatible .frozen .resilient = false := rfl
+
+/-- Concrete counterexample: `.resilient → .frozen` is rejected. -/
+theorem born_resilient_to_frozen_rejected :
+    evolutionCompatible .resilient .frozen = false := rfl
+
+/-! ### ZST Erasure, No-Unwind `T ! E` 16B Tagged Union, & `FmxClosure` 16B Pair -/
+
+/-- ABI parameter descriptor with unique identifier and byte size (`0` for ZSTs / stateless capabilities). -/
+structure AbiParam where
+  paramId : Nat
+  byteSize : Nat
+  deriving DecidableEq, Repr
+
+/-- True iff `p` is a zero-sized type (ZST) or stateless capability parameter. -/
+def isZstParam (p : AbiParam) : Bool := p.byteSize == 0
+
+/-- Erase all 0-byte ZST and stateless capability parameters prior to lowering. -/
+def eraseZstParams (params : List AbiParam) : List AbiParam :=
+  params.filter (fun p => !isZstParam p)
+
+/-- Assign sequential ABI register/stack slot indices to non-ZST parameters, skipping ZSTs. -/
+def assignAbiSlotsAux (nextSlot : Nat) : List AbiParam → List (Nat × Nat)
+  | [] => []
+  | p :: rest =>
+      if isZstParam p then
+        assignAbiSlotsAux nextSlot rest
+      else
+        (p.paramId, nextSlot) :: assignAbiSlotsAux (nextSlot + 1) rest
+
+/-- Entry point for ABI register/stack slot assignment starting from slot `0`. -/
+def assignAbiSlots (params : List AbiParam) : List (Nat × Nat) :=
+  assignAbiSlotsAux 0 params
+
+theorem assignAbiSlotsAux_erase (nextSlot : Nat) (params : List AbiParam) :
+    assignAbiSlotsAux nextSlot (eraseZstParams params) = assignAbiSlotsAux nextSlot params := by
+  induction params generalizing nextSlot with
+  | nil => rfl
+  | cons p rest ih =>
+      unfold eraseZstParams
+      cases h : isZstParam p with
+      | true =>
+          simp [List.filter, h, assignAbiSlotsAux]
+          exact ih nextSlot
+      | false =>
+          simp [List.filter, h, assignAbiSlotsAux]
+          exact ih (nextSlot + 1)
+
+/-- Theorem (`zst_register_erasure_preserves_abi_slots`): erasing 0-byte ZST and stateless
+capability parameters preserves the exact register/stack slot assignment for all remaining parameters. -/
+theorem zst_register_erasure_preserves_abi_slots (params : List AbiParam) :
+    assignAbiSlots (eraseZstParams params) = assignAbiSlots params :=
+  assignAbiSlotsAux_erase 0 params
+
+/-- No-unwind `T ! E` 16-byte tagged union (`is_ok = 1` selects `okPayload`; `is_ok = 0` selects `errPayload`). -/
+structure ResultTaggedUnion (T E : Type) where
+  is_ok : Nat
+  okPayload : T
+  errPayload : E
+  sizeBytes : Nat := 16
+
+/-- Read the `ok` payload iff the discriminant `is_ok = 1`. -/
+def readOkPayload {T E : Type} (r : ResultTaggedUnion T E) : Option T :=
+  if r.is_ok == 1 then some r.okPayload else none
+
+/-- Read the `err` payload iff the discriminant `is_ok = 0`. -/
+def readErrPayload {T E : Type} (r : ResultTaggedUnion T E) : Option E :=
+  if r.is_ok == 0 then some r.errPayload else none
+
+/-- Theorem (`no_unwind_result_union_disjoint`): in the 16-byte no-unwind `T ! E` tagged union,
+`is_ok = 1` reads only `okPayload`, `is_ok = 0` reads only `errPayload`, and never both. -/
+theorem no_unwind_result_union_disjoint {T E : Type} (r : ResultTaggedUnion T E) :
+    (r.is_ok = 1 → readOkPayload r = some r.okPayload ∧ readErrPayload r = none) ∧
+    (r.is_ok = 0 → readOkPayload r = none ∧ readErrPayload r = some r.errPayload) ∧
+    ¬ ((readOkPayload r).isSome = true ∧ (readErrPayload r).isSome = true) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro h; simp [readOkPayload, readErrPayload, h]
+  · intro h; simp [readOkPayload, readErrPayload, h]
+  · intro ⟨hok, herr⟩
+    unfold readOkPayload at hok
+    unfold readErrPayload at herr
+    split at hok <;> split at herr <;> simp_all
+
+/-- Non-escaping 16-byte thick closure pair `{fn_ptr, ctx_ptr}` bound to a lexical borrow scope
+`[scopeStart, scopeEnd)`. -/
+structure FmxClosure where
+  fn_ptr : Nat
+  ctx_ptr : Nat
+  scopeStart : Nat
+  scopeEnd : Nat
+  fnPtrBytes : Nat := 8
+  ctxPtrBytes : Nat := 8
+  deriving DecidableEq, Repr
+
+/-- Total ABI byte size of an `FmxClosure` thick pointer pair. -/
+def fmxClosureSize (c : FmxClosure) : Nat := c.fnPtrBytes + c.ctxPtrBytes
+
+/-- A thick closure pair is valid at execution point `t` iff `fn_ptr ≠ 0` and `t` lies
+strictly within its lexical borrow scope `[scopeStart, scopeEnd)`. -/
+def closureValidAt (c : FmxClosure) (t : Nat) : Prop :=
+  c.fn_ptr ≠ 0 ∧ c.scopeStart ≤ t ∧ t < c.scopeEnd
+
+/-- A thick closure escapes its borrow scope at point `t` iff `t < scopeStart ∨ scopeEnd ≤ t`. -/
+def closureEscapesAt (c : FmxClosure) (t : Nat) : Prop :=
+  t < c.scopeStart ∨ c.scopeEnd ≤ t
+
+/-- Theorem (`thick_closure_pair_non_escaping`): a standard 16-byte `{fn_ptr, ctx_ptr}`
+`FmxClosure` pair is strictly 16 bytes wide and remains valid strictly within its lexical
+borrow scope — never valid if it escapes. -/
+theorem thick_closure_pair_non_escaping (c : FmxClosure) (t : Nat)
+    (hStd : c.fnPtrBytes = 8 ∧ c.ctxPtrBytes = 8) :
+    fmxClosureSize c = 16 ∧
+    (closureValidAt c t → ¬ closureEscapesAt c t) ∧
+    (closureEscapesAt c t → ¬ closureValidAt c t) := by
+  refine ⟨?_, ?_, ?_⟩
+  · simp [fmxClosureSize, hStd.1, hStd.2]
+  · intro ⟨_, hlo, hhi⟩ hesc
+    rcases hesc with hlt | hge <;> omega
+  · intro hesc ⟨_, hlo, hhi⟩
+    rcases hesc with hlt | hge <;> omega
 
 end FermixFormal.ResilientABI
