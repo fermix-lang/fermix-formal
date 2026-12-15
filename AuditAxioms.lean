@@ -153,3 +153,17 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreBCE.erase_ghost_idempotent
 #print axioms FermixFormal.FCoreBCE.ghost_erasure_zero_byte_sound
 #print axioms FermixFormal.FCoreBCE.erase_ghost_preserves_evalGStmt
+
+-- FermixFormal.VerifiedLowering
+#print axioms FermixFormal.VerifiedLowering.core_stmt_is_defer_free
+#print axioms FermixFormal.VerifiedLowering.lower_is_defer_free
+#print axioms FermixFormal.VerifiedLowering.lowerStmt_simulates
+#print axioms FermixFormal.VerifiedLowering.lower_defer_preserves_semantics
+#print axioms FermixFormal.VerifiedLowering.lower_preserves_builtin_print
+#print axioms FermixFormal.VerifiedLowering.lower_preserves_sink_reinit
+#print axioms FermixFormal.VerifiedLowering.lifo_nested_defer_errdefer_retErr
+#print axioms FermixFormal.VerifiedLowering.lifo_nested_defer_errdefer_retOk
+#print axioms FermixFormal.VerifiedLowering.regression_defer_inline_builtin_print
+#print axioms FermixFormal.VerifiedLowering.regression_defer_block_matches_inline_builtin_print
+#print axioms FermixFormal.VerifiedLowering.regression_errdefer_only_on_err
+#print axioms FermixFormal.VerifiedLowering.buggy_drop_builtin_defer_unsound_witness

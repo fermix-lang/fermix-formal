@@ -543,3 +543,88 @@ example :
       ⟨0, 0, 1, Interval.range 0 15, Interval.const 16⟩ = true := by decide
 
 end SpecCheck.FCoreBCE
+
+section SpecCheck.VerifiedLowering
+
+open FermixFormal.VerifiedLowering
+
+example (c : CoreStmt) : c.isDeferFree = true :=
+  FermixFormal.VerifiedLowering.core_stmt_is_defer_free c
+
+example (s : SurfStmt) : (lowerProgram s).isDeferFree = true :=
+  FermixFormal.VerifiedLowering.lower_is_defer_free s
+
+example (s : SurfStmt) : evalCore (lowerProgram s) = evalSurfProgram s :=
+  FermixFormal.VerifiedLowering.lower_defer_preserves_semantics s
+
+example (v u r : Int) :
+    evalCore (lowerProgram (.seq (.defer (.builtinPrint v)) (.seq (.builtinPrint u) (.retOk r)))) =
+      (.retOk r, [.evPrint u, .evPrint v]) :=
+  FermixFormal.VerifiedLowering.lower_preserves_builtin_print v u r
+
+example (varId : Nat) (val dVal r : Int) :
+    evalCore (lowerProgram (.seq (.defer (.builtinPrint dVal)) (.seq (.sinkReinit varId val) (.retOk r)))) =
+      (.retOk r, [.evDrop varId, .evSinkReinit varId val, .evPrint dVal]) :=
+  FermixFormal.VerifiedLowering.lower_preserves_sink_reinit varId val dVal r
+
+example (a b c d e : Int) :
+    let prog : SurfStmt :=
+      .block (
+        .seq (.defer (.builtinPrint a)) (
+          .seq (.errdefer (.builtinPrint b)) (
+            .block (
+              .seq (.defer (.builtinPrint c)) (
+                .seq (.errdefer (.builtinPrint d)) (
+                  .retErr e))))))
+    evalCore (lowerProgram prog) = (.retErr e, [.evPrint d, .evPrint c, .evPrint b, .evPrint a]) ∧
+    evalSurfProgram prog = (.retErr e, [.evPrint d, .evPrint c, .evPrint b, .evPrint a]) :=
+  FermixFormal.VerifiedLowering.lifo_nested_defer_errdefer_retErr a b c d e
+
+example (a b c d v : Int) :
+    let prog : SurfStmt :=
+      .block (
+        .seq (.defer (.builtinPrint a)) (
+          .seq (.errdefer (.builtinPrint b)) (
+            .block (
+              .seq (.defer (.builtinPrint c)) (
+                .seq (.errdefer (.builtinPrint d)) (
+                  .retOk v))))))
+    evalCore (lowerProgram prog) = (.retOk v, [.evPrint c, .evPrint a]) ∧
+    evalSurfProgram prog = (.retOk v, [.evPrint c, .evPrint a]) :=
+  FermixFormal.VerifiedLowering.lifo_nested_defer_errdefer_retOk a b c d v
+
+example :
+    let prog : SurfStmt := .seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0))
+    evalCore (lowerProgram prog) = (.retOk 0, [.evPrint 1, .evPrint 42]) ∧
+    (evalCore (lowerProgram prog)).2 ≠ [.evPrint 1] :=
+  FermixFormal.VerifiedLowering.regression_defer_inline_builtin_print
+
+example :
+    let inlineProg : SurfStmt :=
+      .seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0))
+    let blockProg : SurfStmt :=
+      .seq (.defer (.block (.builtinPrint 42))) (.seq (.builtinPrint 1) (.retOk 0))
+    evalCore (lowerProgram blockProg) = (.retOk 0, [.evPrint 1, .evPrint 42]) ∧
+    evalCore (lowerProgram blockProg) = evalCore (lowerProgram inlineProg) :=
+  FermixFormal.VerifiedLowering.regression_defer_block_matches_inline_builtin_print
+
+example :
+    let errProg : SurfStmt := .seq (.errdefer (.builtinPrint 99)) (.retErr 7)
+    let okProg : SurfStmt := .seq (.errdefer (.builtinPrint 99)) (.retOk 0)
+    evalCore (lowerProgram errProg) = (.retErr 7, [.evPrint 99]) ∧
+    evalCore (lowerProgram okProg) = (.retOk 0, []) :=
+  FermixFormal.VerifiedLowering.regression_errdefer_only_on_err
+
+example :
+    let prog : SurfStmt := .seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0))
+    let buggyCore : CoreStmt :=
+      .seq (.builtinPrint 1) (.seq (buggyLowerDeferBody (.builtinPrint 42)) (.retOk 0))
+    evalCore buggyCore = (.retOk 0, [.evPrint 1]) ∧
+    evalCore buggyCore ≠ evalSurfProgram prog :=
+  FermixFormal.VerifiedLowering.buggy_drop_builtin_defer_unsound_witness
+
+example :
+    evalCore (lowerProgram (.seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0)))) =
+      (.retOk 0, [.evPrint 1, .evPrint 42]) := by decide
+
+end SpecCheck.VerifiedLowering
