@@ -337,3 +337,16 @@ Validates whole-function lowering passes (`match_enum`, `try_catch`, `closure_en
 - `try_catch`: `errDefersRunBeforeReturn == true` and `fallibleCalls <= catchHandlers + errPropagations`.
 - `closure_env`: `escaping == false`, non-empty `closureName`, and `envStructFields == capturedSyms.length`.
 - `monomorph`: non-empty `templateName`/`typeArgs`/`instanceName`, non-decreasing `topoOrderIndex`, and no conflicting duplicate `instanceName` with different `(templateName, typeArgs)`.
+
+### `kind: "c23-refinement"` — Core-IR → Restricted C23 Refinement & UB-Freedom Witness (`FermixFormal/C23Refinement.lean`)
+
+Validates Core-IR → restricted C23 subset lowering invariants (`-std=c23`, `-fwrapv`, alignment-free fixed-width `memcpy`, bounds-guarded accesses, and non-escaping initialized stack frames):
+- `compilerFlags` contains both `"-std=c23"` and `"-fwrapv"`.
+- `functions` is non-empty.
+- Every function has non-empty `name`, `wrapvEnabled == true`, and all four UB counters (`rawUnalignedDerefCount`, `signedOverflowUbCount`, `uninitReadCount`, `danglingEscapeCount`) equal to `0`.
+- Every `stackFrame` has non-empty `slot`, `sizeBytes > 0`, `alignBytes ∈ {1, 2, 4, 8, 16}`, `initBeforeRead == true`, and `escapesFrame == false`.
+- Every op in `ops` satisfies `C23StepSafe`:
+  - `arith_wrapv`: `signedWrapDefined == true`, non-empty `coreOp` and `c23Expr`.
+  - `memcpy_fixed`: `widthBytes ∈ {1, 2, 4, 8, 16}`, `alignedRequired == false`, `boundsGuarded == true`, `nonOverlapping == true`.
+  - `bounds_access`: `checkedOrElided == true` and `oobTraps == true`.
+  - `stack_read`: `initialized == true` and `slot` exists in `stackFrames` with `initBeforeRead == true`.

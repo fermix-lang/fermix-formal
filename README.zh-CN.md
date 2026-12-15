@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（21 个核心模块，`Lean v4.36.0`，零 `sorry`）
+## 已验证的核心形式化模块（22 个核心模块，`Lean v4.36.0`，零 `sorry`）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -59,6 +59,7 @@
 | [FermixFormal/DynamicCursorBce.lean](FermixFormal/DynamicCursorBce.lean) | 动态游标守卫 BCE 传播与定宽小端加载/野拷贝内建（`@load_u16_le`、`@load_u32_le`、`@load_u64_le`、`@copy_8`、`@copy_16`，`fermix#102`） | `cursor_guard_offset_in_bounds`、`cursor_guard_bce_read_equiv`、`cursor_guard_advance_preserves`、`load_u16_le_sound`、`load_u32_le_sound`、`load_u64_le_sound`、`copy_8_sound`、`copy_16_sound`、`lz4_hot_loop_discharges_all_intrinsics` 及 4 条越界反例见证（`cursor_guard_violated_oob_witness`、`cursor_offset_exceeds_margin_oob_witness`、`load_le_violated_guard_oob_witness`、`wildcopy_violated_guard_oob_witness`） |
 | [FermixFormal/CfgDataflow.lean](FermixFormal/CfgDataflow.lean) | 第五波 CFG 基本块抽象解释健全性（`fmx-tv-v3` `kind: "cfg"`，`fermix#113` F3） | `MoveLat`（2 位按位或）与 `InitLat`（`UninitBuf`）半格定律、`stepOpAbs_sound`、`stepOpsAbs_sound`、`cfg_block_sound`、`cfg_postfixpoint_sound`、`cfg_dead_edge_pruned`、`validateCfgWitness_sound` 及 `E1002`/`E3001`/非法边反例 |
 | [FermixFormal/CoreIrLowering.lean](FermixFormal/CoreIrLowering.lean) | 第五波全函数 Surface HIR → Core-IR 降级健全性（`fmx-tv-v3` `kind: "core-ir"`，`fermix#113` F1） | `match_enum_lowering_no_stuck`、`try_catch_errdefer_lifo_sound`、`closure_env_capture_sound`、`monomorph_topo_acyclic`、`monomorph_instance_unique`、`validateCoreIrWitness_sound` 及 5 条反例见证 |
+| [FermixFormal/C23Refinement.lean](FermixFormal/C23Refinement.lean) | 第六波 Core-IR → 受限 C23 子集操作语义、语义精化与无 UB 证明（`fmx-tv-v3` `kind: "c23-refinement"`，`fermix#113` F2） | `wrapv_add_refines_core_bv64`、`wrapv_sub_refines_core_bv64`、`wrapv_mul_refines_core_bv64`、`memcpy_fixed_alignment_free_ub_free`、`stack_frame_lifetime_ub_free`、`validateC23Function_sound`、`validateC23Witness_sound` 及 5 条 UB 反例见证 |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---

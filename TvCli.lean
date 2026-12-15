@@ -2,6 +2,7 @@ import Lean.Data.Json
 import FermixFormal.TranslationValidator
 import FermixFormal.CfgDataflow
 import FermixFormal.CoreIrLowering
+import FermixFormal.C23Refinement
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -29,6 +30,7 @@ open FermixFormal.VerifiedDropBceLowering
 open FermixFormal.TranslationValidator
 open FermixFormal.CfgDataflow
 open FermixFormal.CoreIrLowering
+open FermixFormal.C23Refinement
 
 /-- Schema identifiers enforced by `fmx-tv --check`. -/
 def schemaVersion : String := "fmx-tv-v1"
@@ -429,6 +431,71 @@ def decodeCoreIrWitness (root : Json) : Except String CoreIrWitness := do
     functions := functions ++ [← decodeCoreIrFunction item]
   pure { source, functions }
 
+def decodeStackFrameSpec (j : Json) : Except String StackFrameSpec := do
+  let slot ← getStrField j "slot"
+  let sizeBytes ← getNatField j "sizeBytes"
+  let alignBytes ← getNatField j "alignBytes"
+  let initBeforeRead ← getBoolField j "initBeforeRead"
+  let escapesFrame ← getBoolField j "escapesFrame"
+  pure { slot, sizeBytes, alignBytes, initBeforeRead, escapesFrame }
+
+def decodeC23Op (j : Json) : Except String C23Op := do
+  let kind ← getStrField j "kind"
+  match kind with
+  | "arith_wrapv" =>
+      let coreOp ← getStrField j "coreOp"
+      let c23Expr ← getStrField j "c23Expr"
+      let signedWrapDefined ← getBoolField j "signedWrapDefined"
+      pure (.arithWrapv coreOp c23Expr signedWrapDefined)
+  | "memcpy_fixed" =>
+      let widthBytes ← getNatField j "widthBytes"
+      let alignedRequired ← getBoolField j "alignedRequired"
+      let boundsGuarded ← getBoolField j "boundsGuarded"
+      let nonOverlapping ← getBoolField j "nonOverlapping"
+      pure (.memcpyFixed widthBytes alignedRequired boundsGuarded nonOverlapping)
+  | "bounds_access" =>
+      let checkedOrElided ← getBoolField j "checkedOrElided"
+      let oobTraps ← getBoolField j "oobTraps"
+      pure (.boundsAccess checkedOrElided oobTraps)
+  | "stack_read" =>
+      let slot ← getStrField j "slot"
+      let initialized ← getBoolField j "initialized"
+      pure (.stackRead slot initialized)
+  | other =>
+      throw s!"unknown fmx-tv-v3 c23-refinement op kind: '{other}'"
+
+def decodeC23Function (j : Json) : Except String C23Function := do
+  let name ← getStrField j "name"
+  let wrapvEnabled ← getBoolField j "wrapvEnabled"
+  let framesArr ← (← getField j "stackFrames").getArr?
+  let mut stackFrames : List StackFrameSpec := []
+  for item in framesArr do
+    stackFrames := stackFrames ++ [← decodeStackFrameSpec item]
+  let opsArr ← (← getField j "ops").getArr?
+  let mut ops : List C23Op := []
+  for item in opsArr do
+    ops := ops ++ [← decodeC23Op item]
+  let rawUnalignedDerefCount ← getNatField j "rawUnalignedDerefCount"
+  let signedOverflowUbCount ← getNatField j "signedOverflowUbCount"
+  let uninitReadCount ← getNatField j "uninitReadCount"
+  let danglingEscapeCount ← getNatField j "danglingEscapeCount"
+  pure {
+    name, wrapvEnabled, stackFrames, ops,
+    rawUnalignedDerefCount, signedOverflowUbCount, uninitReadCount, danglingEscapeCount
+  }
+
+def decodeC23Witness (root : Json) : Except String C23Witness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let compilerFlags ← decodeStrArray (← getField root "compilerFlags")
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List C23Function := []
+  for item in fnsArr do
+    functions := functions ++ [← decodeC23Function item]
+  pure { source, compilerFlags, functions }
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
@@ -436,6 +503,7 @@ inductive WitnessFile where
   | v2CursorBce (name : String) (guard : CursorGuardSpec) (accesses : List CursorAccessSpec)
   | v3Cfg (witness : CfgWitness)
   | v3CoreIr (witness : CoreIrWitness)
+  | v3C23 (witness : C23Witness)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -480,8 +548,11 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     | "core-ir" =>
         let w ← decodeCoreIrWitness root
         pure (.v3CoreIr w)
+    | "c23-refinement" =>
+        let w ← decodeC23Witness root
+        pure (.v3C23 w)
     | other =>
-        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg' or 'core-ir')"
+        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', or 'c23-refinement')"
   else
     throw s!"unsupported schema '{schema}' (expected '{schemaVersion}', '{schemaVersionV2}', or '{schemaVersionV3}')"
 
@@ -756,6 +827,64 @@ def encodeCoreIrVerdict (w : CoreIrWitness) (res : CoreIrValidationResult) : Jso
         ("failure", encodeCoreIrFailure failure)
       ]
 
+def encodeC23Failure : C23Failure → Json
+  | .missingStdC23Flag =>
+      Json.mkObj [("reason", Json.str "missingStdC23Flag")]
+  | .missingWrapvFlag =>
+      Json.mkObj [("reason", Json.str "missingWrapvFlag")]
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .emptyFunctionName =>
+      Json.mkObj [("reason", Json.str "emptyFunctionName")]
+  | .wrapvDisabled fnName =>
+      Json.mkObj [("reason", Json.str "wrapvDisabled"), ("function", Json.str fnName)]
+  | .rawUnalignedDerefDetected fnName count =>
+      Json.mkObj [("reason", Json.str "rawUnalignedDerefDetected"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+  | .signedOverflowUbDetected fnName count =>
+      Json.mkObj [("reason", Json.str "signedOverflowUbDetected"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+  | .uninitReadDetected fnName count =>
+      Json.mkObj [("reason", Json.str "uninitReadDetected"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+  | .danglingEscapeDetected fnName count =>
+      Json.mkObj [("reason", Json.str "danglingEscapeDetected"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+  | .invalidStackFrame fnName slot =>
+      Json.mkObj [("reason", Json.str "invalidStackFrame"), ("function", Json.str fnName),
+        ("slot", Json.str slot)]
+  | .invalidArithWrapv fnName coreOp =>
+      Json.mkObj [("reason", Json.str "invalidArithWrapv"), ("function", Json.str fnName),
+        ("coreOp", Json.str coreOp)]
+  | .invalidMemcpyFixed fnName widthBytes =>
+      Json.mkObj [("reason", Json.str "invalidMemcpyFixed"), ("function", Json.str fnName),
+        ("widthBytes", Json.num widthBytes)]
+  | .invalidBoundsAccess fnName =>
+      Json.mkObj [("reason", Json.str "invalidBoundsAccess"), ("function", Json.str fnName)]
+  | .invalidStackRead fnName slot =>
+      Json.mkObj [("reason", Json.str "invalidStackRead"), ("function", Json.str fnName),
+        ("slot", Json.str slot)]
+
+def encodeC23Verdict (w : C23Witness) (res : C23ValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "c23-refinement"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "c23-refinement"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeC23Failure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
@@ -765,6 +894,7 @@ inductive SelfTestPayload where
   | v2CursorBce (guard : CursorGuardSpec) (accesses : List CursorAccessSpec)
   | v3Cfg (witness : CfgWitness)
   | v3CoreIr (witness : CoreIrWitness)
+  | v3C23 (witness : C23Witness)
 
 structure SelfTestCase where
   name : String
@@ -779,6 +909,7 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v2CursorBce guard accesses => (validateCursorBceWitness guard accesses).isOk
   | .v3Cfg w => (validateCfgWitness w).isOk
   | .v3CoreIr w => (validateCoreIrWitness w).isOk
+  | .v3C23 w => (validateC23Witness w).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -1002,6 +1133,94 @@ def selfTestCases : List SelfTestCase :=
           loweringSteps := [.closureEnv "__closure_0" ["x"] true 1],
           surfaceOpCount := 2, coreOpCount := 2
         }]
+      } },
+    -- v3 C23-Refinement Positive case: must PASS
+    { name := "pos_v3_c23_refinement_all_ops", expectPass := true,
+      payload := .v3C23 {
+        source := "self_test_c23.fmx",
+        compilerFlags := ["-std=c23", "-fwrapv"],
+        functions := [{
+          name := "kernel_step", wrapvEnabled := true,
+          stackFrames := [{
+            slot := "x", sizeBytes := 8, alignBytes := 8,
+            initBeforeRead := true, escapesFrame := false
+          }],
+          ops := [
+            .arithWrapv "add_i64" "(a + b)" true,
+            .memcpyFixed 8 false true true,
+            .boundsAccess true true,
+            .stackRead "x" true
+          ],
+          rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+          uninitReadCount := 0, danglingEscapeCount := 0
+        }]
+      } },
+    -- v3 C23-Refinement Negative cases: must FAIL
+    { name := "neg_v3_c23_missing_wrapv", expectPass := false,
+      payload := .v3C23 {
+        source := "self_test_c23_no_wrapv.fmx",
+        compilerFlags := ["-std=c23"],
+        functions := [{
+          name := "f", wrapvEnabled := true,
+          stackFrames := [],
+          ops := [.arithWrapv "add_i64" "(a + b)" true],
+          rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+          uninitReadCount := 0, danglingEscapeCount := 0
+        }]
+      } },
+    { name := "neg_v3_c23_raw_unaligned_deref", expectPass := false,
+      payload := .v3C23 {
+        source := "self_test_c23_unaligned.fmx",
+        compilerFlags := ["-std=c23", "-fwrapv"],
+        functions := [{
+          name := "f", wrapvEnabled := true,
+          stackFrames := [],
+          ops := [.memcpyFixed 8 false true true],
+          rawUnalignedDerefCount := 1, signedOverflowUbCount := 0,
+          uninitReadCount := 0, danglingEscapeCount := 0
+        }]
+      } },
+    { name := "neg_v3_c23_unguarded_memcpy_fixed", expectPass := false,
+      payload := .v3C23 {
+        source := "self_test_c23_memcpy.fmx",
+        compilerFlags := ["-std=c23", "-fwrapv"],
+        functions := [{
+          name := "f", wrapvEnabled := true,
+          stackFrames := [],
+          ops := [.memcpyFixed 8 false false true],
+          rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+          uninitReadCount := 0, danglingEscapeCount := 0
+        }]
+      } },
+    { name := "neg_v3_c23_uninit_stack_read", expectPass := false,
+      payload := .v3C23 {
+        source := "self_test_c23_uninit.fmx",
+        compilerFlags := ["-std=c23", "-fwrapv"],
+        functions := [{
+          name := "f", wrapvEnabled := true,
+          stackFrames := [{
+            slot := "x", sizeBytes := 8, alignBytes := 8,
+            initBeforeRead := true, escapesFrame := false
+          }],
+          ops := [.stackRead "x" false],
+          rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+          uninitReadCount := 0, danglingEscapeCount := 0
+        }]
+      } },
+    { name := "neg_v3_c23_escaping_stack_slot", expectPass := false,
+      payload := .v3C23 {
+        source := "self_test_c23_escape.fmx",
+        compilerFlags := ["-std=c23", "-fwrapv"],
+        functions := [{
+          name := "f", wrapvEnabled := true,
+          stackFrames := [{
+            slot := "x", sizeBytes := 8, alignBytes := 8,
+            initBeforeRead := true, escapesFrame := true
+          }],
+          ops := [],
+          rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+          uninitReadCount := 0, danglingEscapeCount := 0
+        }]
       } }
   ]
 
@@ -1085,13 +1304,20 @@ def runCheck (path : String) : IO UInt32 := do
       match res with
       | .ok => pure 0
       | .invalid _ => pure 1
+  | .ok (.v3C23 w) =>
+      let res := validateC23Witness w
+      let verdictJson := encodeC23Verdict w res
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
 
 def printUsage : IO Unit := do
   IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2, fmx-tv-v3)"
   IO.println ""
   IO.println "Usage:"
   IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2 + v3)"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir) JSON witness file"
+  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir/c23-refinement) JSON witness file"
   IO.println "  lake exe fmx-tv --help                  Show this help message"
 
 end FermixFormal.TvCli

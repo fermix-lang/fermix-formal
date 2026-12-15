@@ -292,3 +292,17 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_escaping_closure
 #print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_conflicting_monomorph
 #print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_non_monotone_topo_order
+
+-- FermixFormal.C23Refinement
+#print axioms FermixFormal.C23Refinement.wrapv_add_refines_core_bv64
+#print axioms FermixFormal.C23Refinement.wrapv_sub_refines_core_bv64
+#print axioms FermixFormal.C23Refinement.wrapv_mul_refines_core_bv64
+#print axioms FermixFormal.C23Refinement.memcpy_fixed_alignment_free_ub_free
+#print axioms FermixFormal.C23Refinement.stack_frame_lifetime_ub_free
+#print axioms FermixFormal.C23Refinement.validateC23Function_sound
+#print axioms FermixFormal.C23Refinement.validateC23Witness_sound
+#print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_missing_wrapv
+#print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_raw_unaligned_deref
+#print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_unguarded_memcpy_fixed
+#print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_uninit_stack_read
+#print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_escaping_stack_slot
