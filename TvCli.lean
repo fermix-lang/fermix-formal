@@ -1,5 +1,7 @@
 import Lean.Data.Json
 import FermixFormal.TranslationValidator
+import FermixFormal.CfgDataflow
+import FermixFormal.CoreIrLowering
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -25,10 +27,13 @@ open Lean (Json)
 open FermixFormal.VerifiedLowering
 open FermixFormal.VerifiedDropBceLowering
 open FermixFormal.TranslationValidator
+open FermixFormal.CfgDataflow
+open FermixFormal.CoreIrLowering
 
 /-- Schema identifiers enforced by `fmx-tv --check`. -/
 def schemaVersion : String := "fmx-tv-v1"
 def schemaVersionV2 : String := "fmx-tv-v2"
+def schemaVersionV3 : String := "fmx-tv-v3"
 
 /-! ## 1. JSON Decoding Helpers -/
 
@@ -274,11 +279,163 @@ def decodeCursorAccessList (j : Json) : Except String (List CursorAccessSpec) :=
     out := out ++ [spec]
   pure out
 
+
+/-! ## 3b. JSON Decoding (`fmx-tv-v3`: `kind: "cfg"` & `kind: "core-ir"`) -/
+
+private def decodeNatArray (j : Json) : Except String (List Nat) := do
+  let arr ← j.getArr?
+  let mut out : List Nat := []
+  for item in arr do
+    out := out ++ [← item.getNat?]
+  pure out
+
+private def decodeStrArray (j : Json) : Except String (List String) := do
+  let arr ← j.getArr?
+  let mut out : List String := []
+  for item in arr do
+    out := out ++ [← item.getStr?]
+  pure out
+
+private def decodeMoveLatArray (j : Json) : Except String (List MoveLat) := do
+  let arr ← j.getArr?
+  let mut out : List MoveLat := []
+  for item in arr do
+    let n ← item.getNat?
+    match MoveLat.ofNat? n with
+    | some v => out := out ++ [v]
+    | none => throw s!"invalid MoveLat code {n} (expected 0..3)"
+  pure out
+
+private def decodeInitLatArray (j : Json) : Except String (List InitLat) := do
+  let arr ← j.getArr?
+  let mut out : List InitLat := []
+  for item in arr do
+    let n ← item.getNat?
+    match InitLat.ofNat? n with
+    | some v => out := out ++ [v]
+    | none => throw s!"invalid InitLat code {n} (expected 0..3)"
+  pure out
+
+def decodeCfgSymbol (j : Json) : Except String CfgSymbol := do
+  let id ← getNatField j "id"
+  let name ← getStrField j "name"
+  let isDrop ← getBoolField j "isDrop"
+  let isUninitBuf ← getBoolField j "isUninitBuf"
+  let bufLen ← getNatField j "bufLen"
+  pure { id, name, isDrop, isUninitBuf, bufLen }
+
+def decodeCfgOp (j : Json) : Except String CfgOp := do
+  let op ← getStrField j "op"
+  let sym ← getNatField j "sym"
+  match op with
+  | "decl" => pure (.decl sym)
+  | "move" => pure (.move sym)
+  | "assign" => pure (.assign sym)
+  | "use" => pure (.use sym)
+  | "buf_fill" => pure (.bufFill sym)
+  | "buf_read" => pure (.bufRead sym)
+  | other => throw s!"unknown fmx-tv-v3 cfg op: '{other}'"
+
+def decodeCfgBlock (j : Json) : Except String CfgBlock := do
+  let id ← getNatField j "id"
+  let reachable ← getBoolField j "reachable"
+  let terminator ← getStrField j "terminator"
+  let succs ← decodeNatArray (← getField j "succs")
+  let moveIn ← decodeMoveLatArray (← getField j "moveIn")
+  let moveOut ← decodeMoveLatArray (← getField j "moveOut")
+  let initIn ← decodeInitLatArray (← getField j "initIn")
+  let initOut ← decodeInitLatArray (← getField j "initOut")
+  let opsArr ← (← getField j "ops").getArr?
+  let mut ops : List CfgOp := []
+  for item in opsArr do
+    ops := ops ++ [← decodeCfgOp item]
+  pure { id, reachable, terminator, succs, moveIn, moveOut, initIn, initOut, ops }
+
+def decodeCfgFunction (j : Json) : Except String CfgFunction := do
+  let name ← getStrField j "name"
+  let entry ← getNatField j "entry"
+  let symsArr ← (← getField j "symbols").getArr?
+  let mut symbols : List CfgSymbol := []
+  for item in symsArr do
+    symbols := symbols ++ [← decodeCfgSymbol item]
+  let blksArr ← (← getField j "blocks").getArr?
+  let mut blocks : List CfgBlock := []
+  for item in blksArr do
+    blocks := blocks ++ [← decodeCfgBlock item]
+  pure { name, entry, symbols, blocks }
+
+def decodeCfgWitness (root : Json) : Except String CfgWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List CfgFunction := []
+  for item in fnsArr do
+    functions := functions ++ [← decodeCfgFunction item]
+  pure { source, functions }
+
+def decodeCoreIrStep (j : Json) : Except String CoreIrStep := do
+  let pass ← getStrField j "pass"
+  match pass with
+  | "match_enum" =>
+      let enumName ← getStrField j "enumName"
+      let variantCount ← getNatField j "variantCount"
+      let coveredVariants ← getNatField j "coveredVariants"
+      let hasWildcard ← getBoolField j "hasWildcard"
+      let exhaustive ← getBoolField j "exhaustive"
+      pure (.matchEnum enumName variantCount coveredVariants hasWildcard exhaustive)
+  | "try_catch" =>
+      let fallibleCalls ← getNatField j "fallibleCalls"
+      let catchHandlers ← getNatField j "catchHandlers"
+      let errPropagations ← getNatField j "errPropagations"
+      let errDefersRunBeforeReturn ← getBoolField j "errDefersRunBeforeReturn"
+      pure (.tryCatch fallibleCalls catchHandlers errPropagations errDefersRunBeforeReturn)
+  | "closure_env" =>
+      let closureName ← getStrField j "closureName"
+      let capturedSyms ← decodeStrArray (← getField j "capturedSyms")
+      let escaping ← getBoolField j "escaping"
+      let envStructFields ← getNatField j "envStructFields"
+      pure (.closureEnv closureName capturedSyms escaping envStructFields)
+  | "monomorph" =>
+      let templateName ← getStrField j "templateName"
+      let typeArgs ← decodeStrArray (← getField j "typeArgs")
+      let instanceName ← getStrField j "instanceName"
+      let topoOrderIndex ← getNatField j "topoOrderIndex"
+      pure (.monomorph templateName typeArgs instanceName topoOrderIndex)
+  | other =>
+      throw s!"unknown fmx-tv-v3 core-ir pass: '{other}'"
+
+def decodeCoreIrFunction (j : Json) : Except String CoreIrFunction := do
+  let name ← getStrField j "name"
+  let isGenericInstance ← getBoolField j "isGenericInstance"
+  let mangledName ← getStrField j "mangledName"
+  let stepsArr ← (← getField j "loweringSteps").getArr?
+  let mut loweringSteps : List CoreIrStep := []
+  for item in stepsArr do
+    loweringSteps := loweringSteps ++ [← decodeCoreIrStep item]
+  let surfaceOpCount ← getNatField j "surfaceOpCount"
+  let coreOpCount ← getNatField j "coreOpCount"
+  pure { name, isGenericInstance, mangledName, loweringSteps, surfaceOpCount, coreOpCount }
+
+def decodeCoreIrWitness (root : Json) : Except String CoreIrWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List CoreIrFunction := []
+  for item in fnsArr do
+    functions := functions ++ [← decodeCoreIrFunction item]
+  pure { source, functions }
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
   | v2Bce (name : String) (surface : BceSurfStmt) (lowered : BceCoreStmt)
   | v2CursorBce (name : String) (guard : CursorGuardSpec) (accesses : List CursorAccessSpec)
+  | v3Cfg (witness : CfgWitness)
+  | v3CoreIr (witness : CoreIrWitness)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -314,8 +471,19 @@ def decodeWitness (text : String) : Except String WitnessFile := do
         pure (.v2CursorBce name guard accesses)
     | other =>
         throw s!"unsupported fmx-tv-v2 kind '{other}' (expected 'drop', 'bce', or 'cursor-bce')"
+  else if schema == schemaVersionV3 then
+    let kind ← getStrField root "kind"
+    match kind with
+    | "cfg" =>
+        let w ← decodeCfgWitness root
+        pure (.v3Cfg w)
+    | "core-ir" =>
+        let w ← decodeCoreIrWitness root
+        pure (.v3CoreIr w)
+    | other =>
+        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg' or 'core-ir')"
   else
-    throw s!"unsupported schema '{schema}' (expected '{schemaVersion}' or '{schemaVersionV2}')"
+    throw s!"unsupported schema '{schema}' (expected '{schemaVersion}', '{schemaVersionV2}', or '{schemaVersionV3}')"
 
 /-! ## 4. JSON Encoding for Outcomes, Traces, and Verdicts -/
 
@@ -478,6 +646,116 @@ def encodeCursorBceVerdict (name : String) (g : CursorGuardSpec) (accessCount : 
         ("failure", encodeCursorBceFailure failure)
       ]
 
+
+def encodeCfgFailure : CfgFailure → Json
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .emptyBlocks fnName =>
+      Json.mkObj [("reason", Json.str "emptyBlocks"), ("function", Json.str fnName)]
+  | .missingEntry fnName entry =>
+      Json.mkObj [("reason", Json.str "missingEntry"), ("function", Json.str fnName), ("entry", Json.num entry)]
+  | .unreachableEntry fnName entry =>
+      Json.mkObj [("reason", Json.str "unreachableEntry"), ("function", Json.str fnName), ("entry", Json.num entry)]
+  | .stateLengthMismatch fnName blockId expected =>
+      Json.mkObj [("reason", Json.str "stateLengthMismatch"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("expectedLength", Json.num expected)]
+  | .missingSuccessor fnName blockId succId =>
+      Json.mkObj [("reason", Json.str "missingSuccessor"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("succId", Json.num succId)]
+  | .unreachableSuccessor fnName blockId succId =>
+      Json.mkObj [("reason", Json.str "unreachableSuccessor"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("succId", Json.num succId)]
+  | .oobSymbol fnName blockId sym symCount =>
+      Json.mkObj [("reason", Json.str "oobSymbol"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("sym", Json.num sym), ("symCount", Json.num symCount)]
+  | .useAfterMove fnName blockId sym st =>
+      Json.mkObj [("reason", Json.str "useAfterMove"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("sym", Json.num sym), ("state", Json.num st.toNat)]
+  | .moveAfterMove fnName blockId sym st =>
+      Json.mkObj [("reason", Json.str "moveAfterMove"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("sym", Json.num sym), ("state", Json.num st.toNat)]
+  | .uninitBufRead fnName blockId sym st =>
+      Json.mkObj [("reason", Json.str "uninitBufRead"), ("function", Json.str fnName),
+        ("blockId", Json.num blockId), ("sym", Json.num sym), ("state", Json.num st.toNat)]
+  | .transferMoveNotLe fnName blockId =>
+      Json.mkObj [("reason", Json.str "transferMoveNotLe"), ("function", Json.str fnName), ("blockId", Json.num blockId)]
+  | .transferInitNotLe fnName blockId =>
+      Json.mkObj [("reason", Json.str "transferInitNotLe"), ("function", Json.str fnName), ("blockId", Json.num blockId)]
+  | .edgeMoveNotLe fnName fromBlock toBlock =>
+      Json.mkObj [("reason", Json.str "edgeMoveNotLe"), ("function", Json.str fnName),
+        ("fromBlock", Json.num fromBlock), ("toBlock", Json.num toBlock)]
+  | .edgeInitNotLe fnName fromBlock toBlock =>
+      Json.mkObj [("reason", Json.str "edgeInitNotLe"), ("function", Json.str fnName),
+        ("fromBlock", Json.num fromBlock), ("toBlock", Json.num toBlock)]
+
+def encodeCfgVerdict (w : CfgWitness) (res : CfgValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "cfg"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "cfg"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeCfgFailure failure)
+      ]
+
+def encodeCoreIrFailure : CoreIrFailure → Json
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .emptyFunctionName =>
+      Json.mkObj [("reason", Json.str "emptyFunctionName")]
+  | .emptyMangledName fnName =>
+      Json.mkObj [("reason", Json.str "emptyMangledName"), ("function", Json.str fnName)]
+  | .emptyCoreOps fnName surfCount =>
+      Json.mkObj [("reason", Json.str "emptyCoreOps"), ("function", Json.str fnName),
+        ("surfaceOpCount", Json.num surfCount)]
+  | .invalidMatchEnum fnName enumName =>
+      Json.mkObj [("reason", Json.str "invalidMatchEnum"), ("function", Json.str fnName),
+        ("enumName", Json.str enumName)]
+  | .invalidTryCatch fnName =>
+      Json.mkObj [("reason", Json.str "invalidTryCatch"), ("function", Json.str fnName)]
+  | .invalidClosureEnv fnName closureName =>
+      Json.mkObj [("reason", Json.str "invalidClosureEnv"), ("function", Json.str fnName),
+        ("closureName", Json.str closureName)]
+  | .invalidMonomorph fnName instName =>
+      Json.mkObj [("reason", Json.str "invalidMonomorph"), ("function", Json.str fnName),
+        ("instanceName", Json.str instName)]
+  | .nonMonotoneTopoOrder fnName prevIdx currIdx =>
+      Json.mkObj [("reason", Json.str "nonMonotoneTopoOrder"), ("function", Json.str fnName),
+        ("prevIndex", Json.num prevIdx), ("currIndex", Json.num currIdx)]
+  | .conflictingMonomorphInstance fnName instName =>
+      Json.mkObj [("reason", Json.str "conflictingMonomorphInstance"), ("function", Json.str fnName),
+        ("instanceName", Json.str instName)]
+
+def encodeCoreIrVerdict (w : CoreIrWitness) (res : CoreIrValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "core-ir"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "core-ir"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeCoreIrFailure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
@@ -485,6 +763,8 @@ inductive SelfTestPayload where
   | v2Drop (surface : DropSurfStmt) (lowered : DropCoreStmt)
   | v2Bce (surface : BceSurfStmt) (lowered : BceCoreStmt)
   | v2CursorBce (guard : CursorGuardSpec) (accesses : List CursorAccessSpec)
+  | v3Cfg (witness : CfgWitness)
+  | v3CoreIr (witness : CoreIrWitness)
 
 structure SelfTestCase where
   name : String
@@ -497,6 +777,8 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v2Drop surf core => (validateDropWitness surf core).isOk
   | .v2Bce surf core => (validateBceWitness surf core).isOk
   | .v2CursorBce guard accesses => (validateCursorBceWitness guard accesses).isOk
+  | .v3Cfg w => (validateCfgWitness w).isOk
+  | .v3CoreIr w => (validateCoreIrWitness w).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -626,7 +908,101 @@ def selfTestCases : List SelfTestCase :=
         [ { op := .loadU64Le, offset := 0, width := 8, elided := true } ] },
     { name := "neg_v2_cursor_bce_width_mismatch", expectPass := false,
       payload := .v2CursorBce { pos := 0, margin := 16, len := 64 }
-        [ { op := .loadU64Le, offset := 0, width := 4, elided := true } ] }
+        [ { op := .loadU64Le, offset := 0, width := 4, elided := true } ] },
+    -- v3 CFG Positive cases: must PASS
+    { name := "pos_v3_cfg_branch_join_and_buf_fill", expectPass := true,
+      payload := .v3Cfg {
+        source := "self_test_cfg.fmx",
+        functions := [{
+          name := "cfg_ok", entry := 0,
+          symbols := [
+            { id := 0, name := "x", isDrop := true, isUninitBuf := false, bufLen := 0 },
+            { id := 1, name := "buf", isDrop := false, isUninitBuf := true, bufLen := 16 }
+          ],
+          blocks := [
+            { id := 0, reachable := true, terminator := "branch", succs := [1, 2],
+              moveIn := [.unreached, .unreached], moveOut := [.owned, .owned],
+              initIn := [.unreached, .unreached], initOut := [.init, .uninit],
+              ops := [.decl 0, .decl 1] },
+            { id := 1, reachable := true, terminator := "jump", succs := [3],
+              moveIn := [.owned, .owned], moveOut := [.moved, .owned],
+              initIn := [.init, .uninit], initOut := [.init, .init],
+              ops := [.move 0, .bufFill 1, .bufRead 1] },
+            { id := 2, reachable := true, terminator := "jump", succs := [3],
+              moveIn := [.owned, .owned], moveOut := [.owned, .owned],
+              initIn := [.init, .uninit], initOut := [.init, .init],
+              ops := [.use 0, .bufFill 1] },
+            { id := 3, reachable := true, terminator := "return", succs := [],
+              moveIn := [.maybeMoved, .owned], moveOut := [.owned, .owned],
+              initIn := [.init, .init], initOut := [.init, .init],
+              ops := [.assign 0, .use 0, .bufRead 1] }
+          ]
+        }]
+      } },
+    -- v3 CFG Negative cases: must FAIL
+    { name := "neg_v3_cfg_use_after_move", expectPass := false,
+      payload := .v3Cfg {
+        source := "self_test_cfg_uam.fmx",
+        functions := [{
+          name := "cfg_uam", entry := 0,
+          symbols := [{ id := 0, name := "x", isDrop := true, isUninitBuf := false, bufLen := 0 }],
+          blocks := [{
+            id := 0, reachable := true, terminator := "return", succs := [],
+            moveIn := [.unreached], moveOut := [.moved],
+            initIn := [.unreached], initOut := [.init],
+            ops := [.decl 0, .move 0, .use 0]
+          }]
+        }]
+      } },
+    { name := "neg_v3_cfg_uninit_buf_read", expectPass := false,
+      payload := .v3Cfg {
+        source := "self_test_cfg_ubuf.fmx",
+        functions := [{
+          name := "cfg_ubuf", entry := 0,
+          symbols := [{ id := 0, name := "buf", isDrop := false, isUninitBuf := true, bufLen := 32 }],
+          blocks := [{
+            id := 0, reachable := true, terminator := "return", succs := [],
+            moveIn := [.unreached], moveOut := [.owned],
+            initIn := [.unreached], initOut := [.uninit],
+            ops := [.decl 0, .bufRead 0]
+          }]
+        }]
+      } },
+    -- v3 Core-IR Positive cases: must PASS
+    { name := "pos_v3_core_ir_all_four_passes", expectPass := true,
+      payload := .v3CoreIr {
+        source := "self_test_core_ir.fmx",
+        functions := [{
+          name := "pipeline", isGenericInstance := true, mangledName := "pipeline__i64",
+          loweringSteps := [
+            .matchEnum "Opt" 2 2 false true,
+            .tryCatch 2 1 1 true,
+            .closureEnv "__closure_0" ["x"] false 1,
+            .monomorph "id" ["i64"] "id__i64" 0,
+            .monomorph "id" ["u64"] "id__u64" 1
+          ],
+          surfaceOpCount := 5, coreOpCount := 5
+        }]
+      } },
+    -- v3 Core-IR Negative cases: must FAIL
+    { name := "neg_v3_core_ir_non_exhaustive_match", expectPass := false,
+      payload := .v3CoreIr {
+        source := "self_test_core_ir_bad.fmx",
+        functions := [{
+          name := "bad_match", isGenericInstance := false, mangledName := "bad_match",
+          loweringSteps := [.matchEnum "Opt" 2 1 false true],
+          surfaceOpCount := 2, coreOpCount := 2
+        }]
+      } },
+    { name := "neg_v3_core_ir_escaping_closure", expectPass := false,
+      payload := .v3CoreIr {
+        source := "self_test_core_ir_esc.fmx",
+        functions := [{
+          name := "bad_closure", isGenericInstance := false, mangledName := "bad_closure",
+          loweringSteps := [.closureEnv "__closure_0" ["x"] true 1],
+          surfaceOpCount := 2, coreOpCount := 2
+        }]
+      } }
   ]
 
 def runSelfTest : IO UInt32 := do
@@ -695,13 +1071,27 @@ def runCheck (path : String) : IO UInt32 := do
       match res with
       | .ok => pure 0
       | .invalid _ => pure 1
+  | .ok (.v3Cfg w) =>
+      let res := validateCfgWitness w
+      let verdictJson := encodeCfgVerdict w res
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
+  | .ok (.v3CoreIr w) =>
+      let res := validateCoreIrWitness w
+      let verdictJson := encodeCoreIrVerdict w res
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
 
 def printUsage : IO Unit := do
-  IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2)"
+  IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2, fmx-tv-v3)"
   IO.println ""
   IO.println "Usage:"
-  IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2)"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1 or fmx-tv-v2 (drop/bce/cursor-bce) JSON witness file"
+  IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2 + v3)"
+  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir) JSON witness file"
   IO.println "  lake exe fmx-tv --help                  Show this help message"
 
 end FermixFormal.TvCli

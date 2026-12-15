@@ -245,3 +245,50 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.DynamicCursorBce.cursor_offset_exceeds_margin_oob_witness
 #print axioms FermixFormal.DynamicCursorBce.load_le_violated_guard_oob_witness
 #print axioms FermixFormal.DynamicCursorBce.wildcopy_violated_guard_oob_witness
+
+-- FermixFormal.CfgDataflow
+#print axioms FermixFormal.CfgDataflow.MoveLat.join_toNat_eq_or
+#print axioms FermixFormal.CfgDataflow.MoveLat.le_iff_or
+#print axioms FermixFormal.CfgDataflow.MoveLat.join_comm
+#print axioms FermixFormal.CfgDataflow.MoveLat.join_assoc
+#print axioms FermixFormal.CfgDataflow.MoveLat.join_idem
+#print axioms FermixFormal.CfgDataflow.MoveLat.le_refl
+#print axioms FermixFormal.CfgDataflow.MoveLat.le_antisymm
+#print axioms FermixFormal.CfgDataflow.MoveLat.le_trans
+#print axioms FermixFormal.CfgDataflow.MoveLat.join_mono
+#print axioms FermixFormal.CfgDataflow.InitLat.join_comm
+#print axioms FermixFormal.CfgDataflow.InitLat.join_assoc
+#print axioms FermixFormal.CfgDataflow.InitLat.join_idem
+#print axioms FermixFormal.CfgDataflow.InitLat.le_refl
+#print axioms FermixFormal.CfgDataflow.InitLat.le_antisymm
+#print axioms FermixFormal.CfgDataflow.InitLat.le_trans
+#print axioms FermixFormal.CfgDataflow.InitLat.join_mono
+#print axioms FermixFormal.CfgDataflow.moveVecLe_iff
+#print axioms FermixFormal.CfgDataflow.initVecLe_iff
+#print axioms FermixFormal.CfgDataflow.moveMatches_mono
+#print axioms FermixFormal.CfgDataflow.initMatches_mono
+#print axioms FermixFormal.CfgDataflow.stateMatches_mono
+#print axioms FermixFormal.CfgDataflow.stepOpAbs_sound
+#print axioms FermixFormal.CfgDataflow.stepOpsAbs_sound
+#print axioms FermixFormal.CfgDataflow.cfg_block_sound
+#print axioms FermixFormal.CfgDataflow.cfg_postfixpoint_sound
+#print axioms FermixFormal.CfgDataflow.cfg_entry_reachable
+#print axioms FermixFormal.CfgDataflow.cfg_dead_edge_pruned
+#print axioms FermixFormal.CfgDataflow.validateCfgWitness_sound
+#print axioms FermixFormal.CfgDataflow.validateCfgFunction_rejects_use_after_move
+#print axioms FermixFormal.CfgDataflow.validateCfgFunction_rejects_uninit_buf_read
+#print axioms FermixFormal.CfgDataflow.validateCfgFunction_rejects_unsound_join_edge
+
+-- FermixFormal.CoreIrLowering
+#print axioms FermixFormal.CoreIrLowering.match_enum_lowering_no_stuck
+#print axioms FermixFormal.CoreIrLowering.try_catch_errdefer_lifo_sound
+#print axioms FermixFormal.CoreIrLowering.closure_env_capture_sound
+#print axioms FermixFormal.CoreIrLowering.monomorph_topo_acyclic
+#print axioms FermixFormal.CoreIrLowering.monomorph_instance_unique
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrFunction_sound
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_sound
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_non_exhaustive_match
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_missing_errdefer
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_escaping_closure
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_conflicting_monomorph
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_non_monotone_topo_order
