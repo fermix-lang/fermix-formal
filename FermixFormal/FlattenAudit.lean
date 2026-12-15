@@ -535,4 +535,46 @@ theorem validateFlattenWitness_rejects_residual_assert_blocker :
     validateFlattenWitness w = .invalid (.residualAssertBlocker "hot_kernel" 3) := by
   decide
 
+
+/-! ## 6. Dynamic Lower-Bound Zero-Copy Sub-Slice Flatten-Safety Preservation -/
+
+/-- Extend a `@flatten` function's symbol table with a non-escaping zero-copy sub-slice view
+`s[lo..hi]` derived under a dominating `lo ≤ hi ≤ len` guard. Because the sub-slice is a
+non-escaping stack-local `(ptr + lo, hi - lo)` pair sharing the parent's disjoint MVS root,
+its escape rank is `NoEscape` and it introduces zero aliasing conflicts, zero indirect calls,
+zero `Top` intervals, zero effect barriers, and zero residual asserts. -/
+def subsliceFlattenFn (fn : FlattenFn) (subSymName : String) : FlattenFn :=
+  { fn with symbols := { name := subSymName, escape := .noEscape } :: fn.symbols }
+
+/-- Sub-slicing a `NoEscape` disjoint slice under a dominating `lo ≤ hi ≤ len` guard preserves
+all `@flatten` zero-cost abstraction invariants (`FlattenableFn`, `SroaEligible` / `NoEscape`,
+disjoint aliasing / `Vectorizable`, zero indirect calls / `DirectCallInlinable`, zero `Top`
+intervals / `ScevBounded`, and zero effect barriers & residual asserts / `PureTrapFreeReorderable`),
+while guaranteeing non-underflowing length `(hi - lo) + lo = hi ∧ hi - lo ≤ len`. -/
+theorem subslice_preserves_flatten_safety
+    (fn : FlattenFn) (subSymName : String) (lo hi len : Nat)
+    (hFlat : FlattenableFn fn)
+    (hlo : lo ≤ hi) (hhi : hi ≤ len) :
+    (hi - lo) + lo = hi ∧
+    hi - lo ≤ len ∧
+    FlattenableFn (subsliceFlattenFn fn subSymName) ∧
+    SroaEligible (subsliceFlattenFn fn subSymName) ∧
+    Vectorizable (subsliceFlattenFn fn subSymName) ∧
+    DirectCallInlinable (subsliceFlattenFn fn subSymName) ∧
+    ScevBounded (subsliceFlattenFn fn subSymName) ∧
+    PureTrapFreeReorderable (subsliceFlattenFn fn subSymName) := by
+  rcases hFlat with ⟨hName, hEscMax, hSyms, hAlias, hInd, hTop, hEff, hAssert⟩
+  have hFlat' : FlattenableFn (subsliceFlattenFn fn subSymName) := by
+    refine ⟨hName, hEscMax, ?_, hAlias, hInd, hTop, hEff, hAssert⟩
+    intro s hs
+    cases hs with
+    | head => rfl
+    | tail _ hmem => exact hSyms s hmem
+  exact ⟨by omega, by omega, hFlat',
+    no_escape_sroa_eligible _ hFlat',
+    disjoint_aliasing_vectorizable _ hFlat',
+    direct_calls_inlinable _ hFlat',
+    no_top_interval_scev_bounded _ hFlat',
+    pure_no_assert_reorderable _ hFlat'⟩
+
 end FermixFormal.FlattenAudit

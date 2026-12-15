@@ -1435,3 +1435,77 @@ example (w : BorrowSliceWitness) (h : validateBorrowSliceWitness w = .ok) :
   validateBorrowSliceWitness_sound w h
 
 end SpecCheck.BorrowSlice
+
+namespace SpecCheck.DynamicSubSlice
+open FermixFormal.BorrowSlice
+open FermixFormal.FlattenAudit
+
+example (lo hi len : Nat) (hlo : lo ≤ hi) (hhi : hi ≤ len) :
+    (hi - lo) + lo = hi ∧ hi - lo ≤ len :=
+  subslice_bounds_no_underflow lo hi len hlo hhi
+
+example (lo hi len i : Nat) (hlo : lo ≤ hi) (hhi : hi ≤ len) (hi_lt : i < hi - lo) :
+    lo + i < hi ∧ lo + i < len :=
+  subslice_offset_in_bounds lo hi len i hlo hhi hi_lt
+
+example (lo hi len : Nat) (heq : lo = hi) (hhi : hi ≤ len) :
+    hi - lo = 0 :=
+  subslice_empty_one_past_end_safe lo hi len heq hhi
+
+example (fn : FlattenFn) (subSymName : String) (lo hi len : Nat)
+    (hFlat : FlattenableFn fn) (hlo : lo ≤ hi) (hhi : hi ≤ len) :
+    (hi - lo) + lo = hi ∧
+    hi - lo ≤ len ∧
+    FlattenableFn (subsliceFlattenFn fn subSymName) ∧
+    SroaEligible (subsliceFlattenFn fn subSymName) ∧
+    Vectorizable (subsliceFlattenFn fn subSymName) ∧
+    DirectCallInlinable (subsliceFlattenFn fn subSymName) ∧
+    ScevBounded (subsliceFlattenFn fn subSymName) ∧
+    PureTrapFreeReorderable (subsliceFlattenFn fn subSymName) :=
+  subslice_preserves_flatten_safety fn subSymName lo hi len hFlat hlo hhi
+
+end SpecCheck.DynamicSubSlice
+
+namespace SpecCheck.SourceCrossCheck
+open FermixFormal.SourceCrossCheck
+
+example (fmxFns : List FmxFnSig) (witFns : List WitnessFnSpec)
+    (h : checkFlattenBijection fmxFns witFns = .ok) :
+    (∀ f ∈ fmxFns, ∃ w ∈ witFns, w.name = f.name ∧
+      (∀ modes, w.paramModes = some modes → f.paramModes = modes)) ∧
+    (∀ w ∈ witFns, ∃ f ∈ fmxFns, f.name = w.name) :=
+  flatten_set_bijection_sound fmxFns witFns h
+
+example (fnName : String) (allowedCallees : List String) (body : List Tok)
+    (h : auditCBody fnName allowedCallees body = .ok) :
+    CBodyTrapFreeAndClean allowedCallees body :=
+  c_body_trap_free_sound fnName allowedCallees body h
+
+example (fmxFn : FmxFnSig) (cFn : CFnDef) (wFn : WitnessFnSpec)
+    (h : checkSkeletonAlignment fmxFn cFn wFn = .ok) :
+    SkeletonAligned fmxFn cFn wFn :=
+  checkSkeletonAlignment_sound fmxFn cFn wFn h
+
+example (fmxSrc cSrc : String) (w : CrossCheckWitness)
+    (h : crossCheckSourceAndC fmxSrc cSrc w = .ok) :
+    let fmxToks := lexSource fmxSrc
+    let cToks := lexSource cSrc
+    let fmxAll := extractFmxFns fmxToks
+    let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+    let witFlat := witnessFlattenFns w
+    let allowed := computeAllowedCallees w fmxAll
+    let cFns := extractCFns cToks
+    witFlat ≠ [] ∧
+    (∀ f ∈ fmxFlat, ∃ wf ∈ witFlat, wf.name = f.name ∧
+      (∀ modes, wf.paramModes = some modes → f.paramModes = modes)) ∧
+    (∀ wf ∈ witFlat, ∃ f ∈ fmxFlat, f.name = wf.name) ∧
+    auditCDefines (witFlat.map (fun f => f.name)) cToks = .ok ∧
+    (∀ wf ∈ witFlat,
+      ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+        fmxFn.name = wf.name ∧
+        cFnMatchesName wf.name cFn.name = true ∧
+        CBodyTrapFreeAndClean allowed cFn.body ∧
+        SkeletonAligned fmxFn cFn wf) :=
+  source_cross_check_sound fmxSrc cSrc w h
+
+end SpecCheck.SourceCrossCheck

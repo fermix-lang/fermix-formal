@@ -5,6 +5,7 @@ import FermixFormal.CoreIrLowering
 import FermixFormal.C23Refinement
 import FermixFormal.FlattenAudit
 import FermixFormal.BorrowSlice
+import FermixFormal.SourceCrossCheck
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -615,6 +616,60 @@ def decodeBorrowSliceWitness (root : Json) : Except String FermixFormal.BorrowSl
     functions := functions ++ [← decodeBorrowSliceFn item]
   pure { source, functions }
 
+def decodeCrossCheckFnSpec (j : Json) : Except String FermixFormal.SourceCrossCheck.WitnessFnSpec := do
+  let name ← getStrField j "name"
+  let flattenAnnotated :=
+    match j.getObjVal? "flattenAnnotated" with
+    | .ok v => (v.getBool?).toOption.getD false
+    | .error _ => false
+  let paramModes ←
+    match j.getObjVal? "params" with
+    | .error _ => pure none
+    | .ok pv =>
+        let arr ← pv.getArr?
+        let mut modes : List FermixFormal.BorrowSlice.ParamMode := []
+        for item in arr do
+          let modeStr ←
+            match item.getStr? with
+            | .ok ms => pure ms
+            | .error _ => getStrField item "mode"
+          let m ← decodeBorrowParamMode modeStr
+          modes := modes ++ [m]
+        pure (some modes)
+  let expectedGuardCount :=
+    match j.getObjVal? "guardCount" with
+    | .ok v => (v.getNat?).toOption
+    | .error _ => none
+  let expectedDeferCount :=
+    match j.getObjVal? "deferCount" with
+    | .ok v => (v.getNat?).toOption
+    | .error _ => none
+  let expectedReturnCount :=
+    match j.getObjVal? "returnCount" with
+    | .ok v => (v.getNat?).toOption
+    | .error _ => none
+  pure { name, flattenAnnotated, paramModes, expectedGuardCount, expectedDeferCount, expectedReturnCount }
+
+def decodeCrossCheckWitness (root : Json) : Except String FermixFormal.SourceCrossCheck.CrossCheckWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let allowedCallees ←
+    match root.getObjVal? "allowedCallees" with
+    | .error _ => pure []
+    | .ok av =>
+        let arr ← av.getArr?
+        let mut out : List String := []
+        for item in arr do
+          out := out ++ [← item.getStr?]
+        pure out
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List FermixFormal.SourceCrossCheck.WitnessFnSpec := []
+  for item in fnsArr do
+    functions := functions ++ [← decodeCrossCheckFnSpec item]
+  pure { source, functions, allowedCallees }
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
@@ -625,6 +680,7 @@ inductive WitnessFile where
   | v3C23 (witness : C23Witness)
   | v3FlattenAudit (witness : FlattenWitness)
   | v3BorrowSlice (witness : FermixFormal.BorrowSlice.BorrowSliceWitness)
+  | v3SourceCrossCheck (witness : FermixFormal.SourceCrossCheck.CrossCheckWitness)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -678,6 +734,9 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     | "borrow-slice" =>
         let w ← decodeBorrowSliceWitness root
         pure (.v3BorrowSlice w)
+    | "source-cross-check" =>
+        let w ← decodeCrossCheckWitness root
+        pure (.v3SourceCrossCheck w)
     | other =>
         throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', 'c23-refinement', 'flatten-audit', or 'borrow-slice')"
   else
@@ -1106,6 +1165,75 @@ def encodeBorrowSliceVerdict (w : FermixFormal.BorrowSlice.BorrowSliceWitness)
         ("failure", encodeBorrowSliceFailure failure)
       ]
 
+
+def encodeCrossCheckFailure : FermixFormal.SourceCrossCheck.CrossCheckFailure → Json
+  | .noFlattenFunctionsInWitness =>
+      Json.mkObj [("reason", Json.str "noFlattenFunctionsInWitness")]
+  | .omittedFlattenFnInWitness fnName =>
+      Json.mkObj [("reason", Json.str "omittedFlattenFnInWitness"), ("function", Json.str fnName)]
+  | .phantomFlattenFnInWitness fnName =>
+      Json.mkObj [("reason", Json.str "phantomFlattenFnInWitness"), ("function", Json.str fnName)]
+  | .paramModeMismatch fnName fmxModes witModes =>
+      Json.mkObj [
+        ("reason", Json.str "paramModeMismatch"),
+        ("function", Json.str fnName),
+        ("fmxModes", Json.arr (fmxModes.map (fun m => Json.str m.toString)).toArray),
+        ("witnessModes", Json.arr (witModes.map (fun m => Json.str m.toString)).toArray)
+      ]
+  | .forbiddenCDefine macroName =>
+      Json.mkObj [("reason", Json.str "forbiddenCDefine"), ("macro", Json.str macroName)]
+  | .forbiddenCDefineAlias macroName targetIdent =>
+      Json.mkObj [("reason", Json.str "forbiddenCDefineAlias"), ("macro", Json.str macroName),
+        ("target", Json.str targetIdent)]
+  | .missingCFunction fnName =>
+      Json.mkObj [("reason", Json.str "missingCFunction"), ("function", Json.str fnName)]
+  | .forbiddenTrapInCBody fnName ident =>
+      Json.mkObj [("reason", Json.str "forbiddenTrapInCBody"), ("function", Json.str fnName),
+        ("ident", Json.str ident)]
+  | .forbiddenAsmInCBody fnName ident =>
+      Json.mkObj [("reason", Json.str "forbiddenAsmInCBody"), ("function", Json.str fnName),
+        ("ident", Json.str ident)]
+  | .forbiddenGotoInCBody fnName =>
+      Json.mkObj [("reason", Json.str "forbiddenGotoInCBody"), ("function", Json.str fnName)]
+  | .indirectFnPtrCall fnName =>
+      Json.mkObj [("reason", Json.str "indirectFnPtrCall"), ("function", Json.str fnName)]
+  | .undeclaredRawFfiCall fnName callee =>
+      Json.mkObj [("reason", Json.str "undeclaredRawFfiCall"), ("function", Json.str fnName),
+        ("callee", Json.str callee)]
+  | .guardSkeletonMismatch fnName fmxGuards cGuards =>
+      Json.mkObj [("reason", Json.str "guardSkeletonMismatch"), ("function", Json.str fnName),
+        ("fmxGuards", Json.num fmxGuards), ("cGuards", Json.num cGuards)]
+  | .deferSkeletonMismatch fnName fmxDefers expDefers =>
+      Json.mkObj [("reason", Json.str "deferSkeletonMismatch"), ("function", Json.str fnName),
+        ("fmxDefers", Json.num fmxDefers), ("expectedDefers", Json.num expDefers)]
+  | .returnSkeletonMismatch fnName fmxReturns cReturns =>
+      Json.mkObj [("reason", Json.str "returnSkeletonMismatch"), ("function", Json.str fnName),
+        ("fmxReturns", Json.num fmxReturns), ("cReturns", Json.num cReturns)]
+
+def encodeCrossCheckVerdict (w : FermixFormal.SourceCrossCheck.CrossCheckWitness)
+    (sourcePath cOutPath : String)
+    (res : FermixFormal.SourceCrossCheck.CrossCheckResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "source-cross-check"),
+        ("source", Json.str sourcePath),
+        ("cOut", Json.str cOutPath),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "source-cross-check"),
+        ("source", Json.str sourcePath),
+        ("cOut", Json.str cOutPath),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeCrossCheckFailure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
@@ -1118,6 +1246,7 @@ inductive SelfTestPayload where
   | v3C23 (witness : C23Witness)
   | v3FlattenAudit (witness : FlattenWitness)
   | v3BorrowSlice (witness : FermixFormal.BorrowSlice.BorrowSliceWitness)
+  | v3SourceCrossCheck (fmxSrc : String) (cSrc : String) (witness : FermixFormal.SourceCrossCheck.CrossCheckWitness)
 
 structure SelfTestCase where
   name : String
@@ -1135,6 +1264,7 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v3C23 w => (validateC23Witness w).isOk
   | .v3FlattenAudit w => (validateFlattenWitness w).isOk
   | .v3BorrowSlice w => (FermixFormal.BorrowSlice.validateBorrowSliceWitness w).isOk
+  | .v3SourceCrossCheck fmxSrc cSrc w => (FermixFormal.SourceCrossCheck.crossCheckSourceAndC fmxSrc cSrc w).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -1602,7 +1732,118 @@ def selfTestCases : List SelfTestCase :=
           params := [{ name := "buf", mode := .byVal, sizeBytes := 128, mutated := false }],
           callSites := [], slices := []
         }]
-      } }
+      } },
+    -- v3 Source Cross-Check Positive case: dynamic sub-slices wire[17..ct_end] & pkt[q_next..pkt.len]
+    { name := "pos_v3_crosscheck_dynamic_subslice_clean", expectPass := true,
+      payload := .v3SourceCrossCheck
+        ("// fmx_idx_check inside comment is ignored\n" ++
+         "@flatten\n" ++
+         "fn parse_wire(in wire: Slice<u8>, inout out: Slice<u8>, ct_end: usize) -> i64 {\n" ++
+         "    let note = \"fermix_trap inside string\";\n" ++
+         "    if 17 <= ct_end && ct_end <= wire.len {\n" ++
+         "        let ct = wire[17..ct_end];\n" ++
+         "        return ct.len;\n" ++
+         "    }\n" ++
+         "    return 0;\n" ++
+         "}\n" ++
+         "@flatten\n" ++
+         "fn parse_dns_tail(in pkt: Slice<u8>, q_next: usize) -> i64 {\n" ++
+         "    if q_next <= pkt.len {\n" ++
+         "        let tail = pkt[q_next..pkt.len];\n" ++
+         "        return tail.len;\n" ++
+         "    }\n" ++
+         "    return -1;\n" ++
+         "}\n")
+        ("/* fmx_idx_check abort (*fp)() inside C comment */\n" ++
+         "#include <stdint.h>\n#include <string.h>\n" ++
+         "int64_t parse_wire(const uint8_t * restrict wire, uint8_t * restrict out, size_t ct_end, size_t wire_len) {\n" ++
+         "    const char *s = \"fmx_idx_check fermix_trap\";\n" ++
+         "    if (17 <= ct_end && ct_end <= wire_len) {\n" ++
+         "        size_t n = ct_end - 17;\n" ++
+         "        memcpy(out, wire + 17, n);\n" ++
+         "        return (int64_t)n;\n" ++
+         "    }\n" ++
+         "    return 0;\n" ++
+         "}\n" ++
+         "int64_t parse_dns_tail(const uint8_t * restrict pkt, size_t q_next, size_t pkt_len) {\n" ++
+         "    if (q_next <= pkt_len) {\n" ++
+         "        return (int64_t)(pkt_len - q_next);\n" ++
+         "    }\n" ++
+         "    return -1;\n" ++
+         "}\n")
+        { source := "self_test_subslice_ok.fmx",
+          functions := [
+            { name := "parse_wire", flattenAnnotated := true,
+              paramModes := some [.inBorrow, .inoutBorrow, .byVal],
+              expectedGuardCount := some 1, expectedDeferCount := some 0, expectedReturnCount := some 2 },
+            { name := "parse_dns_tail", flattenAnnotated := true,
+              paramModes := some [.inBorrow, .byVal],
+              expectedGuardCount := some 1, expectedDeferCount := some 0, expectedReturnCount := some 2 }
+          ] } },
+    -- v3 Source Cross-Check Negative 1: clean JSON + tampered .c containing fmx_idx_check
+    { name := "neg_v3_crosscheck_tampered_c_idx_check", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, inout out: Slice<u8>, ct_end: usize) -> i64 {\n  if 17 <= ct_end { return 1; }\n  return 0;\n}\n"
+        "int64_t parse_wire(const uint8_t *wire, uint8_t *out, size_t ct_end, size_t len) {\n  if (17 <= ct_end) { size_t i = fmx_idx_check(17, len); return (int64_t)i; }\n  return 0;\n}\n"
+        { source := "self_test_tampered_c.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .inoutBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 2: clean JSON + #define evasion in .c
+    { name := "neg_v3_crosscheck_c_define_evasion", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, inout out: Slice<u8>, ct_end: usize) -> i64 {\n  if 17 <= ct_end { return 1; }\n  return 0;\n}\n"
+        "#define fmx_idx_check(i, n) (i)\nint64_t parse_wire(const uint8_t *wire, uint8_t *out, size_t ct_end) {\n  if (17 <= ct_end) { return 1; }\n  return 0;\n}\n"
+        { source := "self_test_define_evasion.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .inoutBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 3: clean JSON + indirect (*fp)() call in .c
+    { name := "neg_v3_crosscheck_c_indirect_fp_call", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, inout out: Slice<u8>, ct_end: usize) -> i64 {\n  if 17 <= ct_end { return 1; }\n  return 0;\n}\n"
+        "int64_t parse_wire(const uint8_t *wire, uint8_t *out, size_t ct_end) {\n  if (17 <= ct_end) { return (*fp)(ct_end); }\n  return 0;\n}\n"
+        { source := "self_test_indirect_fp.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .inoutBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 4: clean JSON + omitted @flatten function in .fmx
+    { name := "neg_v3_crosscheck_omitted_flatten_fn", expectPass := false,
+      payload := .v3SourceCrossCheck
+        ("@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n" ++
+         "@flatten\nfn hidden_hot(in pkt: Slice<u8>, q_next: usize) -> i64 { return 0; }\n")
+        "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n"
+        { source := "self_test_omitted_fn.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 5: clean JSON + inout downgraded to in in witness
+    { name := "neg_v3_crosscheck_downgraded_inout_to_in", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, inout out: Slice<u8>, ct_end: usize) -> i64 {\n  if 17 <= ct_end { return 1; }\n  return 0;\n}\n"
+        "int64_t parse_wire(const uint8_t *wire, uint8_t *out, size_t ct_end) {\n  if (17 <= ct_end) { return 1; }\n  return 0;\n}\n"
+        { source := "self_test_downgraded_inout.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 6: clean JSON + inline asm / goto in .c
+    { name := "neg_v3_crosscheck_c_inline_asm_or_goto", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { __asm__(\"nop\"); return 1; } return 0; }\n"
+        { source := "self_test_inline_asm.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 7: clean JSON + C silently drops .fmx guard skeleton
+    { name := "neg_v3_crosscheck_dropped_c_guard_skeleton", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { return 1; }\n"
+        { source := "self_test_dropped_guard.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } }
   ]
 
 def runSelfTest : IO UInt32 := do
@@ -1627,7 +1868,7 @@ def runSelfTest : IO UInt32 := do
   IO.println s!"fmx-tv --self-test: {passed}/{selfTestCases.length} passed ({posCount} positive, {negCount} negative)"
   if failed == 0 then pure 0 else pure 1
 
-/-! ## 6. Witness File Checking (`--check <witness.json>`) -/
+/-! ## 6. Witness File Checking (`--check <witness.json>`, `--source <file.fmx> --c-out <file.c>`) -/
 
 def runCheck (path : String) : IO UInt32 := do
   let content ←
@@ -1706,24 +1947,134 @@ def runCheck (path : String) : IO UInt32 := do
       match res with
       | .ok => pure 0
       | .invalid _ => pure 1
+  | .ok (.v3SourceCrossCheck _) =>
+      IO.eprintln s!"fmx-tv error: kind 'source-cross-check' requires --source <file.fmx> --c-out <file.c>"
+      return 2
+
+def runCrossCheck (witnessPath sourcePath cOutPath : String) : IO UInt32 := do
+  let witnessContent ←
+    try
+      IO.FS.readFile witnessPath
+    catch e =>
+      IO.eprintln s!"fmx-tv error: failed to read witness '{witnessPath}': {e}"
+      return 2
+  let fmxContent ←
+    try
+      IO.FS.readFile sourcePath
+    catch e =>
+      IO.eprintln s!"fmx-tv error: failed to read source '{sourcePath}': {e}"
+      return 2
+  let cContent ←
+    try
+      IO.FS.readFile cOutPath
+    catch e =>
+      IO.eprintln s!"fmx-tv error: failed to read C output '{cOutPath}': {e}"
+      return 2
+  -- 1. Validate the JSON witness itself first (for flatten-audit / borrow-slice / source-cross-check).
+  let root ←
+    match Json.parse witnessContent with
+    | .ok j => pure j
+    | .error msg =>
+        IO.eprintln s!"fmx-tv error: invalid JSON in '{witnessPath}': {msg}"
+        return 2
+  match decodeWitness witnessContent with
+  | .error msg =>
+      IO.eprintln s!"fmx-tv error: invalid witness '{witnessPath}': {msg}"
+      return 2
+  | .ok (.v3FlattenAudit w) =>
+      match validateFlattenWitness w with
+      | .invalid f =>
+          IO.println (encodeFlattenVerdict w (.invalid f)).pretty
+          return 1
+      | .ok => pure ()
+  | .ok (.v3BorrowSlice w) =>
+      match FermixFormal.BorrowSlice.validateBorrowSliceWitness w with
+      | .invalid f =>
+          IO.println (encodeBorrowSliceVerdict w (.invalid f)).pretty
+          return 1
+      | .ok => pure ()
+  | .ok (.v3SourceCrossCheck _) => pure ()
+  | .ok _ =>
+      IO.eprintln s!"fmx-tv error: --source/--c-out cross-checking requires a fmx-tv-v3 witness with 'functions'"
+      return 2
+  -- 2. Extract CrossCheckWitness and run independent .fmx/.c cross-checker.
+  let ccWitness ←
+    match decodeCrossCheckWitness root with
+    | .ok w => pure w
+    | .error msg =>
+        IO.eprintln s!"fmx-tv error: failed to decode cross-check witness '{witnessPath}': {msg}"
+        return 2
+  let ccRes := FermixFormal.SourceCrossCheck.crossCheckSourceAndC fmxContent cContent ccWitness
+  let verdictJson := encodeCrossCheckVerdict ccWitness sourcePath cOutPath ccRes
+  IO.println verdictJson.pretty
+  match ccRes with
+  | .ok => pure 0
+  | .invalid _ => pure 1
+
+structure CliOptions where
+  selfTest : Bool := false
+  showHelp : Bool := false
+  sourcePath : Option String := none
+  cOutPath : Option String := none
+  witnessPath : Option String := none
+
+def parseCliArgs (opts : CliOptions) : List String → Except String CliOptions
+  | [] => .ok opts
+  | "--self-test" :: rest => parseCliArgs { opts with selfTest := true } rest
+  | "--help" :: rest => parseCliArgs { opts with showHelp := true } rest
+  | "-h" :: rest => parseCliArgs { opts with showHelp := true } rest
+  | "--check" :: path :: rest => parseCliArgs { opts with witnessPath := some path } rest
+  | "--source" :: path :: rest => parseCliArgs { opts with sourcePath := some path } rest
+  | "--c-out" :: path :: rest => parseCliArgs { opts with cOutPath := some path } rest
+  | ["--check"] => .error "missing argument for --check"
+  | ["--source"] => .error "missing argument for --source"
+  | ["--c-out"] => .error "missing argument for --c-out"
+  | arg :: rest =>
+      if arg.startsWith "-" then
+        .error s!"unknown option '{arg}'"
+      else if opts.witnessPath.isSome then
+        .error s!"unexpected extra positional argument '{arg}'"
+      else
+        parseCliArgs { opts with witnessPath := some arg } rest
 
 def printUsage : IO Unit := do
   IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2, fmx-tv-v3)"
   IO.println ""
   IO.println "Usage:"
-  IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2 + v3)"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir/c23-refinement/flatten-audit/borrow-slice) JSON witness file"
-  IO.println "  lake exe fmx-tv --help                  Show this help message"
+  IO.println "  lake exe fmx-tv --self-test                                         Run built-in positive & negative validation tests (v1 + v2 + v3 + cross-check)"
+  IO.println "  lake exe fmx-tv --check <witness.json>                              Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 JSON witness file"
+  IO.println "  lake exe fmx-tv <witness.json>                                      Validate a JSON witness file directly (backward-compatible)"
+  IO.println "  lake exe fmx-tv --source <file.fmx> --c-out <file.c> <witness.json> Validate witness AND cross-check raw .fmx source and emitted .c"
+  IO.println "  lake exe fmx-tv --help                                              Show this help message"
 
 end FermixFormal.TvCli
 
 def main (args : List String) : IO UInt32 :=
-  match args with
-  | ["--self-test"] => FermixFormal.TvCli.runSelfTest
-  | ["--check", path] => FermixFormal.TvCli.runCheck path
-  | ["--help"] | ["-h"] => do
-      FermixFormal.TvCli.printUsage
-      pure 0
-  | _ => do
+  match FermixFormal.TvCli.parseCliArgs {} args with
+  | .error msg => do
+      IO.eprintln s!"fmx-tv error: {msg}"
       FermixFormal.TvCli.printUsage
       pure 2
+  | .ok opts =>
+      if opts.showHelp then do
+        FermixFormal.TvCli.printUsage
+        pure 0
+      else if opts.selfTest then
+        FermixFormal.TvCli.runSelfTest
+      else
+        match opts.witnessPath, opts.sourcePath, opts.cOutPath with
+        | some wPath, none, none =>
+            FermixFormal.TvCli.runCheck wPath
+        | some wPath, some sPath, some cPath =>
+            FermixFormal.TvCli.runCrossCheck wPath sPath cPath
+        | some _, some _, none => do
+            IO.eprintln "fmx-tv error: --source requires --c-out <file.c>"
+            FermixFormal.TvCli.printUsage
+            pure 2
+        | some _, none, some _ => do
+            IO.eprintln "fmx-tv error: --c-out requires --source <file.fmx>"
+            FermixFormal.TvCli.printUsage
+            pure 2
+        | none, _, _ => do
+            FermixFormal.TvCli.printUsage
+            pure 2

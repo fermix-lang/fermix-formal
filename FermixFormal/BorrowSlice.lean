@@ -772,4 +772,98 @@ theorem validateBorrowSliceWitness_rejects_flatten_large_byval :
     validateBorrowSliceWitness w = .invalid (.flattenLargeByVal "hot_copy" "big" 128) := by
   decide
 
+
+/-! ## 7. Dynamic Lower-Bound Zero-Copy Sub-Slice (`s[lo..hi]`) Soundness -/
+
+/-- Dominating bounds guard for a zero-copy sub-slice `s[lo..hi]` of a slice with length `len`.
+Covers dynamic-bound slicing patterns such as `wire[17..ct_end]` (`17 ≤ ct_end ∧ ct_end ≤ wire.len`)
+and `pkt[q_next..pkt.len]` (`q_next ≤ pkt.len`). -/
+def SubSliceGuard (lo hi len : Nat) : Prop :=
+  lo ≤ hi ∧ hi ≤ len
+
+/-- Checked zero-copy sub-slice projection `view[lo..hi]`:
+advances `ptr` by `lo`, sets `len := hi - lo`, and preserves `root`, `kind`, and `scope`
+without copying backing storage or widening escape scope. -/
+def SliceView.subSlice (view : SliceView) (lo hi : Nat) : Except AccessError SliceView :=
+  if lo ≤ hi ∧ hi ≤ view.len then
+    .ok { root := view.root
+        , ptr := view.ptr + lo
+        , len := hi - lo
+        , kind := view.kind
+        , scope := view.scope }
+  else
+    .error (.outOfBounds (hi : Int) view.len)
+
+/-- Dynamic lower-bound sub-slice length never underflows and never exceeds parent length:
+given `lo ≤ hi` and `hi ≤ len`, `(hi - lo) + lo = hi` and `hi - lo ≤ len`. -/
+theorem subslice_bounds_no_underflow (lo hi len : Nat)
+    (hlo : lo ≤ hi) (hhi : hi ≤ len) :
+    (hi - lo) + lo = hi ∧ hi - lo ≤ len := by
+  omega
+
+/-- Every element index `i` in-bounds of `s[lo..hi]` (`i < hi - lo`) maps to a parent offset
+`lo + i` strictly below both `hi` and `len`. -/
+theorem subslice_offset_in_bounds (lo hi len i : Nat)
+    (hlo : lo ≤ hi) (hhi : hi ≤ len) (hi_lt : i < hi - lo) :
+    lo + i < hi ∧ lo + i < len := by
+  omega
+
+/-- Empty one-past-the-end sub-slice safety (`s[len..len]` or any `lo = hi ≤ len`):
+produces a valid zero-length slice (`hi - lo = 0`) with zero dereferenceable elements. -/
+theorem subslice_empty_one_past_end_safe (lo hi len : Nat)
+    (heq : lo = hi) (_hhi : hi ≤ len) :
+    hi - lo = 0 := by
+  omega
+
+/-- Zero-copy `SliceView.subSlice` soundness: under `lo ≤ hi ≤ view.len`, `view.subSlice lo hi`
+succeeds, preserves `root`/`kind`/`scope` (`NoEscape`), and agrees address-for-address with
+indexing the parent `view` at `lo + i` for every `i < hi - lo`. -/
+theorem subslice_view_sound (view : SliceView) (lo hi : Nat)
+    (hlo : lo ≤ hi) (hhi : hi ≤ view.len) :
+    ∃ sub, view.subSlice lo hi = .ok sub ∧
+      sub.root = view.root ∧
+      sub.ptr = view.ptr + lo ∧
+      sub.len = hi - lo ∧
+      sub.kind = view.kind ∧
+      sub.scope = view.scope ∧
+      sliceEscapeValid sub view.scope .noEscape = true ∧
+      ∀ i, i < sub.len → sub.indexAddr (i : Int) = view.indexAddr ((lo + i : Nat) : Int) := by
+  refine ⟨{ root := view.root, ptr := view.ptr + lo, len := hi - lo,
+            kind := view.kind, scope := view.scope }, ?_, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+  · simp [SliceView.subSlice, hlo, hhi]
+  · simp [sliceEscapeValid]; decide
+  · intro i hi_lt
+    dsimp only at hi_lt
+    have hparent : lo + i < view.len := (subslice_offset_in_bounds lo hi view.len i hlo hhi hi_lt).2
+    have hi_int : (0 : Int) ≤ (i : Int) ∧ (i : Int) < ((hi - lo : Nat) : Int) := by omega
+    have hp_int : (0 : Int) ≤ ((lo + i : Nat) : Int) ∧ ((lo + i : Nat) : Int) < (view.len : Int) := by omega
+    simp only [SliceView.indexAddr, hi_int, hp_int, and_self, ↓reduceIte, Int.toNat_natCast]
+    congr 1
+    omega
+
+/-- Concrete pattern witness 1 (`wire[17..ct_end]`):
+under `17 ≤ ct_end ∧ ct_end ≤ wireLen`, the dynamic sub-slice has length `ct_end - 17 ≤ wireLen`
+and every index `i < ct_end - 17` accesses `17 + i < wireLen`. -/
+theorem subslice_wire_17_ct_end_sound (ct_end wireLen : Nat)
+    (hlo : 17 ≤ ct_end) (hhi : ct_end ≤ wireLen) :
+    (ct_end - 17) + 17 = ct_end ∧ ct_end - 17 ≤ wireLen ∧
+    ∀ i < ct_end - 17, 17 + i < ct_end ∧ 17 + i < wireLen :=
+  ⟨(subslice_bounds_no_underflow 17 ct_end wireLen hlo hhi).1,
+   (subslice_bounds_no_underflow 17 ct_end wireLen hlo hhi).2,
+   fun i hi_lt => subslice_offset_in_bounds 17 ct_end wireLen i hlo hhi hi_lt⟩
+
+/-- Concrete pattern witness 2 (`pkt[q_next..pkt.len]`):
+under `q_next ≤ pktLen`, the suffix sub-slice has length `pktLen - q_next ≤ pktLen`,
+is empty when `q_next = pktLen` (one-past-end safe), and every index `i < pktLen - q_next`
+accesses `q_next + i < pktLen`. -/
+theorem subslice_pkt_q_next_len_sound (q_next pktLen : Nat)
+    (hlo : q_next ≤ pktLen) :
+    (pktLen - q_next) + q_next = pktLen ∧ pktLen - q_next ≤ pktLen ∧
+    (q_next = pktLen → pktLen - q_next = 0) ∧
+    ∀ i < pktLen - q_next, q_next + i < pktLen :=
+  ⟨(subslice_bounds_no_underflow q_next pktLen pktLen hlo (Nat.le_refl pktLen)).1,
+   (subslice_bounds_no_underflow q_next pktLen pktLen hlo (Nat.le_refl pktLen)).2,
+   fun heq => subslice_empty_one_past_end_safe q_next pktLen pktLen heq (Nat.le_refl pktLen),
+   fun i hi_lt => (subslice_offset_in_bounds q_next pktLen pktLen i hlo (Nat.le_refl pktLen) hi_lt).2⟩
+
 end FermixFormal.BorrowSlice
