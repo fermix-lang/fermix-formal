@@ -504,4 +504,300 @@ theorem validateCoreIrWitness_rejects_non_monotone_topo_order :
     validateCoreIrWitness w = .invalid (.nonMonotoneTopoOrder "m" 2 1) := by
   decide
 
+
+/-! ## 6. Flattened Binary `CORE_BRANCH` & `CORE_BIND` Lowering Soundness (`fermix#124` A3)
+
+Proves that flattening surface `if`, `match`, and `catch =>` branches into a single uniform
+binary `CORE_BRANCH(cond, then_head, else_head)` with explicit `CORE_BIND` preserves exact
+operational semantics without requiring surface branch-kind tags
+(`CORE_BRANCH_IF` / `CORE_BRANCH_MATCH` / `CORE_BRANCH_CATCH`).
+-/
+
+/-- Local binding environment mapping variable IDs to integer values. -/
+abbrev BranchEnv := Nat → Int
+
+/-- Functional environment update corresponding to explicit `CORE_BIND(varId, val)`. -/
+def updateBranchEnv (env : BranchEnv) (varId : Nat) (val : Int) : BranchEnv :=
+  fun k => if k == varId then val else env k
+
+mutual
+  /-- Surface branching expressions covering `if`, `match`, and `catch =>` constructs. -/
+  inductive SurfBranchExpr where
+    | constVal (v : Int)
+    | varRef (id : Nat)
+    | surfIf (cond : Bool) (thenBr elseBr : SurfBranchExpr)
+    | surfMatch (scrutTag : Nat) (arms : SurfMatchArms)
+        (payload : Int) (fallback : SurfBranchExpr)
+    | surfCatch (isErr : Bool) (okVal errPayload : Int) (errBindVar : Nat)
+        (handler : SurfBranchExpr)
+    deriving Repr, DecidableEq
+
+  /-- Ordered list of `match` arms `(tag, bindVar, body)`. -/
+  inductive SurfMatchArms where
+    | nil
+    | cons (tag : Nat) (bindVar : Nat) (body : SurfBranchExpr) (rest : SurfMatchArms)
+    deriving Repr, DecidableEq
+end
+
+mutual
+  /-- Big-step operational semantics for surface branching expressions (`if`, `match`, `catch`). -/
+  def evalSurfBranch (env : BranchEnv) : SurfBranchExpr → Int
+    | .constVal v => v
+    | .varRef id => env id
+    | .surfIf cond thenBr elseBr =>
+        if cond then evalSurfBranch env thenBr else evalSurfBranch env elseBr
+    | .surfMatch scrutTag arms payload fallback =>
+        evalSurfMatchArms env scrutTag payload (evalSurfBranch env fallback) arms
+    | .surfCatch isErr okVal errPayload errBindVar handler =>
+        if isErr then
+          evalSurfBranch (updateBranchEnv env errBindVar errPayload) handler
+        else
+          okVal
+
+  /-- Big-step operational semantics for ordered `match` arms with payload binding. -/
+  def evalSurfMatchArms (env : BranchEnv) (scrutTag : Nat) (payload : Int)
+      (fallbackVal : Int) : SurfMatchArms → Int
+    | .nil => fallbackVal
+    | .cons tag bindVar body rest =>
+        if scrutTag == tag then
+          evalSurfBranch (updateBranchEnv env bindVar payload) body
+        else
+          evalSurfMatchArms env scrutTag payload fallbackVal rest
+end
+
+/-- Surface branch-kind tags (`CORE_BRANCH_IF`, `CORE_BRANCH_MATCH`, `CORE_BRANCH_CATCH`)
+that the flattened Core-IR eliminates. -/
+inductive CoreBranchKindTag where
+  | branchIf
+  | branchMatch
+  | branchCatch
+  deriving Repr, DecidableEq
+
+/-- Legacy tagged Core-IR carrying explicit surface branch-kind tags alongside `CORE_BIND`. -/
+inductive TaggedCoreExpr where
+  | coreConst (v : Int)
+  | coreVar (id : Nat)
+  | coreBind (varId : Nat) (rhs : Int) (next : TaggedCoreExpr)
+  | coreTaggedBranch (kind : CoreBranchKindTag) (cond : Bool)
+      (thenHead elseHead : TaggedCoreExpr)
+  deriving Repr, DecidableEq
+
+/-- Operational semantics for legacy tagged Core-IR. -/
+def evalTaggedCore (env : BranchEnv) : TaggedCoreExpr → Int
+  | .coreConst v => v
+  | .coreVar id => env id
+  | .coreBind varId rhs next => evalTaggedCore (updateBranchEnv env varId rhs) next
+  | .coreTaggedBranch _ cond thenHead elseHead =>
+      if cond then evalTaggedCore env thenHead else evalTaggedCore env elseHead
+
+/-- Uniform tag-free flattened Core-IR with a single binary `CORE_BRANCH(cond, then_head, else_head)`
+and explicit `CORE_BIND`. -/
+inductive CoreFlatExpr where
+  | coreConst (v : Int)
+  | coreVar (id : Nat)
+  | coreBind (varId : Nat) (rhs : Int) (next : CoreFlatExpr)
+  | coreBranch (cond : Bool) (thenHead elseHead : CoreFlatExpr)
+  deriving Repr, DecidableEq
+
+/-- Operational semantics for flattened tag-free Core-IR. -/
+def evalCoreFlat (env : BranchEnv) : CoreFlatExpr → Int
+  | .coreConst v => v
+  | .coreVar id => env id
+  | .coreBind varId rhs next => evalCoreFlat (updateBranchEnv env varId rhs) next
+  | .coreBranch cond thenHead elseHead =>
+      if cond then evalCoreFlat env thenHead else evalCoreFlat env elseHead
+
+/-- Erase surface branch-kind tags (`CORE_BRANCH_IF`/`MATCH`/`CATCH`) into uniform `CORE_BRANCH`. -/
+def eraseBranchKindTags : TaggedCoreExpr → CoreFlatExpr
+  | .coreConst v => .coreConst v
+  | .coreVar id => .coreVar id
+  | .coreBind varId rhs next => .coreBind varId rhs (eraseBranchKindTags next)
+  | .coreTaggedBranch _ cond thenHead elseHead =>
+      .coreBranch cond (eraseBranchKindTags thenHead) (eraseBranchKindTags elseHead)
+
+mutual
+  /-- Lower surface branching expressions to legacy tagged Core-IR. -/
+  def lowerSurfToTagged : SurfBranchExpr → TaggedCoreExpr
+    | .constVal v => .coreConst v
+    | .varRef id => .coreVar id
+    | .surfIf cond thenBr elseBr =>
+        .coreTaggedBranch .branchIf cond (lowerSurfToTagged thenBr) (lowerSurfToTagged elseBr)
+    | .surfMatch scrutTag arms payload fallback =>
+        lowerMatchArmsToTagged scrutTag payload (lowerSurfToTagged fallback) arms
+    | .surfCatch isErr okVal errPayload errBindVar handler =>
+        .coreTaggedBranch .branchCatch isErr
+          (.coreBind errBindVar errPayload (lowerSurfToTagged handler))
+          (.coreConst okVal)
+
+  /-- Lower ordered `match` arms to tagged binary branches with explicit `CORE_BIND`. -/
+  def lowerMatchArmsToTagged (scrutTag : Nat) (payload : Int)
+      (fallbackCore : TaggedCoreExpr) : SurfMatchArms → TaggedCoreExpr
+    | .nil => fallbackCore
+    | .cons tag bindVar body rest =>
+        .coreTaggedBranch .branchMatch (scrutTag == tag)
+          (.coreBind bindVar payload (lowerSurfToTagged body))
+          (lowerMatchArmsToTagged scrutTag payload fallbackCore rest)
+end
+
+mutual
+  /-- Flatten surface `if`, `match`, and `catch =>` branches directly into uniform tag-free
+  `CORE_BRANCH(cond, then_head, else_head)` with explicit `CORE_BIND`. -/
+  def flattenSurfBranch : SurfBranchExpr → CoreFlatExpr
+    | .constVal v => .coreConst v
+    | .varRef id => .coreVar id
+    | .surfIf cond thenBr elseBr =>
+        .coreBranch cond (flattenSurfBranch thenBr) (flattenSurfBranch elseBr)
+    | .surfMatch scrutTag arms payload fallback =>
+        flattenSurfMatchArms scrutTag payload (flattenSurfBranch fallback) arms
+    | .surfCatch isErr okVal errPayload errBindVar handler =>
+        .coreBranch isErr
+          (.coreBind errBindVar errPayload (flattenSurfBranch handler))
+          (.coreConst okVal)
+
+  /-- Flatten ordered `match` arms into a binary `CORE_BRANCH` decision chain with `CORE_BIND`. -/
+  def flattenSurfMatchArms (scrutTag : Nat) (payload : Int)
+      (fallbackCore : CoreFlatExpr) : SurfMatchArms → CoreFlatExpr
+    | .nil => fallbackCore
+    | .cons tag bindVar body rest =>
+        .coreBranch (scrutTag == tag)
+          (.coreBind bindVar payload (flattenSurfBranch body))
+          (flattenSurfMatchArms scrutTag payload fallbackCore rest)
+end
+
+/-- Theorem (`fermix#124` A3 — Tag-Erasure Soundness):
+Erasing surface branch-kind tags (`CORE_BRANCH_IF`/`MATCH`/`CATCH`) into uniform binary
+`CORE_BRANCH` preserves exact operational semantics for every expression and environment. -/
+theorem erase_branch_kind_tags_preserves_semantics (e : TaggedCoreExpr) :
+    ∀ env : BranchEnv, evalCoreFlat env (eraseBranchKindTags e) = evalTaggedCore env e := by
+  induction e with
+  | coreConst v => intro env; rfl
+  | coreVar id => intro env; rfl
+  | coreBind varId rhs next ih =>
+      intro env
+      exact ih (updateBranchEnv env varId rhs)
+  | coreTaggedBranch kind cond thenHead elseHead ihT ihE =>
+      intro env
+      simp only [eraseBranchKindTags, evalCoreFlat, evalTaggedCore]
+      cases cond with
+      | true => exact ihT env
+      | false => exact ihE env
+
+mutual
+  /-- Direct tag-free flattening coincides structurally with tagged lowering followed by
+  erasing all `CORE_BRANCH_IF`/`MATCH`/`CATCH` tags. -/
+  theorem flatten_eq_erase_tagged :
+      ∀ e : SurfBranchExpr, flattenSurfBranch e = eraseBranchKindTags (lowerSurfToTagged e)
+    | .constVal _ => rfl
+    | .varRef _ => rfl
+    | .surfIf _ thenBr elseBr => by
+        simp only [flattenSurfBranch, lowerSurfToTagged, eraseBranchKindTags,
+          flatten_eq_erase_tagged thenBr, flatten_eq_erase_tagged elseBr]
+    | .surfMatch scrutTag arms payload fallback => by
+        simp only [flattenSurfBranch, lowerSurfToTagged]
+        exact flatten_arms_eq_erase_tagged scrutTag payload
+          (flattenSurfBranch fallback) (lowerSurfToTagged fallback)
+          (flatten_eq_erase_tagged fallback) arms
+    | .surfCatch _ _ _ _ handler => by
+        simp only [flattenSurfBranch, lowerSurfToTagged, eraseBranchKindTags,
+          flatten_eq_erase_tagged handler]
+
+  theorem flatten_arms_eq_erase_tagged (scrutTag : Nat) (payload : Int)
+      (fallbackCore : CoreFlatExpr) (fallbackTagged : TaggedCoreExpr)
+      (hFb : fallbackCore = eraseBranchKindTags fallbackTagged) :
+      ∀ arms : SurfMatchArms,
+        flattenSurfMatchArms scrutTag payload fallbackCore arms =
+          eraseBranchKindTags (lowerMatchArmsToTagged scrutTag payload fallbackTagged arms)
+    | .nil => hFb
+    | .cons _ _ body rest => by
+        simp only [flattenSurfMatchArms, lowerMatchArmsToTagged, eraseBranchKindTags,
+          flatten_eq_erase_tagged body,
+          flatten_arms_eq_erase_tagged scrutTag payload fallbackCore fallbackTagged hFb rest]
+end
+
+mutual
+  /-- Main A3 Soundness Theorem (`fermix#124` A3 — Flattened Binary `CORE_BRANCH` + `CORE_BIND`
+  Semantics Preservation):
+  Flattening any surface expression containing nested `if`, `match`, and `catch =>` branches
+  into uniform tag-free `CORE_BRANCH(cond, then_head, else_head)` with explicit `CORE_BIND`
+  preserves exact operational semantics under every environment. -/
+  theorem flatten_surf_branch_preserves_semantics :
+      ∀ (e : SurfBranchExpr) (env : BranchEnv),
+        evalCoreFlat env (flattenSurfBranch e) = evalSurfBranch env e
+    | .constVal _, _ => rfl
+    | .varRef _, _ => rfl
+    | .surfIf cond thenBr elseBr, env => by
+        simp only [flattenSurfBranch, evalCoreFlat, evalSurfBranch]
+        cases cond with
+        | true => exact flatten_surf_branch_preserves_semantics thenBr env
+        | false => exact flatten_surf_branch_preserves_semantics elseBr env
+    | .surfMatch scrutTag arms payload fallback, env => by
+        simp only [flattenSurfBranch, evalSurfBranch]
+        exact flatten_match_arms_preserves_semantics scrutTag payload
+          (flattenSurfBranch fallback) (evalSurfBranch env fallback) env
+          (flatten_surf_branch_preserves_semantics fallback env) arms
+    | .surfCatch isErr okVal errPayload errBindVar handler, env => by
+        simp only [flattenSurfBranch, evalCoreFlat, evalSurfBranch]
+        cases isErr with
+        | true =>
+            exact flatten_surf_branch_preserves_semantics handler
+              (updateBranchEnv env errBindVar errPayload)
+        | false => rfl
+
+  theorem flatten_match_arms_preserves_semantics (scrutTag : Nat) (payload : Int)
+      (fallbackCore : CoreFlatExpr) (fallbackVal : Int) (env : BranchEnv)
+      (hFb : evalCoreFlat env fallbackCore = fallbackVal) :
+      ∀ arms : SurfMatchArms,
+        evalCoreFlat env (flattenSurfMatchArms scrutTag payload fallbackCore arms) =
+          evalSurfMatchArms env scrutTag payload fallbackVal arms
+    | .nil => hFb
+    | .cons tag bindVar body rest => by
+        simp only [flattenSurfMatchArms, evalCoreFlat, evalSurfMatchArms]
+        cases hEq : (scrutTag == tag) with
+        | true =>
+            exact flatten_surf_branch_preserves_semantics body
+              (updateBranchEnv env bindVar payload)
+        | false =>
+            exact flatten_match_arms_preserves_semantics scrutTag payload
+              fallbackCore fallbackVal env hFb rest
+end
+
+/-- Corollary (Surface `if` flattening soundness). -/
+theorem flatten_if_preserves_semantics (env : BranchEnv) (cond : Bool)
+    (thenBr elseBr : SurfBranchExpr) :
+    evalCoreFlat env (flattenSurfBranch (.surfIf cond thenBr elseBr)) =
+      evalSurfBranch env (.surfIf cond thenBr elseBr) :=
+  flatten_surf_branch_preserves_semantics (.surfIf cond thenBr elseBr) env
+
+/-- Corollary (Surface `match` decision-chain flattening soundness). -/
+theorem flatten_match_preserves_semantics (env : BranchEnv) (scrutTag : Nat)
+    (arms : SurfMatchArms) (payload : Int) (fallback : SurfBranchExpr) :
+    evalCoreFlat env (flattenSurfBranch (.surfMatch scrutTag arms payload fallback)) =
+      evalSurfBranch env (.surfMatch scrutTag arms payload fallback) :=
+  flatten_surf_branch_preserves_semantics (.surfMatch scrutTag arms payload fallback) env
+
+/-- Corollary (Surface `catch =>` handler flattening soundness). -/
+theorem flatten_catch_preserves_semantics (env : BranchEnv) (isErr : Bool)
+    (okVal errPayload : Int) (errBindVar : Nat) (handler : SurfBranchExpr) :
+    evalCoreFlat env (flattenSurfBranch (.surfCatch isErr okVal errPayload errBindVar handler)) =
+      evalSurfBranch env (.surfCatch isErr okVal errPayload errBindVar handler) :=
+  flatten_surf_branch_preserves_semantics
+    (.surfCatch isErr okVal errPayload errBindVar handler) env
+
+/-- Concrete anchor: nested `if` + `match` + `catch =>` evaluates identically after
+flattening into tag-free `CORE_BRANCH` + `CORE_BIND`. -/
+theorem flatten_nested_if_match_catch_anchor :
+    let e : SurfBranchExpr :=
+      .surfIf true
+        (.surfMatch 1
+          (.cons 0 10 (.varRef 10)
+            (.cons 1 11 (.surfCatch true 0 77 12 (.varRef 12)) .nil))
+          42
+          (.constVal (-1)))
+        (.constVal (-2))
+    let env0 : BranchEnv := fun _ => 0
+    evalCoreFlat env0 (flattenSurfBranch e) = 77 ∧
+    evalSurfBranch env0 e = 77 ∧
+    evalTaggedCore env0 (lowerSurfToTagged e) = 77 := by
+  decide
+
 end FermixFormal.CoreIrLowering

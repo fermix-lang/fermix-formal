@@ -387,3 +387,48 @@ Validates `@flatten` zero-cost abstraction non-blocking invariants across the es
   ]
 }
 ```
+
+### `kind: "borrow-slice"` — Explicit `in` Borrow, Non-Escaping `Slice`, and `@flatten` Parameter ABI Witness (`FermixFormal/BorrowSlice.lean`, `fermix#124` A1/A2)
+
+Validates explicit `in` borrow immutability, MVS shared-read / exclusive-write call-site aliasing, non-escaping `Slice` views, and `@flatten` `byVal` parameter size caps (`validateBorrowSliceWitness` / `validateBorrowSliceWitness_sound`):
+- `functions` is non-empty, and every function has a non-empty `name`.
+- **Parameters (`params`)**:
+  - `name` is non-empty, and `mode` is one of `"byVal"`, `"in"` (or `"inBorrow"`), `"inout"` (or `"inoutBorrow"`).
+  - Every `in` parameter satisfies `mutated == false` (`mutatedInParam` failure otherwise).
+  - In every function with `flattenAnnotated == true`, every `byVal` parameter satisfies `sizeBytes <= 64` (`flattenLargeByVal` failure otherwise). Non-`@flatten` functions may pass larger `byVal` parameters.
+- **Call Sites (`callSites`)**:
+  - `callee` is non-empty; each argument `{ root, mode }` uses `"byVal"`, `"in"`, `"inout"`, `"readSlice"`, or `"mutSlice"`.
+  - Every distinct pair of arguments satisfies MVS pairwise compatibility (`mvsCallValid`): `in × in` and `in × readSlice` shared reads on the same root pass, while `inout × in`, `inout × inout`, `mutSlice × readSlice`, and `mutSlice × mutSlice` on the same root are rejected (`aliasingConflict`).
+- **Slice Views (`slices`)**:
+  - `name` is non-empty, `kind` is `"readSlice"` (or `"read"`) or `"mutSlice"` (or `"mut"`), and `escapesScope == false` (`escapingSliceView` failure otherwise).
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "borrow-slice",
+  "source": "examples/borrow_slice_ok.fmx",
+  "functions": [
+    {
+      "name": "hot_dot",
+      "flattenAnnotated": true,
+      "params": [
+        {"name": "a", "mode": "in", "sizeBytes": 256, "mutated": false},
+        {"name": "b", "mode": "in", "sizeBytes": 256, "mutated": false},
+        {"name": "n", "mode": "byVal", "sizeBytes": 8, "mutated": false}
+      ],
+      "callSites": [
+        {
+          "callee": "sum_pair",
+          "args": [
+            {"root": 0, "mode": "in"},
+            {"root": 0, "mode": "in"}
+          ]
+        }
+      ],
+      "slices": [
+        {"name": "win", "root": 0, "kind": "readSlice", "escapesScope": false}
+      ]
+    }
+  ]
+}
+```

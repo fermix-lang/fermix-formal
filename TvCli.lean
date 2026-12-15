@@ -4,6 +4,7 @@ import FermixFormal.CfgDataflow
 import FermixFormal.CoreIrLowering
 import FermixFormal.C23Refinement
 import FermixFormal.FlattenAudit
+import FermixFormal.BorrowSlice
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -540,6 +541,80 @@ def decodeFlattenWitness (root : Json) : Except String FlattenWitness := do
     functions := functions ++ [← decodeFlattenFn item]
   pure { source, functions }
 
+
+def decodeBorrowParamMode (s : String) : Except String FermixFormal.BorrowSlice.ParamMode :=
+  match FermixFormal.BorrowSlice.ParamMode.ofString? s with
+  | some m => pure m
+  | none =>
+      throw s!"invalid borrow-slice param mode: '{s}' (expected 'byVal', 'in', or 'inout')"
+
+def decodeBorrowSliceKind (s : String) : Except String FermixFormal.BorrowSlice.SliceKind :=
+  match FermixFormal.BorrowSlice.SliceKind.ofString? s with
+  | some k => pure k
+  | none =>
+      throw s!"invalid borrow-slice slice kind: '{s}' (expected 'readSlice' or 'mutSlice')"
+
+def decodeBorrowAccessKind (s : String) : Except String FermixFormal.BorrowSlice.AccessKind :=
+  match FermixFormal.BorrowSlice.AccessKind.ofString? s with
+  | some k => pure k
+  | none =>
+      throw s!"invalid borrow-slice access mode: '{s}' (expected 'byVal', 'in', 'inout', 'readSlice', or 'mutSlice')"
+
+def decodeBorrowParamSpec (j : Json) : Except String FermixFormal.BorrowSlice.BorrowParamSpec := do
+  let name ← getStrField j "name"
+  let mode ← decodeBorrowParamMode (← getStrField j "mode")
+  let sizeBytes ← getNatField j "sizeBytes"
+  let mutated ← getBoolField j "mutated"
+  pure { name, mode, sizeBytes, mutated }
+
+def decodeBorrowAccess (j : Json) : Except String FermixFormal.BorrowSlice.Access := do
+  let root ← getNatField j "root"
+  let kind ← decodeBorrowAccessKind (← getStrField j "mode")
+  pure { root, kind }
+
+def decodeBorrowCallSiteSpec (j : Json) : Except String FermixFormal.BorrowSlice.BorrowCallSiteSpec := do
+  let callee ← getStrField j "callee"
+  let argsArr ← (← getField j "args").getArr?
+  let mut args : List FermixFormal.BorrowSlice.Access := []
+  for item in argsArr do
+    args := args ++ [← decodeBorrowAccess item]
+  pure { callee, args }
+
+def decodeBorrowSliceViewSpec (j : Json) : Except String FermixFormal.BorrowSlice.BorrowSliceViewSpec := do
+  let name ← getStrField j "name"
+  let root ← getNatField j "root"
+  let kind ← decodeBorrowSliceKind (← getStrField j "kind")
+  let escapesScope ← getBoolField j "escapesScope"
+  pure { name, root, kind, escapesScope }
+
+def decodeBorrowSliceFn (j : Json) : Except String FermixFormal.BorrowSlice.BorrowSliceFn := do
+  let name ← getStrField j "name"
+  let flattenAnnotated ← getBoolField j "flattenAnnotated"
+  let paramsArr ← (← getField j "params").getArr?
+  let mut params : List FermixFormal.BorrowSlice.BorrowParamSpec := []
+  for item in paramsArr do
+    params := params ++ [← decodeBorrowParamSpec item]
+  let sitesArr ← (← getField j "callSites").getArr?
+  let mut callSites : List FermixFormal.BorrowSlice.BorrowCallSiteSpec := []
+  for item in sitesArr do
+    callSites := callSites ++ [← decodeBorrowCallSiteSpec item]
+  let slicesArr ← (← getField j "slices").getArr?
+  let mut slices : List FermixFormal.BorrowSlice.BorrowSliceViewSpec := []
+  for item in slicesArr do
+    slices := slices ++ [← decodeBorrowSliceViewSpec item]
+  pure { name, flattenAnnotated, params, callSites, slices }
+
+def decodeBorrowSliceWitness (root : Json) : Except String FermixFormal.BorrowSlice.BorrowSliceWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List FermixFormal.BorrowSlice.BorrowSliceFn := []
+  for item in fnsArr do
+    functions := functions ++ [← decodeBorrowSliceFn item]
+  pure { source, functions }
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
@@ -549,6 +624,7 @@ inductive WitnessFile where
   | v3CoreIr (witness : CoreIrWitness)
   | v3C23 (witness : C23Witness)
   | v3FlattenAudit (witness : FlattenWitness)
+  | v3BorrowSlice (witness : FermixFormal.BorrowSlice.BorrowSliceWitness)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -599,8 +675,11 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     | "flatten-audit" =>
         let w ← decodeFlattenWitness root
         pure (.v3FlattenAudit w)
+    | "borrow-slice" =>
+        let w ← decodeBorrowSliceWitness root
+        pure (.v3BorrowSlice w)
     | other =>
-        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', 'c23-refinement', or 'flatten-audit')"
+        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', 'c23-refinement', 'flatten-audit', or 'borrow-slice')"
   else
     throw s!"unsupported schema '{schema}' (expected '{schemaVersion}', '{schemaVersionV2}', or '{schemaVersionV3}')"
 
@@ -981,6 +1060,52 @@ def encodeFlattenVerdict (w : FlattenWitness) (res : FlattenValidationResult) : 
         ("failure", encodeFlattenFailure failure)
       ]
 
+
+def encodeBorrowSliceFailure : FermixFormal.BorrowSlice.BorrowSliceFailure → Json
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .emptyFunctionName =>
+      Json.mkObj [("reason", Json.str "emptyFunctionName")]
+  | .emptyParamName fnName =>
+      Json.mkObj [("reason", Json.str "emptyParamName"), ("function", Json.str fnName)]
+  | .mutatedInParam fnName paramName =>
+      Json.mkObj [("reason", Json.str "mutatedInParam"), ("function", Json.str fnName),
+        ("param", Json.str paramName)]
+  | .flattenLargeByVal fnName paramName sizeBytes =>
+      Json.mkObj [("reason", Json.str "flattenLargeByVal"), ("function", Json.str fnName),
+        ("param", Json.str paramName), ("sizeBytes", Json.num sizeBytes)]
+  | .emptyCalleeName fnName =>
+      Json.mkObj [("reason", Json.str "emptyCalleeName"), ("function", Json.str fnName)]
+  | .aliasingConflict fnName callee root =>
+      Json.mkObj [("reason", Json.str "aliasingConflict"), ("function", Json.str fnName),
+        ("callee", Json.str callee), ("root", Json.num root)]
+  | .emptySliceName fnName =>
+      Json.mkObj [("reason", Json.str "emptySliceName"), ("function", Json.str fnName)]
+  | .escapingSliceView fnName sliceName =>
+      Json.mkObj [("reason", Json.str "escapingSliceView"), ("function", Json.str fnName),
+        ("slice", Json.str sliceName)]
+
+def encodeBorrowSliceVerdict (w : FermixFormal.BorrowSlice.BorrowSliceWitness)
+    (res : FermixFormal.BorrowSlice.BorrowSliceValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "borrow-slice"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "borrow-slice"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeBorrowSliceFailure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
@@ -992,6 +1117,7 @@ inductive SelfTestPayload where
   | v3CoreIr (witness : CoreIrWitness)
   | v3C23 (witness : C23Witness)
   | v3FlattenAudit (witness : FlattenWitness)
+  | v3BorrowSlice (witness : FermixFormal.BorrowSlice.BorrowSliceWitness)
 
 structure SelfTestCase where
   name : String
@@ -1008,6 +1134,7 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v3CoreIr w => (validateCoreIrWitness w).isOk
   | .v3C23 w => (validateC23Witness w).isOk
   | .v3FlattenAudit w => (validateFlattenWitness w).isOk
+  | .v3BorrowSlice w => (FermixFormal.BorrowSlice.validateBorrowSliceWitness w).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -1396,6 +1523,85 @@ def selfTestCases : List SelfTestCase :=
           residualAssertCount := 1, effectMask := 2,
           symbols := [{ name := "x", escape := .noEscape }]
         }]
+      } },
+    -- v3 Borrow-Slice Positive case: must PASS (in x in shared reads, non-escaping Slice, @flatten byVal <= 64)
+    { name := "pos_v3_borrow_slice_shared_read_and_flatten_ok", expectPass := true,
+      payload := .v3BorrowSlice {
+        source := "self_test_borrow_slice_ok.fmx",
+        functions := [
+          {
+            name := "hot_dot", flattenAnnotated := true,
+            params := [
+              { name := "a", mode := .inBorrow, sizeBytes := 256, mutated := false },
+              { name := "b", mode := .inBorrow, sizeBytes := 256, mutated := false },
+              { name := "n", mode := .byVal, sizeBytes := 8, mutated := false }
+            ],
+            callSites := [
+              { callee := "sum_pair", args := [⟨0, .param .inBorrow⟩, ⟨0, .param .inBorrow⟩] },
+              { callee := "scan", args := [⟨0, .param .inBorrow⟩, ⟨0, .slice .readSlice⟩] }
+            ],
+            slices := [{ name := "win", root := 0, kind := .readSlice, escapesScope := false }]
+          },
+          {
+            name := "cold_helper", flattenAnnotated := false,
+            params := [{ name := "big", mode := .byVal, sizeBytes := 128, mutated := false }],
+            callSites := [], slices := []
+          }
+        ]
+      } },
+    -- v3 Borrow-Slice Negative cases: must FAIL
+    { name := "neg_v3_borrow_slice_mutated_in_param", expectPass := false,
+      payload := .v3BorrowSlice {
+        source := "self_test_borrow_mut_in.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := false,
+          params := [{ name := "x", mode := .inBorrow, sizeBytes := 64, mutated := true }],
+          callSites := [], slices := []
+        }]
+      } },
+    { name := "neg_v3_borrow_slice_inout_in_alias", expectPass := false,
+      payload := .v3BorrowSlice {
+        source := "self_test_borrow_rw.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := false,
+          params := [],
+          callSites := [{
+            callee := "mix",
+            args := [⟨0, .param .inoutBorrow⟩, ⟨0, .param .inBorrow⟩]
+          }],
+          slices := []
+        }]
+      } },
+    { name := "neg_v3_borrow_slice_inout_inout_alias", expectPass := false,
+      payload := .v3BorrowSlice {
+        source := "self_test_borrow_ww.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := false,
+          params := [],
+          callSites := [{
+            callee := "swap",
+            args := [⟨2, .param .inoutBorrow⟩, ⟨2, .param .inoutBorrow⟩]
+          }],
+          slices := []
+        }]
+      } },
+    { name := "neg_v3_borrow_slice_escaping_slice", expectPass := false,
+      payload := .v3BorrowSlice {
+        source := "self_test_borrow_esc_slice.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := false,
+          params := [], callSites := [],
+          slices := [{ name := "view", root := 0, kind := .readSlice, escapesScope := true }]
+        }]
+      } },
+    { name := "neg_v3_borrow_slice_flatten_large_byval", expectPass := false,
+      payload := .v3BorrowSlice {
+        source := "self_test_borrow_flatten_big.fmx",
+        functions := [{
+          name := "hot_big", flattenAnnotated := true,
+          params := [{ name := "buf", mode := .byVal, sizeBytes := 128, mutated := false }],
+          callSites := [], slices := []
+        }]
       } }
   ]
 
@@ -1493,13 +1699,20 @@ def runCheck (path : String) : IO UInt32 := do
       match res with
       | .ok => pure 0
       | .invalid _ => pure 1
+  | .ok (.v3BorrowSlice w) =>
+      let res := FermixFormal.BorrowSlice.validateBorrowSliceWitness w
+      let verdictJson := encodeBorrowSliceVerdict w res
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
 
 def printUsage : IO Unit := do
   IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2, fmx-tv-v3)"
   IO.println ""
   IO.println "Usage:"
   IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2 + v3)"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir/c23-refinement/flatten-audit) JSON witness file"
+  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir/c23-refinement/flatten-audit/borrow-slice) JSON witness file"
   IO.println "  lake exe fmx-tv --help                  Show this help message"
 
 end FermixFormal.TvCli

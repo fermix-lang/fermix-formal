@@ -303,4 +303,473 @@ theorem slice_oob_rejected (view : SliceView) (idx : Int)
   have hnot : ¬ (0 ≤ idx ∧ idx < (view.len : Int)) := by omega
   simp [SliceView.indexAddr, hnot]
 
+
+/-! ## 5. `fmx-tv-v3` `kind: "borrow-slice"` Witness Validator & Soundness (`fermix#124` A1/A2) -/
+
+/-- Maximum `byVal` parameter size in bytes allowed in `@flatten` functions. -/
+def flattenByValMaxBytes : Nat := 64
+
+/-- Parse a `ParamMode` from its canonical `fmx-tv-v3` JSON string representation. -/
+def ParamMode.ofString? : String → Option ParamMode
+  | "byVal" => some .byVal
+  | "in" | "inBorrow" => some .inBorrow
+  | "inout" | "inoutBorrow" => some .inoutBorrow
+  | _ => none
+
+/-- Canonical string name of a `ParamMode`. -/
+def ParamMode.toString : ParamMode → String
+  | .byVal => "byVal"
+  | .inBorrow => "in"
+  | .inoutBorrow => "inout"
+
+/-- Parse a `SliceKind` from its canonical `fmx-tv-v3` JSON string representation. -/
+def SliceKind.ofString? : String → Option SliceKind
+  | "read" | "readSlice" => some .readSlice
+  | "mut" | "mutSlice" => some .mutSlice
+  | _ => none
+
+/-- Canonical string name of a `SliceKind`. -/
+def SliceKind.toString : SliceKind → String
+  | .readSlice => "readSlice"
+  | .mutSlice => "mutSlice"
+
+/-- Parse an `AccessKind` from its canonical `fmx-tv-v3` JSON string representation. -/
+def AccessKind.ofString? : String → Option AccessKind
+  | "byVal" => some (.param .byVal)
+  | "in" | "inBorrow" => some (.param .inBorrow)
+  | "inout" | "inoutBorrow" => some (.param .inoutBorrow)
+  | "read" | "readSlice" => some (.slice .readSlice)
+  | "mut" | "mutSlice" => some (.slice .mutSlice)
+  | _ => none
+
+/-- A function parameter record in a `fmx-tv-v3` `kind: "borrow-slice"` witness. -/
+structure BorrowParamSpec where
+  name : String
+  mode : ParamMode
+  sizeBytes : Nat
+  mutated : Bool
+  deriving DecidableEq, Repr, BEq
+
+/-- A call-site aliasing record in a `fmx-tv-v3` `kind: "borrow-slice"` witness. -/
+structure BorrowCallSiteSpec where
+  callee : String
+  args : List Access
+  deriving DecidableEq, Repr, BEq
+
+/-- A `Slice` view record in a `fmx-tv-v3` `kind: "borrow-slice"` witness. -/
+structure BorrowSliceViewSpec where
+  name : String
+  root : RootId
+  kind : SliceKind
+  escapesScope : Bool
+  deriving DecidableEq, Repr, BEq
+
+/-- A single function in a `fmx-tv-v3` `kind: "borrow-slice"` witness. -/
+structure BorrowSliceFn where
+  name : String
+  flattenAnnotated : Bool
+  params : List BorrowParamSpec
+  callSites : List BorrowCallSiteSpec
+  slices : List BorrowSliceViewSpec
+  deriving DecidableEq, Repr, BEq
+
+/-- Top-level `fmx-tv-v3` `kind: "borrow-slice"` witness payload. -/
+structure BorrowSliceWitness where
+  source : String
+  functions : List BorrowSliceFn
+  deriving DecidableEq, Repr, BEq
+
+/-- Failure diagnostic for `fmx-tv-v3` `kind: "borrow-slice"` validation. -/
+inductive BorrowSliceFailure where
+  | emptyFunctions
+  | emptyFunctionName
+  | emptyParamName (fnName : String)
+  | mutatedInParam (fnName : String) (paramName : String)
+  | flattenLargeByVal (fnName : String) (paramName : String) (sizeBytes : Nat)
+  | emptyCalleeName (fnName : String)
+  | aliasingConflict (fnName : String) (callee : String) (root : RootId)
+  | emptySliceName (fnName : String)
+  | escapingSliceView (fnName : String) (sliceName : String)
+  deriving DecidableEq, Repr, BEq
+
+/-- Validation result for `fmx-tv-v3` `kind: "borrow-slice"` witnesses. -/
+inductive BorrowSliceValidationResult where
+  | ok
+  | invalid (failure : BorrowSliceFailure)
+  deriving DecidableEq, Repr, BEq
+
+def BorrowSliceValidationResult.isOk : BorrowSliceValidationResult → Bool
+  | .ok => true
+  | .invalid _ => false
+
+/-- Check whether `a` is MVS-compatible with every element of `rest`. -/
+def findIncompatibleWith (a : Access) : List Access → Option Access
+  | [] => none
+  | b :: rest =>
+      if mvsPairCompatible a b then findIncompatibleWith a rest else some b
+
+/-- Pairwise MVS aliasing checker over a call-site argument list. -/
+def checkPairwiseMvs : List Access → Option RootId
+  | [] => none
+  | a :: rest =>
+      match findIncompatibleWith a rest with
+      | some _ => some a.root
+      | none => checkPairwiseMvs rest
+
+private theorem findIncompatibleWith_none_mem {a : Access} {xs : List Access}
+    (h : findIncompatibleWith a xs = none) :
+    ∀ b ∈ xs, mvsPairCompatible a b = true := by
+  induction xs with
+  | nil => intro b hb; cases hb
+  | cons hd tl ih =>
+      simp only [findIncompatibleWith] at h
+      split at h
+      · rename_i hComp
+        intro b hb
+        cases hb with
+        | head => exact hComp
+        | tail _ hmem => exact ih h b hmem
+      · cases h
+
+/-- If `checkPairwiseMvs args = none`, then `args` satisfies the declarative `mvsCallValid`
+shared-read / exclusive-write invariant. -/
+theorem checkPairwiseMvs_none_implies_mvsCallValid :
+    ∀ (args : List Access), checkPairwiseMvs args = none → mvsCallValid args
+  | [], _ => by
+      intro i _ hi
+      cases hi
+  | a :: rest, h => by
+      simp only [checkPairwiseMvs] at h
+      cases hFind : findIncompatibleWith a rest with
+      | some _ => simp [hFind] at h
+      | none =>
+          simp only [hFind] at h
+          have hAll := findIncompatibleWith_none_mem hFind
+          have hRest := checkPairwiseMvs_none_implies_mvsCallValid rest h
+          intro i j hi hj hij
+          cases i with
+          | zero =>
+              cases j with
+              | zero => exact absurd rfl hij
+              | succ j' =>
+                  have hj' : j' < rest.length := Nat.lt_of_succ_lt_succ hj
+                  exact hAll rest[j'] (List.getElem_mem hj')
+          | succ i' =>
+              cases j with
+              | zero =>
+                  have hi' : i' < rest.length := Nat.lt_of_succ_lt_succ hi
+                  rw [mvsPairCompatible_symm]
+                  exact hAll rest[i'] (List.getElem_mem hi')
+              | succ j' =>
+                  have hi' : i' < rest.length := Nat.lt_of_succ_lt_succ hi
+                  have hj' : j' < rest.length := Nat.lt_of_succ_lt_succ hj
+                  have hij' : i' ≠ j' := fun heq => hij (congrArg Nat.succ heq)
+                  exact hRest i' j' hi' hj' hij'
+
+/-- Validate all parameters of a `BorrowSliceFn`. -/
+def validateBorrowParams (fnName : String) (flattenAnnotated : Bool) :
+    List BorrowParamSpec → BorrowSliceValidationResult
+  | [] => .ok
+  | p :: rest =>
+      if p.name.isEmpty then
+        .invalid (.emptyParamName fnName)
+      else if p.mode == .inBorrow && p.mutated then
+        .invalid (.mutatedInParam fnName p.name)
+      else if flattenAnnotated && p.mode == .byVal && p.sizeBytes > flattenByValMaxBytes then
+        .invalid (.flattenLargeByVal fnName p.name p.sizeBytes)
+      else
+        validateBorrowParams fnName flattenAnnotated rest
+
+/-- Validate all call sites of a `BorrowSliceFn`. -/
+def validateBorrowCallSites (fnName : String) :
+    List BorrowCallSiteSpec → BorrowSliceValidationResult
+  | [] => .ok
+  | cs :: rest =>
+      if cs.callee.isEmpty then
+        .invalid (.emptyCalleeName fnName)
+      else
+        match checkPairwiseMvs cs.args with
+        | some root => .invalid (.aliasingConflict fnName cs.callee root)
+        | none => validateBorrowCallSites fnName rest
+
+/-- Validate all `Slice` views of a `BorrowSliceFn`. -/
+def validateBorrowSliceViews (fnName : String) :
+    List BorrowSliceViewSpec → BorrowSliceValidationResult
+  | [] => .ok
+  | sv :: rest =>
+      if sv.name.isEmpty then
+        .invalid (.emptySliceName fnName)
+      else if sv.escapesScope then
+        .invalid (.escapingSliceView fnName sv.name)
+      else
+        validateBorrowSliceViews fnName rest
+
+/-- Pure-kernel validator for a single `BorrowSliceFn`. -/
+def validateBorrowSliceFn (fn : BorrowSliceFn) : BorrowSliceValidationResult :=
+  if fn.name.isEmpty then
+    .invalid .emptyFunctionName
+  else
+    match validateBorrowParams fn.name fn.flattenAnnotated fn.params with
+    | .invalid f => .invalid f
+    | .ok =>
+        match validateBorrowCallSites fn.name fn.callSites with
+        | .invalid f => .invalid f
+        | .ok => validateBorrowSliceViews fn.name fn.slices
+
+/-- Validate a list of `BorrowSliceFn`s. -/
+def validateBorrowSliceFns : List BorrowSliceFn → BorrowSliceValidationResult
+  | [] => .ok
+  | fn :: rest =>
+      match validateBorrowSliceFn fn with
+      | .ok => validateBorrowSliceFns rest
+      | .invalid f => .invalid f
+
+/-- Pure-kernel validator for a complete `fmx-tv-v3` `kind: "borrow-slice"` witness. -/
+def validateBorrowSliceWitness (w : BorrowSliceWitness) : BorrowSliceValidationResult :=
+  if w.functions.isEmpty then
+    .invalid .emptyFunctions
+  else
+    validateBorrowSliceFns w.functions
+
+/-- Declarative soundness predicate for a `BorrowSliceFn`. -/
+def borrowSliceFnValid (fn : BorrowSliceFn) : Prop :=
+  fn.name ≠ "" ∧
+  (∀ p ∈ fn.params,
+    p.name ≠ "" ∧
+    (p.mode = .inBorrow → p.mutated = false) ∧
+    (fn.flattenAnnotated = true → p.mode = .byVal → p.sizeBytes ≤ flattenByValMaxBytes)) ∧
+  (∀ cs ∈ fn.callSites,
+    cs.callee ≠ "" ∧ mvsCallValid cs.args) ∧
+  (∀ sv ∈ fn.slices,
+    sv.name ≠ "" ∧ sv.escapesScope = false)
+
+private theorem validateBorrowParams_sound (fnName : String) (flattenAnnotated : Bool) :
+    ∀ (params : List BorrowParamSpec),
+      validateBorrowParams fnName flattenAnnotated params = .ok →
+      ∀ p ∈ params,
+        p.name ≠ "" ∧
+        (p.mode = .inBorrow → p.mutated = false) ∧
+        (flattenAnnotated = true → p.mode = .byVal → p.sizeBytes ≤ flattenByValMaxBytes)
+  | [], _, p, hp => by cases hp
+  | hd :: tl, h, p, hp => by
+      simp only [validateBorrowParams] at h
+      by_cases hEmpty : hd.name.isEmpty = true
+      · simp [hEmpty] at h
+      · by_cases hMut : (hd.mode == .inBorrow && hd.mutated) = true
+        · simp [hEmpty, hMut] at h
+        · by_cases hLarge : (flattenAnnotated && (hd.mode == .byVal) &&
+              decide (hd.sizeBytes > flattenByValMaxBytes)) = true
+          · simp [hEmpty, hLarge, hMut] at h
+          · simp only [hEmpty, hMut, hLarge, Bool.false_eq_true, ↓reduceIte] at h
+            cases hp with
+            | head =>
+                refine ⟨?_, ?_, ?_⟩
+                · simpa [String.isEmpty_iff] using hEmpty
+                · intro hMode
+                  cases hM : hd.mutated
+                  · rfl
+                  · exfalso
+                    apply hMut
+                    simp [hMode, hM]; decide
+                · intro hFlat hByVal
+                  have hNotGt : ¬ (hd.sizeBytes > flattenByValMaxBytes) := by
+                    intro hGt
+                    apply hLarge
+                    simp [hFlat, hByVal, hGt]; decide
+                  omega
+            | tail _ hmem =>
+                exact validateBorrowParams_sound fnName flattenAnnotated tl h p hmem
+
+private theorem validateBorrowCallSites_sound (fnName : String) :
+    ∀ (sites : List BorrowCallSiteSpec),
+      validateBorrowCallSites fnName sites = .ok →
+      ∀ cs ∈ sites, cs.callee ≠ "" ∧ mvsCallValid cs.args
+  | [], _, cs, hcs => by cases hcs
+  | hd :: tl, h, cs, hcs => by
+      simp only [validateBorrowCallSites] at h
+      by_cases hEmpty : hd.callee.isEmpty = true
+      · simp [hEmpty] at h
+      · simp only [hEmpty, Bool.false_eq_true, ↓reduceIte] at h
+        cases hMvs : checkPairwiseMvs hd.args with
+        | some root => simp [hMvs] at h
+        | none =>
+            simp only [hMvs] at h
+            cases hcs with
+            | head =>
+                exact ⟨by simpa [String.isEmpty_iff] using hEmpty,
+                  checkPairwiseMvs_none_implies_mvsCallValid hd.args hMvs⟩
+            | tail _ hmem =>
+                exact validateBorrowCallSites_sound fnName tl h cs hmem
+
+private theorem validateBorrowSliceViews_sound (fnName : String) :
+    ∀ (views : List BorrowSliceViewSpec),
+      validateBorrowSliceViews fnName views = .ok →
+      ∀ sv ∈ views, sv.name ≠ "" ∧ sv.escapesScope = false
+  | [], _, sv, hsv => by cases hsv
+  | hd :: tl, h, sv, hsv => by
+      simp only [validateBorrowSliceViews] at h
+      by_cases hEmpty : hd.name.isEmpty = true
+      · simp [hEmpty] at h
+      · by_cases hEsc : hd.escapesScope = true
+        · simp [hEmpty, hEsc] at h
+        · simp only [hEmpty, hEsc, Bool.false_eq_true, ↓reduceIte] at h
+          cases hsv with
+          | head =>
+              exact ⟨by simpa [String.isEmpty_iff] using hEmpty,
+                by cases hE : hd.escapesScope <;> simp_all⟩
+          | tail _ hmem =>
+              exact validateBorrowSliceViews_sound fnName tl h sv hmem
+
+/-- Soundness theorem for a single `BorrowSliceFn`. -/
+theorem validateBorrowSliceFn_sound (fn : BorrowSliceFn)
+    (h : validateBorrowSliceFn fn = .ok) :
+    borrowSliceFnValid fn := by
+  unfold validateBorrowSliceFn at h
+  by_cases hName : fn.name.isEmpty = true
+  · simp [hName] at h
+  · simp only [hName, Bool.false_eq_true, ↓reduceIte] at h
+    cases hP : validateBorrowParams fn.name fn.flattenAnnotated fn.params with
+    | invalid f => simp [hP] at h
+    | ok =>
+        simp only [hP] at h
+        cases hC : validateBorrowCallSites fn.name fn.callSites with
+        | invalid f => simp [hC] at h
+        | ok =>
+            simp only [hC] at h
+            exact ⟨by simpa [String.isEmpty_iff] using hName,
+              validateBorrowParams_sound fn.name fn.flattenAnnotated fn.params hP,
+              validateBorrowCallSites_sound fn.name fn.callSites hC,
+              validateBorrowSliceViews_sound fn.name fn.slices h⟩
+
+private theorem validateBorrowSliceFns_mem {fns : List BorrowSliceFn}
+    (h : validateBorrowSliceFns fns = .ok) :
+    ∀ fn ∈ fns, validateBorrowSliceFn fn = .ok := by
+  induction fns with
+  | nil => intro fn hfn; cases hfn
+  | cons hd tl ih =>
+      simp only [validateBorrowSliceFns] at h
+      cases h1 : validateBorrowSliceFn hd with
+      | invalid f => simp [h1] at h
+      | ok =>
+          simp only [h1] at h
+          intro fn hfn
+          cases hfn with
+          | head => exact h1
+          | tail _ hmem => exact ih h fn hmem
+
+/-- Main Soundness Theorem (`fermix#124` A1/A2 — `fmx-tv-v3` `borrow-slice` Witness Soundness):
+If `validateBorrowSliceWitness w = .ok`, then `w.functions` is non-empty and every function
+satisfies `borrowSliceFnValid`:
+1. `in` parameters never mutate (`mutated = false`),
+2. every call site satisfies `mvsCallValid` (`in × in` shared reads pass; `inout × in` and
+   `inout × inout` on the same root are rejected),
+3. every `Slice` view has `escapesScope = false`,
+4. `@flatten` functions have zero `byVal` parameters with `sizeBytes > 64`. -/
+theorem validateBorrowSliceWitness_sound (w : BorrowSliceWitness)
+    (h : validateBorrowSliceWitness w = .ok) :
+    w.functions ≠ [] ∧ ∀ fn ∈ w.functions, borrowSliceFnValid fn := by
+  unfold validateBorrowSliceWitness at h
+  by_cases hEmpty : w.functions.isEmpty = true
+  · simp [hEmpty] at h
+  · simp only [hEmpty, Bool.false_eq_true, ↓reduceIte] at h
+    refine ⟨by simpa [List.isEmpty_iff] using hEmpty, fun fn hfn => ?_⟩
+    exact validateBorrowSliceFn_sound fn (validateBorrowSliceFns_mem h fn hfn)
+
+/-! ## 6. Concrete Positive & Counterexample Witnesses (`validateBorrowSliceWitness`) -/
+
+/-- Positive witness: `in × in` shared reads, non-escaping `Slice`, and `byVal` `≤ 64` bytes
+in a `@flatten` function are accepted. -/
+theorem validateBorrowSliceWitness_accepts_in_in_shared_read :
+    let w : BorrowSliceWitness := {
+      source := "test_ok.fmx",
+      functions := [{
+        name := "dot_in", flattenAnnotated := true,
+        params := [
+          { name := "a", mode := .inBorrow, sizeBytes := 128, mutated := false },
+          { name := "b", mode := .inBorrow, sizeBytes := 128, mutated := false },
+          { name := "n", mode := .byVal, sizeBytes := 8, mutated := false }
+        ],
+        callSites := [{
+          callee := "sum_pair",
+          args := [⟨0, .param .inBorrow⟩, ⟨0, .param .inBorrow⟩]
+        }],
+        slices := [{ name := "win", root := 0, kind := .readSlice, escapesScope := false }]
+      }]
+    }
+    validateBorrowSliceWitness w = .ok := by
+  decide
+
+/-- Counterexample: mutating an `in` parameter is rejected. -/
+theorem validateBorrowSliceWitness_rejects_mutated_in_param :
+    let w : BorrowSliceWitness := {
+      source := "test_mut_in.fmx",
+      functions := [{
+        name := "bad_in", flattenAnnotated := false,
+        params := [{ name := "x", mode := .inBorrow, sizeBytes := 64, mutated := true }],
+        callSites := [], slices := []
+      }]
+    }
+    validateBorrowSliceWitness w = .invalid (.mutatedInParam "bad_in" "x") := by
+  decide
+
+/-- Counterexample: `inout × in` aliasing on the same root is rejected. -/
+theorem validateBorrowSliceWitness_rejects_inout_in_alias :
+    let w : BorrowSliceWitness := {
+      source := "test_alias_rw.fmx",
+      functions := [{
+        name := "bad_rw", flattenAnnotated := false,
+        params := [],
+        callSites := [{
+          callee := "mix",
+          args := [⟨0, .param .inoutBorrow⟩, ⟨0, .param .inBorrow⟩]
+        }],
+        slices := []
+      }]
+    }
+    validateBorrowSliceWitness w = .invalid (.aliasingConflict "bad_rw" "mix" 0) := by
+  decide
+
+/-- Counterexample: `inout × inout` aliasing on the same root is rejected. -/
+theorem validateBorrowSliceWitness_rejects_inout_inout_alias :
+    let w : BorrowSliceWitness := {
+      source := "test_alias_ww.fmx",
+      functions := [{
+        name := "bad_ww", flattenAnnotated := false,
+        params := [],
+        callSites := [{
+          callee := "swap",
+          args := [⟨3, .param .inoutBorrow⟩, ⟨3, .param .inoutBorrow⟩]
+        }],
+        slices := []
+      }]
+    }
+    validateBorrowSliceWitness w = .invalid (.aliasingConflict "bad_ww" "swap" 3) := by
+  decide
+
+/-- Counterexample: escaping `Slice` view (`escapesScope = true`) is rejected. -/
+theorem validateBorrowSliceWitness_rejects_escaping_slice :
+    let w : BorrowSliceWitness := {
+      source := "test_esc_slice.fmx",
+      functions := [{
+        name := "bad_slice", flattenAnnotated := false,
+        params := [], callSites := [],
+        slices := [{ name := "view", root := 0, kind := .readSlice, escapesScope := true }]
+      }]
+    }
+    validateBorrowSliceWitness w = .invalid (.escapingSliceView "bad_slice" "view") := by
+  decide
+
+/-- Counterexample: `@flatten` function with `byVal` parameter `> 64` bytes is rejected. -/
+theorem validateBorrowSliceWitness_rejects_flatten_large_byval :
+    let w : BorrowSliceWitness := {
+      source := "test_flatten_byval.fmx",
+      functions := [{
+        name := "hot_copy", flattenAnnotated := true,
+        params := [{ name := "big", mode := .byVal, sizeBytes := 128, mutated := false }],
+        callSites := [], slices := []
+      }]
+    }
+    validateBorrowSliceWitness w = .invalid (.flattenLargeByVal "hot_copy" "big" 128) := by
+  decide
+
 end FermixFormal.BorrowSlice
