@@ -2,9 +2,13 @@ import Lean.Data.Json
 import FermixFormal.TranslationValidator
 
 /-!
-# `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1`)
+# `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
 
-Standalone executable wrapper around `FermixFormal.TranslationValidator.validateWitness`.
+Standalone executable wrapper around `FermixFormal.TranslationValidator`:
+- `fmx-tv-v1`: `validateWitness` (`defer` / `errdefer` / `@builtin` / `sinkReinit`)
+- `fmx-tv-v2` (`kind: "drop"`): `validateDropWitness` (automatic `_fmx_drop_<x>` drop-flag lowering)
+- `fmx-tv-v2` (`kind: "bce"`): `validateBceWitness` (interval-guarded bounds-check elimination)
+
 Kept outside `FermixFormalCore` so `Lean.Data.Json` and `IO` never enter the zero-axiom
 kernel library.
 
@@ -18,12 +22,14 @@ namespace FermixFormal.TvCli
 
 open Lean (Json)
 open FermixFormal.VerifiedLowering
+open FermixFormal.VerifiedDropBceLowering
 open FermixFormal.TranslationValidator
 
-/-- Schema identifier enforced by `fmx-tv --check`. -/
+/-- Schema identifiers enforced by `fmx-tv --check`. -/
 def schemaVersion : String := "fmx-tv-v1"
+def schemaVersionV2 : String := "fmx-tv-v2"
 
-/-! ## 1. JSON Decoding (`fmx-tv-v1`) -/
+/-! ## 1. JSON Decoding Helpers -/
 
 private def getField (j : Json) (key : String) : Except String Json :=
   j.getObjVal? key
@@ -43,6 +49,8 @@ private def getNatField (j : Json) (key : String) : Except String Nat := do
 private def getBoolField (j : Json) (key : String) : Except String Bool := do
   let v ← getField j key
   v.getBool?
+
+/-! ## 2. JSON Decoding (`fmx-tv-v1`: `SurfStmt` / `CoreStmt`) -/
 
 partial def decodeSurfStmt (j : Json) : Except String SurfStmt := do
   let op ← getStrField j "op"
@@ -119,27 +127,147 @@ partial def decodeCoreStmt (j : Json) : Except String CoreStmt := do
   | other =>
       throw s!"unknown CoreStmt op: '{other}'"
 
-structure WitnessFile where
-  name : String
-  surface : SurfStmt
-  lowered : CoreStmt
+/-! ## 3. JSON Decoding (`fmx-tv-v2`: `DropSurfStmt`/`DropCoreStmt` & `BceSurfStmt`/`BceCoreStmt`) -/
+
+partial def decodeDropSurfStmt (j : Json) : Except String DropSurfStmt := do
+  let op ← getStrField j "op"
+  match op with
+  | "nop" | "skip" => pure .skip
+  | "varDecl" =>
+      pure (.varDecl (← getNatField j "varId"))
+  | "sinkMove" =>
+      pure (.sinkMove (← getNatField j "varId"))
+  | "overwrite" =>
+      pure (.overwrite (← getNatField j "varId"))
+  | "seq" =>
+      let s1 ← decodeDropSurfStmt (← getField j "s1")
+      let s2 ← decodeDropSurfStmt (← getField j "s2")
+      pure (.seq s1 s2)
+  | "branch" =>
+      let cond ← getBoolField j "cond"
+      let t ← decodeDropSurfStmt (← getField j "t")
+      let e ← decodeDropSurfStmt (← getField j "e")
+      pure (.branch cond t e)
+  | "flagSet" | "flagClear" | "ifFlagDrop" =>
+      throw s!"disallowed core-only op '{op}' in surface DropSurfStmt"
+  | other =>
+      throw s!"unknown DropSurfStmt op: '{other}'"
+
+partial def decodeDropCoreStmt (j : Json) : Except String DropCoreStmt := do
+  let op ← getStrField j "op"
+  match op with
+  | "nop" | "skip" => pure .skip
+  | "flagSet" =>
+      pure (.flagSet (← getNatField j "varId"))
+  | "flagClear" =>
+      pure (.flagClear (← getNatField j "varId"))
+  | "ifFlagDrop" =>
+      pure (.ifFlagDrop (← getNatField j "varId"))
+  | "seq" =>
+      let s1 ← decodeDropCoreStmt (← getField j "s1")
+      let s2 ← decodeDropCoreStmt (← getField j "s2")
+      pure (.seq s1 s2)
+  | "branch" =>
+      let cond ← getBoolField j "cond"
+      let t ← decodeDropCoreStmt (← getField j "t")
+      let e ← decodeDropCoreStmt (← getField j "e")
+      pure (.branch cond t e)
+  | "varDecl" | "sinkMove" | "overwrite" =>
+      throw s!"disallowed surface-only op '{op}' in lowered DropCoreStmt"
+  | other =>
+      throw s!"unknown DropCoreStmt op: '{other}'"
+
+partial def decodeBceSurfStmt (j : Json) : Except String BceSurfStmt := do
+  let op ← getStrField j "op"
+  match op with
+  | "nop" | "skip" => pure .skip
+  | "checkedIdx" =>
+      pure (.checkedIdx (← getNatField j "idx") (← getNatField j "len"))
+  | "checkedLoop" =>
+      pure (.checkedLoop (← getNatField j "bound") (← getNatField j "len"))
+  | "guardedLoop" =>
+      let bound ← getNatField j "bound"
+      let len ← getNatField j "len"
+      pure (.ifBoundLeLen bound len (.checkedLoop bound len))
+  | "ifBoundLeLen" =>
+      let bound ← getNatField j "bound"
+      let len ← getNatField j "len"
+      let body ← decodeBceSurfStmt (← getField j "body")
+      pure (.ifBoundLeLen bound len body)
+  | "seq" =>
+      let s1 ← decodeBceSurfStmt (← getField j "s1")
+      let s2 ← decodeBceSurfStmt (← getField j "s2")
+      pure (.seq s1 s2)
+  | "uncheckedIdx" | "uncheckedLoop" | "guardedUncheckedLoop" =>
+      throw s!"disallowed core-only op '{op}' in surface BceSurfStmt"
+  | other =>
+      throw s!"unknown BceSurfStmt op: '{other}'"
+
+partial def decodeBceCoreStmt (j : Json) : Except String BceCoreStmt := do
+  let op ← getStrField j "op"
+  match op with
+  | "nop" | "skip" => pure .skip
+  | "checkedIdx" =>
+      pure (.checkedIdx (← getNatField j "idx") (← getNatField j "len"))
+  | "uncheckedIdx" =>
+      pure (.uncheckedIdx (← getNatField j "idx"))
+  | "checkedLoop" =>
+      pure (.checkedLoop (← getNatField j "bound") (← getNatField j "len"))
+  | "uncheckedLoop" =>
+      pure (.uncheckedLoop (← getNatField j "bound"))
+  | "guardedUncheckedLoop" =>
+      let bound ← getNatField j "bound"
+      let len ← getNatField j "len"
+      pure (.ifBoundLeLen bound len (.uncheckedLoop bound))
+  | "ifBoundLeLen" =>
+      let bound ← getNatField j "bound"
+      let len ← getNatField j "len"
+      let body ← decodeBceCoreStmt (← getField j "body")
+      pure (.ifBoundLeLen bound len body)
+  | "seq" =>
+      let s1 ← decodeBceCoreStmt (← getField j "s1")
+      let s2 ← decodeBceCoreStmt (← getField j "s2")
+      pure (.seq s1 s2)
+  | "guardedLoop" =>
+      throw s!"disallowed surface-only op '{op}' in lowered BceCoreStmt"
+  | other =>
+      throw s!"unknown BceCoreStmt op: '{other}'"
+
+inductive WitnessFile where
+  | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
+  | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
+  | v2Bce (name : String) (surface : BceSurfStmt) (lowered : BceCoreStmt)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
   let schema ← getStrField root "schema"
-  if schema != schemaVersion then
-    throw s!"unsupported schema '{schema}' (expected '{schemaVersion}')"
   let name :=
     match root.getObjVal? "name" with
     | .ok v => (v.getStr?).toOption.getD "<unnamed>"
     | .error _ => "<unnamed>"
   let surfJson ← getField root "surface"
   let coreJson ← getField root "lowered"
-  let surface ← decodeSurfStmt surfJson
-  let lowered ← decodeCoreStmt coreJson
-  pure { name, surface, lowered }
+  if schema == schemaVersion then
+    let surface ← decodeSurfStmt surfJson
+    let lowered ← decodeCoreStmt coreJson
+    pure (.v1 name surface lowered)
+  else if schema == schemaVersionV2 then
+    let kind ← getStrField root "kind"
+    match kind with
+    | "drop" =>
+        let surface ← decodeDropSurfStmt surfJson
+        let lowered ← decodeDropCoreStmt coreJson
+        pure (.v2Drop name surface lowered)
+    | "bce" =>
+        let surface ← decodeBceSurfStmt surfJson
+        let lowered ← decodeBceCoreStmt coreJson
+        pure (.v2Bce name surface lowered)
+    | other =>
+        throw s!"unsupported fmx-tv-v2 kind '{other}' (expected 'drop' or 'bce')"
+  else
+    throw s!"unsupported schema '{schema}' (expected '{schemaVersion}' or '{schemaVersionV2}')"
 
-/-! ## 2. JSON Encoding for Outcomes, Traces, and Verdicts -/
+/-! ## 4. JSON Encoding for Outcomes, Traces, and Verdicts -/
 
 def encodeOutcome : Outcome → Json
   | .normal => Json.mkObj [("kind", Json.str "normal")]
@@ -182,15 +310,88 @@ def encodeVerdict (name : String) (res : ValidationResult) (expected : Outcome �
         ("actual", encodeEvalResult act)
       ]
 
-/-! ## 3. Built-in Self-Test Suite (`--self-test`) -/
+def encodeDropEvent : DropEvent → Json
+  | .evDrop varId => Json.mkObj [("event", Json.str "drop"), ("varId", Json.num varId)]
+
+def encodeDropResult (tr : List DropEvent) : Json :=
+  Json.mkObj [
+    ("trace", Json.arr (tr.map encodeDropEvent).toArray)
+  ]
+
+def encodeDropVerdict (name : String) (res : DropValidationResult) (expected : List DropEvent) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV2),
+        ("kind", Json.str "drop"),
+        ("name", Json.str name),
+        ("status", Json.str "PASS"),
+        ("result", encodeDropResult expected)
+      ]
+  | .mismatch exp act =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV2),
+        ("kind", Json.str "drop"),
+        ("name", Json.str name),
+        ("status", Json.str "FAIL"),
+        ("expected", encodeDropResult exp),
+        ("actual", encodeDropResult act)
+      ]
+
+def encodeBceOutcome : BceOutcome → Json
+  | .ok => Json.mkObj [("kind", Json.str "ok")]
+  | .oobTrap idx len =>
+      Json.mkObj [("kind", Json.str "oobTrap"), ("idx", Json.num idx), ("len", Json.num len)]
+
+def encodeBceEvent : BceEvent → Json
+  | .evAccess idx => Json.mkObj [("event", Json.str "access"), ("idx", Json.num idx)]
+
+def encodeBceResult (res : BceOutcome × List BceEvent) : Json :=
+  Json.mkObj [
+    ("outcome", encodeBceOutcome res.1),
+    ("trace", Json.arr (res.2.map encodeBceEvent).toArray)
+  ]
+
+def encodeBceVerdict (name : String) (res : BceValidationResult) (expected : BceOutcome × List BceEvent) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV2),
+        ("kind", Json.str "bce"),
+        ("name", Json.str name),
+        ("status", Json.str "PASS"),
+        ("result", encodeBceResult expected)
+      ]
+  | .mismatch exp act =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV2),
+        ("kind", Json.str "bce"),
+        ("name", Json.str name),
+        ("status", Json.str "FAIL"),
+        ("expected", encodeBceResult exp),
+        ("actual", encodeBceResult act)
+      ]
+
+/-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
+
+inductive SelfTestPayload where
+  | v1 (surface : SurfStmt) (lowered : CoreStmt)
+  | v2Drop (surface : DropSurfStmt) (lowered : DropCoreStmt)
+  | v2Bce (surface : BceSurfStmt) (lowered : BceCoreStmt)
 
 structure SelfTestCase where
   name : String
   expectPass : Bool
-  surface : SurfStmt
-  lowered : CoreStmt
+  payload : SelfTestPayload
+
+def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
+  match tc.payload with
+  | .v1 surf core => (validateWitness surf core).isOk
+  | .v2Drop surf core => (validateDropWitness surf core).isOk
+  | .v2Bce surf core => (validateBceWitness surf core).isOk
 
 def selfTestCases : List SelfTestCase :=
+  -- fmx-tv-v1 programs
   let inlineDeferSurf : SurfStmt :=
     .seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0))
   let blockDeferSurf : SurfStmt :=
@@ -223,40 +424,79 @@ def selfTestCases : List SelfTestCase :=
       (.builtinPanic 99)
   let twoDefersSurf : SurfStmt :=
     .seq (.defer (.builtinPrint 1)) (.seq (.defer (.builtinPrint 2)) (.retOk 0))
+  -- fmx-tv-v2 drop programs
+  let dropCondMoveTrueSurf : DropSurfStmt :=
+    .seq (.varDecl 0) (.branch true (.sinkMove 0) .skip)
+  let dropCondMoveFalseSurf : DropSurfStmt :=
+    .seq (.varDecl 0) (.branch false (.sinkMove 0) .skip)
+  let dropOverwriteLiveSurf : DropSurfStmt :=
+    .seq (.varDecl 0) (.overwrite 0)
+  let dropLifoSurf : DropSurfStmt :=
+    .seq (.varDecl 0) (.seq (.varDecl 1) (.branch false (.sinkMove 1) .skip))
+  -- fmx-tv-v2 bce programs
+  let bceGuardedInBoundsSurf : BceSurfStmt :=
+    .ifBoundLeLen 3 4 (.checkedLoop 3 4)
+  let bceGuardedSkippedSurf : BceSurfStmt :=
+    .ifBoundLeLen 5 3 (.checkedLoop 5 3)
+  let bceGuardedIdxSurf : BceSurfStmt :=
+    .ifBoundLeLen 3 4 (.checkedIdx 2 4)
   [
-    -- Positive cases: must PASS
+    -- v1 Positive cases: must PASS
     { name := "pos_inline_defer_print", expectPass := true,
-      surface := inlineDeferSurf, lowered := lowerProgram inlineDeferSurf },
+      payload := .v1 inlineDeferSurf (lowerProgram inlineDeferSurf) },
     { name := "pos_block_defer_print", expectPass := true,
-      surface := blockDeferSurf, lowered := lowerProgram blockDeferSurf },
+      payload := .v1 blockDeferSurf (lowerProgram blockDeferSurf) },
     { name := "pos_errdefer_on_err", expectPass := true,
-      surface := errdeferErrSurf, lowered := lowerProgram errdeferErrSurf },
+      payload := .v1 errdeferErrSurf (lowerProgram errdeferErrSurf) },
     { name := "pos_errdefer_on_ok", expectPass := true,
-      surface := errdeferOkSurf, lowered := lowerProgram errdeferOkSurf },
+      payload := .v1 errdeferOkSurf (lowerProgram errdeferOkSurf) },
     { name := "pos_nested_lifo_defer_errdefer_err", expectPass := true,
-      surface := nestedLifoErrSurf, lowered := lowerProgram nestedLifoErrSurf },
+      payload := .v1 nestedLifoErrSurf (lowerProgram nestedLifoErrSurf) },
     { name := "pos_nested_lifo_defer_errdefer_ok", expectPass := true,
-      surface := nestedLifoOkSurf, lowered := lowerProgram nestedLifoOkSurf },
+      payload := .v1 nestedLifoOkSurf (lowerProgram nestedLifoOkSurf) },
     { name := "pos_sink_reinit_with_defer", expectPass := true,
-      surface := sinkReinitDeferSurf, lowered := lowerProgram sinkReinitDeferSurf },
+      payload := .v1 sinkReinitDeferSurf (lowerProgram sinkReinitDeferSurf) },
     { name := "pos_if_defer_assert", expectPass := true,
-      surface := ifDeferAssertSurf, lowered := lowerProgram ifDeferAssertSurf },
-    -- Negative cases: must FAIL (validator must catch every lowering bug)
+      payload := .v1 ifDeferAssertSurf (lowerProgram ifDeferAssertSurf) },
+    -- v1 Negative cases: must FAIL
     { name := "neg_dropped_defer_print", expectPass := false,
-      surface := inlineDeferSurf,
-      lowered := .seq (.builtinPrint 1) (.retOk 0) },
+      payload := .v1 inlineDeferSurf (.seq (.builtinPrint 1) (.retOk 0)) },
     { name := "neg_swapped_lifo_order", expectPass := false,
-      surface := twoDefersSurf,
-      lowered := .seq (.builtinPrint 1) (.seq (.builtinPrint 2) (.retOk 0)) },
+      payload := .v1 twoDefersSurf (.seq (.builtinPrint 1) (.seq (.builtinPrint 2) (.retOk 0))) },
     { name := "neg_errdefer_fires_on_retOk", expectPass := false,
-      surface := errdeferOkSurf,
-      lowered := .seq (.builtinPrint 99) (.retOk 0) },
+      payload := .v1 errdeferOkSurf (.seq (.builtinPrint 99) (.retOk 0)) },
     { name := "neg_missing_sink_reinit", expectPass := false,
-      surface := sinkReinitDeferSurf,
-      lowered := .seq (.assign 0 10) (.seq (.builtinPrint 77) (.retOk 0)) },
+      payload := .v1 sinkReinitDeferSurf (.seq (.assign 0 10) (.seq (.builtinPrint 77) (.retOk 0))) },
     { name := "neg_wrong_return_outcome", expectPass := false,
-      surface := errdeferErrSurf,
-      lowered := .seq (.builtinPrint 99) (.retOk 7) }
+      payload := .v1 errdeferErrSurf (.seq (.builtinPrint 99) (.retOk 7)) },
+    -- v2 Drop Positive cases: must PASS
+    { name := "pos_v2_drop_cond_move_taken", expectPass := true,
+      payload := .v2Drop dropCondMoveTrueSurf (lowerDropProgram dropCondMoveTrueSurf) },
+    { name := "pos_v2_drop_cond_move_not_taken", expectPass := true,
+      payload := .v2Drop dropCondMoveFalseSurf (lowerDropProgram dropCondMoveFalseSurf) },
+    { name := "pos_v2_drop_overwrite_live", expectPass := true,
+      payload := .v2Drop dropOverwriteLiveSurf (lowerDropProgram dropOverwriteLiveSurf) },
+    { name := "pos_v2_drop_lifo_order", expectPass := true,
+      payload := .v2Drop dropLifoSurf (lowerDropProgram dropLifoSurf) },
+    -- v2 Drop Negative cases: must FAIL
+    { name := "neg_v2_drop_double_drop_after_move", expectPass := false,
+      payload := .v2Drop dropCondMoveTrueSurf
+        (.seq (.flagSet 0) (.seq (.branch true .skip .skip) (.ifFlagDrop 0))) },
+    { name := "neg_v2_drop_missed_scope_drop", expectPass := false,
+      payload := .v2Drop dropCondMoveFalseSurf
+        (.seq (.flagSet 0) (.branch false (.flagClear 0) .skip)) },
+    -- v2 BCE Positive cases: must PASS
+    { name := "pos_v2_bce_guarded_loop_in_bounds", expectPass := true,
+      payload := .v2Bce bceGuardedInBoundsSurf (lowerBceStmt bceGuardedInBoundsSurf) },
+    { name := "pos_v2_bce_guarded_loop_skipped", expectPass := true,
+      payload := .v2Bce bceGuardedSkippedSurf (lowerBceStmt bceGuardedSkippedSurf) },
+    { name := "pos_v2_bce_guarded_idx", expectPass := true,
+      payload := .v2Bce bceGuardedIdxSurf (lowerBceStmt bceGuardedIdxSurf) },
+    -- v2 BCE Negative cases: must FAIL
+    { name := "neg_v2_bce_unguarded_oob_loop", expectPass := false,
+      payload := .v2Bce (.checkedLoop 4 3) (.uncheckedLoop 4) },
+    { name := "neg_v2_bce_elided_guard_oob_loop", expectPass := false,
+      payload := .v2Bce (.ifBoundLeLen 4 3 (.checkedLoop 4 3)) (.uncheckedLoop 4) }
   ]
 
 def runSelfTest : IO UInt32 := do
@@ -265,8 +505,7 @@ def runSelfTest : IO UInt32 := do
   let mut posCount := 0
   let mut negCount := 0
   for tc in selfTestCases do
-    let res := validateWitness tc.surface tc.lowered
-    let isPass := res.isOk
+    let isPass := tc.runIsOk
     if tc.expectPass then
       posCount := posCount + 1
     else
@@ -282,7 +521,7 @@ def runSelfTest : IO UInt32 := do
   IO.println s!"fmx-tv --self-test: {passed}/{selfTestCases.length} passed ({posCount} positive, {negCount} negative)"
   if failed == 0 then pure 0 else pure 1
 
-/-! ## 4. Witness File Checking (`--check <witness.json>`) -/
+/-! ## 6. Witness File Checking (`--check <witness.json>`) -/
 
 def runCheck (path : String) : IO UInt32 := do
   let content ←
@@ -295,21 +534,37 @@ def runCheck (path : String) : IO UInt32 := do
   | .error msg =>
       IO.eprintln s!"fmx-tv error: invalid witness '{path}': {msg}"
       return 2
-  | .ok w =>
-      let res := validateWitness w.surface w.lowered
-      let expected := evalSurfProgram w.surface
-      let verdictJson := encodeVerdict w.name res expected
+  | .ok (.v1 name surface lowered) =>
+      let res := validateWitness surface lowered
+      let expected := evalSurfProgram surface
+      let verdictJson := encodeVerdict name res expected
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .mismatch _ _ => pure 1
+  | .ok (.v2Drop name surface lowered) =>
+      let res := validateDropWitness surface lowered
+      let expected := evalDropSurfProgram surface
+      let verdictJson := encodeDropVerdict name res expected
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .mismatch _ _ => pure 1
+  | .ok (.v2Bce name surface lowered) =>
+      let res := validateBceWitness surface lowered
+      let expected := evalBceSurf surface
+      let verdictJson := encodeBceVerdict name res expected
       IO.println verdictJson.pretty
       match res with
       | .ok => pure 0
       | .mismatch _ _ => pure 1
 
 def printUsage : IO Unit := do
-  IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schema: fmx-tv-v1)"
+  IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2)"
   IO.println ""
   IO.println "Usage:"
-  IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1 JSON witness file"
+  IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2)"
+  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1 or fmx-tv-v2 (drop/bce) JSON witness file"
   IO.println "  lake exe fmx-tv --help                  Show this help message"
 
 end FermixFormal.TvCli

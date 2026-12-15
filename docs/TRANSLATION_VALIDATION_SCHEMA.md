@@ -1,12 +1,19 @@
-# Fermix Translation Validation JSON Witness Schema (`fmx-tv-v1`)
+# Fermix Translation Validation JSON Witness Schema (`fmx-tv-v1` & `fmx-tv-v2`)
 
-This document specifies the deterministic JSON witness format consumed by the executable Lean 4 translation validator CLI (`lake exe fmx-tv`, implemented in `TvCli.lean` on top of the pure-kernel soundness core in `FermixFormal/TranslationValidator.lean`).
+This document specifies the deterministic JSON witness formats consumed by the executable Lean 4 translation validator CLI (`lake exe fmx-tv`, implemented in `TvCli.lean` on top of the pure-kernel soundness core in `FermixFormal/TranslationValidator.lean`).
 
-`fermix1` (Phase 2 emitter, `Refs fermix-lang/fermix#106`) can serialize surface IR (`SurfStmt`) and compiler-lowered defer-free core IR (`CoreStmt`) directly to this schema and invoke `lake exe fmx-tv --check <witness.json>` to obtain a machine-checked semantic equivalence verdict.
+`fermix1` (`Refs fermix-lang/fermix#106`) serializes surface IR and compiler-lowered core IR directly to these schemas and invokes `lake exe fmx-tv --check <witness.json>` to obtain a machine-checked semantic equivalence verdict:
+
+- **`fmx-tv-v1`** (Phase 2): `defer` / `errdefer` / `@builtin` / `sinkReinit` lowering (`FermixFormal.VerifiedLowering`).
+- **`fmx-tv-v2`** (Phase 3b):
+  - `kind: "drop"` — automatic `_fmx_drop_<x>` drop-flag lowering (`FermixFormal.VerifiedDropBceLowering`).
+  - `kind: "bce"` — interval-guarded bounds-check elimination (`FermixFormal.VerifiedDropBceLowering`).
 
 ---
 
-## Top-Level Witness Object
+## `fmx-tv-v1` — Defer / `errdefer` / `@builtin` / `sinkReinit` Witness
+
+### Top-Level Witness Object (`fmx-tv-v1`)
 
 ```json
 {
@@ -24,9 +31,7 @@ This document specifies the deterministic JSON witness format consumed by the ex
 | `surface` | `SurfStmt` | Yes | Closed-inductive Surface IR AST (`FermixFormal.VerifiedLowering.SurfStmt`). |
 | `lowered` | `CoreStmt` | Yes | Defer-free Core IR AST (`FermixFormal.VerifiedLowering.CoreStmt`). |
 
----
-
-## `SurfStmt` Node Encoding (14 Constructors)
+### `SurfStmt` Node Encoding (14 Constructors)
 
 Every node is a JSON object with an `"op"` string discriminator matching the exact Lean 4 constructor name in `FermixFormal/VerifiedLowering.lean`:
 
@@ -47,9 +52,7 @@ Every node is a JSON object with an `"op"` string discriminator matching the exa
 | `"defer"` | `"body": SurfStmt` | `SurfStmt.defer body` |
 | `"errdefer"` | `"body": SurfStmt` | `SurfStmt.errdefer body` |
 
----
-
-## `CoreStmt` Node Encoding (11 Constructors — Structurally Defer-Free)
+### `CoreStmt` Node Encoding (11 Constructors — Structurally Defer-Free)
 
 `CoreStmt` supports the same node encodings **except** `"block"`, `"defer"`, and `"errdefer"`, which are rejected by the decoder because lowered Core IR must be structurally defer-free:
 
@@ -58,15 +61,97 @@ Every node is a JSON object with an `"op"` string discriminator matching the exa
 
 ---
 
+## `fmx-tv-v2` — Drop-Flag (`kind: "drop"`) & Interval-Guarded BCE (`kind: "bce"`) Witnesses
+
+### Top-Level Witness Object (`fmx-tv-v2`)
+
+```json
+{
+  "schema": "fmx-tv-v2",
+  "kind": "drop | bce",
+  "name": "witness_name",
+  "surface": { "...": "DropSurfStmt | BceSurfStmt" },
+  "lowered": { "...": "DropCoreStmt | BceCoreStmt" }
+}
+```
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `schema` | `string` | Yes | Must be verbatim `"fmx-tv-v2"`. |
+| `kind` | `string` | Yes | Must be `"drop"` or `"bce"`. |
+| `name` | `string` | No | Human-readable witness or function identifier (defaults to `"<unnamed>"`). |
+| `surface` | `DropSurfStmt` / `BceSurfStmt` | Yes | Ownership-tracked or checked Surface IR AST (`FermixFormal/VerifiedDropBceLowering.lean`). |
+| `lowered` | `DropCoreStmt` / `BceCoreStmt` | Yes | Lowered drop-flag or BCE Core IR AST (`FermixFormal/VerifiedDropBceLowering.lean`). |
+
+### `kind: "drop"` — `DropSurfStmt` & `DropCoreStmt` Encoding
+
+#### `DropSurfStmt` Ops
+
+| `"op"` | Fields | Lean 4 Constructor |
+| :--- | :--- | :--- |
+| `"nop"` _(or `"skip"`)_ | _(none)_ | `DropSurfStmt.skip` |
+| `"varDecl"` | `"varId": nat` | `DropSurfStmt.varDecl varId` |
+| `"sinkMove"` | `"varId": nat` | `DropSurfStmt.sinkMove varId` |
+| `"overwrite"` | `"varId": nat` | `DropSurfStmt.overwrite varId` |
+| `"seq"` | `"s1": DropSurfStmt`, `"s2": DropSurfStmt` | `DropSurfStmt.seq s1 s2` |
+| `"branch"` | `"cond": bool`, `"t": DropSurfStmt`, `"e": DropSurfStmt` | `DropSurfStmt.branch cond t e` |
+
+Core-only ops (`"flagSet"`, `"flagClear"`, `"ifFlagDrop"`) are rejected in `surface` with exit code `2`.
+
+#### `DropCoreStmt` Ops
+
+| `"op"` | Fields | Lean 4 Constructor |
+| :--- | :--- | :--- |
+| `"nop"` _(or `"skip"`)_ | _(none)_ | `DropCoreStmt.skip` |
+| `"flagSet"` | `"varId": nat` | `DropCoreStmt.flagSet varId` |
+| `"flagClear"` | `"varId": nat` | `DropCoreStmt.flagClear varId` |
+| `"ifFlagDrop"` | `"varId": nat` | `DropCoreStmt.ifFlagDrop varId` |
+| `"seq"` | `"s1": DropCoreStmt`, `"s2": DropCoreStmt` | `DropCoreStmt.seq s1 s2` |
+| `"branch"` | `"cond": bool`, `"t": DropCoreStmt`, `"e": DropCoreStmt` | `DropCoreStmt.branch cond t e` |
+
+Surface-only ops (`"varDecl"`, `"sinkMove"`, `"overwrite"`) are rejected in `lowered` with exit code `2`.
+
+### `kind: "bce"` — `BceSurfStmt` & `BceCoreStmt` Encoding
+
+#### `BceSurfStmt` Ops
+
+| `"op"` | Fields | Lean 4 Constructor |
+| :--- | :--- | :--- |
+| `"nop"` _(or `"skip"`)_ | _(none)_ | `BceSurfStmt.skip` |
+| `"checkedIdx"` | `"idx": nat`, `"len": nat` | `BceSurfStmt.checkedIdx idx len` |
+| `"guardedLoop"` | `"bound": nat`, `"len": nat` | `BceSurfStmt.ifBoundLeLen bound len (.checkedLoop bound len)` |
+| `"checkedLoop"` | `"bound": nat`, `"len": nat` | `BceSurfStmt.checkedLoop bound len` |
+| `"ifBoundLeLen"` | `"bound": nat`, `"len": nat`, `"body": BceSurfStmt` | `BceSurfStmt.ifBoundLeLen bound len body` |
+| `"seq"` | `"s1": BceSurfStmt`, `"s2": BceSurfStmt` | `BceSurfStmt.seq s1 s2` |
+
+Core-only ops (`"uncheckedIdx"`, `"uncheckedLoop"`, `"guardedUncheckedLoop"`) are rejected in `surface` with exit code `2`.
+
+#### `BceCoreStmt` Ops
+
+| `"op"` | Fields | Lean 4 Constructor |
+| :--- | :--- | :--- |
+| `"nop"` _(or `"skip"`)_ | _(none)_ | `BceCoreStmt.skip` |
+| `"checkedIdx"` | `"idx": nat`, `"len": nat` | `BceCoreStmt.checkedIdx idx len` |
+| `"uncheckedIdx"` | `"idx": nat` | `BceCoreStmt.uncheckedIdx idx` |
+| `"guardedUncheckedLoop"` | `"bound": nat`, `"len": nat` | `BceCoreStmt.ifBoundLeLen bound len (.uncheckedLoop bound)` |
+| `"checkedLoop"` | `"bound": nat`, `"len": nat` | `BceCoreStmt.checkedLoop bound len` |
+| `"uncheckedLoop"` | `"bound": nat` | `BceCoreStmt.uncheckedLoop bound` |
+| `"ifBoundLeLen"` | `"bound": nat`, `"len": nat`, `"body": BceCoreStmt` | `BceCoreStmt.ifBoundLeLen bound len body` |
+| `"seq"` | `"s1": BceCoreStmt`, `"s2": BceCoreStmt` | `BceCoreStmt.seq s1 s2` |
+
+Surface-only op `"guardedLoop"` is rejected in `lowered` with exit code `2`.
+
+---
+
 ## CLI Interface & Verdict JSON Output
 
 ### Commands
 
 ```bash
-# Run built-in positive and negative validation tests
+# Run built-in positive and negative validation tests (v1 + v2)
 lake exe fmx-tv --self-test
 
-# Validate an external JSON witness file
+# Validate an external JSON witness file (fmx-tv-v1 or fmx-tv-v2)
 lake exe fmx-tv --check path/to/witness.json
 ```
 
@@ -74,11 +159,11 @@ lake exe fmx-tv --check path/to/witness.json
 
 | Exit Code | Meaning |
 | :--- | :--- |
-| `0` | `PASS` — `validateWitness surface lowered = .ok` (certified `evalCore lowered = evalSurfProgram surface`). |
-| `1` | `FAIL` — `validateWitness surface lowered = .mismatch expected actual` (semantic divergence detected). |
-| `2` | I/O, JSON syntax, or `fmx-tv-v1` schema decode error. |
+| `0` | `PASS` — kernel validator returned `.ok` (`validateWitness`, `validateDropWitness`, or `validateBceWitness`). |
+| `1` | `FAIL` — kernel validator returned `.mismatch expected actual` (semantic divergence detected). |
+| `2` | I/O, JSON syntax, or `fmx-tv-v1` / `fmx-tv-v2` schema decode error. |
 
-### `PASS` Verdict Example
+### `fmx-tv-v1` `PASS` Verdict Example
 
 ```json
 {
@@ -95,52 +180,76 @@ lake exe fmx-tv --check path/to/witness.json
 }
 ```
 
-### `FAIL` Verdict Example (Dropped `@print(42)` Bug)
+### `fmx-tv-v2` (`kind: "drop"`) Witness & `PASS` Verdict Example
 
 ```json
 {
-  "status": "FAIL",
-  "schema": "fmx-tv-v1",
-  "name": "dropped_defer_print",
-  "expected": {
-    "trace": [
-      {"val": 1, "event": "print"},
-      {"val": 42, "event": "print"}
-    ],
-    "outcome": {"val": 0, "kind": "retOk"}
-  },
-  "actual": {
-    "trace": [
-      {"val": 1, "event": "print"}
-    ],
-    "outcome": {"val": 0, "kind": "retOk"}
-  }
-}
-```
-
-### Example Witness File (`defer @print(42); @print(1); return ok 0`)
-
-```json
-{
-  "schema": "fmx-tv-v1",
-  "name": "defer_inline_print",
+  "schema": "fmx-tv-v2",
+  "kind": "drop",
+  "name": "cond_move_taken",
   "surface": {
     "op": "seq",
-    "s1": { "op": "defer", "body": { "op": "builtinPrint", "val": 42 } },
+    "s1": { "op": "varDecl", "varId": 0 },
     "s2": {
-      "op": "seq",
-      "s1": { "op": "builtinPrint", "val": 1 },
-      "s2": { "op": "retOk", "val": 0 }
+      "op": "branch",
+      "cond": true,
+      "t": { "op": "sinkMove", "varId": 0 },
+      "e": { "op": "nop" }
     }
   },
   "lowered": {
     "op": "seq",
-    "s1": { "op": "builtinPrint", "val": 1 },
-    "s2": {
+    "s1": {
       "op": "seq",
-      "s1": { "op": "builtinPrint", "val": 42 },
-      "s2": { "op": "retOk", "val": 0 }
-    }
+      "s1": { "op": "flagSet", "varId": 0 },
+      "s2": {
+        "op": "branch",
+        "cond": true,
+        "t": { "op": "flagClear", "varId": 0 },
+        "e": { "op": "nop" }
+      }
+    },
+    "s2": { "op": "ifFlagDrop", "varId": 0 }
+  }
+}
+```
+
+### `fmx-tv-v2` (`kind: "bce"`) Witness & `FAIL` Verdict Example (Unguarded OOB `bound = 4`, `len = 3`)
+
+```json
+{
+  "schema": "fmx-tv-v2",
+  "kind": "bce",
+  "name": "unguarded_oob_loop",
+  "surface": { "op": "checkedLoop", "bound": 4, "len": 3 },
+  "lowered": { "op": "uncheckedLoop", "bound": 4 }
+}
+```
+
+Produces exit code `1`:
+
+```json
+{
+  "status": "FAIL",
+  "schema": "fmx-tv-v2",
+  "name": "unguarded_oob_loop",
+  "kind": "bce",
+  "expected": {
+    "trace": [
+      {"idx": 0, "event": "access"},
+      {"idx": 1, "event": "access"},
+      {"idx": 2, "event": "access"}
+    ],
+    "outcome": {"len": 3, "kind": "oobTrap", "idx": 3}
+  },
+  "actual": {
+    "trace": [
+      {"idx": 0, "event": "access"},
+      {"idx": 1, "event": "access"},
+      {"idx": 2, "event": "access"},
+      {"idx": 3, "event": "access"}
+    ],
+    "outcome": {"kind": "ok"}
   }
 }
 ```
