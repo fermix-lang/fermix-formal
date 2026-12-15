@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (21 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (22 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -66,6 +66,7 @@ Verification layers in CI:
 | [FermixFormal/DynamicCursorBce.lean](FermixFormal/DynamicCursorBce.lean) | Dynamic Cursor-Guard BCE Propagation & Fixed-Width LE/Wildcopy Intrinsics (`@load_u16_le`, `@load_u32_le`, `@load_u64_le`, `@copy_8`, `@copy_16`, `fermix#102`) | `cursor_guard_offset_in_bounds`, `cursor_guard_bce_read_equiv`, `cursor_guard_advance_preserves`, `load_u16_le_sound`, `load_u32_le_sound`, `load_u64_le_sound`, `copy_8_sound`, `copy_16_sound`, `lz4_hot_loop_discharges_all_intrinsics`, plus 4 OOB counterexample witnesses (`cursor_guard_violated_oob_witness`, `cursor_offset_exceeds_margin_oob_witness`, `load_le_violated_guard_oob_witness`, `wildcopy_violated_guard_oob_witness`) |
 | [FermixFormal/CfgDataflow.lean](FermixFormal/CfgDataflow.lean) | Wave 5 CFG Basic-Block Abstract Interpretation Soundness (`fmx-tv-v3` `kind: "cfg"`, `fermix#113` F3) | Join-semilattice laws for `MoveLat` (2-bit OR) & `InitLat` (`UninitBuf`), `stepOpAbs_sound`, `stepOpsAbs_sound`, `cfg_block_sound`, `cfg_postfixpoint_sound`, `cfg_dead_edge_pruned`, `validateCfgWitness_sound`, plus `E1002` / `E3001` / unsound-edge counterexamples |
 | [FermixFormal/CoreIrLowering.lean](FermixFormal/CoreIrLowering.lean) | Wave 5 Whole-Function Surface HIR → Core-IR Lowering Soundness (`fmx-tv-v3` `kind: "core-ir"`, `fermix#113` F1) | `match_enum_lowering_no_stuck`, `try_catch_errdefer_lifo_sound`, `closure_env_capture_sound`, `monomorph_topo_acyclic`, `monomorph_instance_unique`, `validateCoreIrWitness_sound`, plus 5 bug-catching counterexamples |
+| [FermixFormal/C23Refinement.lean](FermixFormal/C23Refinement.lean) | Wave 6 Core-IR → Restricted C23 Operational Semantics, Semantic Refinement & UB-Freedom (`fmx-tv-v3` `kind: "c23-refinement"`, `fermix#113` F2) | `wrapv_add_refines_core_bv64`, `wrapv_sub_refines_core_bv64`, `wrapv_mul_refines_core_bv64`, `memcpy_fixed_alignment_free_ub_free`, `stack_frame_lifetime_ub_free`, `validateC23Function_sound`, `validateC23Witness_sound`, plus 5 UB counterexamples |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

@@ -1215,3 +1215,62 @@ example : evalMatchDecisionTree 2 false 1 = .matchedBranch 1 := by decide
 example : evalTryCatchErrorExit [1, 2] true = { errdeferCleanupOrder := [2, 1], returnedErr := true } := by decide
 
 end SpecCheck.CoreIrLowering
+
+/-! ## `FermixFormal.C23Refinement` -/
+
+namespace SpecCheck.C23Refinement
+
+open FermixFormal.C23Refinement
+
+example (a b : BitVec 64) :
+    evalC23Arith true .add a b = .ok (evalCoreBv64 .add a b) ∧
+    evalC23Arith true .add a b ≠ .ub :=
+  wrapv_add_refines_core_bv64 a b
+
+example (a b : BitVec 64) :
+    evalC23Arith true .sub a b = .ok (evalCoreBv64 .sub a b) ∧
+    evalC23Arith true .sub a b ≠ .ub :=
+  wrapv_sub_refines_core_bv64 a b
+
+example (a b : BitVec 64) :
+    evalC23Arith true .mul a b = .ok (evalCoreBv64 .mul a b) ∧
+    evalC23Arith true .mul a b ≠ .ub :=
+  wrapv_mul_refines_core_bv64 a b
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff : Nat)
+    (width ptrAddr : Nat)
+    (alignedRequired boundsGuarded nonOverlapping : Bool)
+    (hWidth : isValidFixedWidth width = true)
+    (hUnalignedOk : alignedRequired = false)
+    (hBounds : boundsGuarded = true)
+    (hNonOverlap : nonOverlapping = true) :
+    evalC23MemcpyFixed src srcOff dst dstOff width ptrAddr
+      alignedRequired boundsGuarded nonOverlapping ≠ .ub :=
+  memcpy_fixed_alignment_free_ub_free src srcOff dst dstOff width ptrAddr
+    alignedRequired boundsGuarded nonOverlapping hWidth hUnalignedOk hBounds hNonOverlap
+
+example (frame : StackFrameSpec) (initialized : Bool) (val : BitVec 64)
+    (hSlot : frame.slot ≠ "") (hSize : frame.sizeBytes > 0)
+    (hAlign : isValidFixedWidth frame.alignBytes = true)
+    (hInit : frame.initBeforeRead = true) (hNoEscape : frame.escapesFrame = false)
+    (hReadInit : initialized = true) :
+    evalC23StackRead frame initialized val = .ok val ∧
+    evalC23StackRead frame initialized val ≠ .ub :=
+  stack_frame_lifetime_ub_free frame initialized val hSlot hSize hAlign hInit hNoEscape hReadInit
+
+example (fn : C23Function) (h : validateC23Function fn = .ok) :
+    c23FunctionValid fn :=
+  validateC23Function_sound fn h
+
+example (w : C23Witness) (h : validateC23Witness w = .ok) :
+    "-std=c23" ∈ w.compilerFlags ∧
+    "-fwrapv" ∈ w.compilerFlags ∧
+    w.functions ≠ [] ∧
+    ∀ fn ∈ w.functions, c23FunctionValid fn :=
+  validateC23Witness_sound w h
+
+example : isValidFixedWidth 8 = true ∧ isValidFixedWidth 3 = false := by decide
+example : evalC23Arith true .add (BitVec.ofInt 64 i64Max) (BitVec.ofInt 64 1) =
+    .ok (BitVec.ofInt 64 i64Min) := by decide
+
+end SpecCheck.C23Refinement

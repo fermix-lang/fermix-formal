@@ -74,6 +74,13 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("pos_v3_core_ir_all_four_passes", proc.stdout)
         self.assertIn("neg_v3_core_ir_non_exhaustive_match", proc.stdout)
         self.assertIn("neg_v3_core_ir_escaping_closure", proc.stdout)
+        # v3 c23-refinement cases
+        self.assertIn("pos_v3_c23_refinement_all_ops", proc.stdout)
+        self.assertIn("neg_v3_c23_missing_wrapv", proc.stdout)
+        self.assertIn("neg_v3_c23_raw_unaligned_deref", proc.stdout)
+        self.assertIn("neg_v3_c23_unguarded_memcpy_fixed", proc.stdout)
+        self.assertIn("neg_v3_c23_uninit_stack_read", proc.stdout)
+        self.assertIn("neg_v3_c23_escaping_stack_slot", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -931,6 +938,118 @@ class FmxTvCliTests(unittest.TestCase):
             proc6 = run_fmx_tv("--check", str(p6))
             self.assertEqual(proc6.returncode, 2)
             self.assertIn("unsupported fmx-tv-v3 kind", proc6.stderr)
+
+    def test_check_v3_c23_refinement_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: all 4 C23 op kinds + valid stackFrame + -std=c23 -fwrapv
+            pos_c23 = {
+                "schema": "fmx-tv-v3",
+                "kind": "c23-refinement",
+                "source": "examples/c23_ok.fmx",
+                "compilerFlags": ["-std=c23", "-fwrapv"],
+                "functions": [
+                    {
+                        "name": "add_and_copy",
+                        "wrapvEnabled": True,
+                        "stackFrames": [
+                            {
+                                "slot": "x",
+                                "sizeBytes": 8,
+                                "alignBytes": 8,
+                                "initBeforeRead": True,
+                                "escapesFrame": False,
+                            }
+                        ],
+                        "ops": [
+                            {
+                                "kind": "arith_wrapv",
+                                "coreOp": "add_i64",
+                                "c23Expr": "(a + b)",
+                                "signedWrapDefined": True,
+                            },
+                            {
+                                "kind": "memcpy_fixed",
+                                "widthBytes": 8,
+                                "alignedRequired": False,
+                                "boundsGuarded": True,
+                                "nonOverlapping": True,
+                            },
+                            {
+                                "kind": "bounds_access",
+                                "checkedOrElided": True,
+                                "oobTraps": True,
+                            },
+                            {
+                                "kind": "stack_read",
+                                "slot": "x",
+                                "initialized": True,
+                            },
+                        ],
+                        "rawUnalignedDerefCount": 0,
+                        "signedOverflowUbCount": 0,
+                        "uninitReadCount": 0,
+                        "danglingEscapeCount": 0,
+                    }
+                ],
+            }
+            p1 = write_witness(tmp, "pos_v3_c23.json", pos_c23)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v3")
+            self.assertEqual(v1["kind"], "c23-refinement")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["functionCount"], 1)
+
+            # Negative 1: missing -fwrapv
+            neg_wrapv = json.loads(json.dumps(pos_c23))
+            neg_wrapv["compilerFlags"] = ["-std=c23"]
+            p2 = write_witness(tmp, "neg_v3_c23_wrapv.json", neg_wrapv)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 1)
+            self.assertEqual(json.loads(proc2.stdout)["failure"]["reason"], "missingWrapvFlag")
+
+            # Negative 2: raw unaligned deref count > 0
+            neg_raw = json.loads(json.dumps(pos_c23))
+            neg_raw["functions"][0]["rawUnalignedDerefCount"] = 1
+            p3 = write_witness(tmp, "neg_v3_c23_raw.json", neg_raw)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            self.assertEqual(json.loads(proc3.stdout)["failure"]["reason"], "rawUnalignedDerefDetected")
+
+            # Negative 3: unguarded memcpy_fixed
+            neg_memcpy = json.loads(json.dumps(pos_c23))
+            neg_memcpy["functions"][0]["ops"][1]["boundsGuarded"] = False
+            p4 = write_witness(tmp, "neg_v3_c23_memcpy.json", neg_memcpy)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            self.assertEqual(json.loads(proc4.stdout)["failure"]["reason"], "invalidMemcpyFixed")
+
+            # Negative 4: uninitialized stack_read
+            neg_uninit = json.loads(json.dumps(pos_c23))
+            neg_uninit["functions"][0]["ops"][3]["initialized"] = False
+            p5 = write_witness(tmp, "neg_v3_c23_uninit.json", neg_uninit)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 1)
+            self.assertEqual(json.loads(proc5.stdout)["failure"]["reason"], "invalidStackRead")
+
+            # Negative 5: escaping stack slot
+            neg_esc = json.loads(json.dumps(pos_c23))
+            neg_esc["functions"][0]["stackFrames"][0]["escapesFrame"] = True
+            p6 = write_witness(tmp, "neg_v3_c23_escape.json", neg_esc)
+            proc6 = run_fmx_tv("--check", str(p6))
+            self.assertEqual(proc6.returncode, 1)
+            self.assertEqual(json.loads(proc6.stdout)["failure"]["reason"], "invalidStackFrame")
+
+            # Decode error: unknown c23-refinement op kind -> exit code 2
+            bad_op = json.loads(json.dumps(pos_c23))
+            bad_op["functions"][0]["ops"] = [{"kind": "raw_asm"}]
+            p7 = write_witness(tmp, "bad_v3_c23_op.json", bad_op)
+            proc7 = run_fmx_tv("--check", str(p7))
+            self.assertEqual(proc7.returncode, 2)
+            self.assertIn("unknown fmx-tv-v3 c23-refinement op kind", proc7.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
