@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (18 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (19 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -63,6 +63,7 @@ Verification layers in CI:
 | [FermixFormal/VerifiedLowering.lean](FermixFormal/VerifiedLowering.lean) | Phase 1 Verified Lowering & Translation Validation (`defer` / `errdefer`, `@builtin`, `sinkReinit`) | `lower_is_defer_free`, `lower_defer_preserves_semantics`, `lower_preserves_builtin_print`, `lower_preserves_sink_reinit`, `lifo_nested_defer_errdefer_retErr`, `lifo_nested_defer_errdefer_retOk`, `regression_defer_inline_builtin_print`, `regression_defer_block_matches_inline_builtin_print`, `regression_errdefer_only_on_err`, counterexample `buggy_drop_builtin_defer_unsound_witness` |
 | [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | Phase 2 & 3b Executable Translation Validator (`fmx-tv`, `fmx-tv-v1` + `fmx-tv-v2` `drop`/`bce`, `fermix#106`) | `validateWitness_*` (`fmx-tv-v1`: `defer`/`errdefer`/`sinkReinit`), `validateDropWitness_sound`, `validateDropWitness_complete_for_ref`, `validateDropWitness_rejects_double_drop`, `validateDropWitness_rejects_missed_drop`, `validateBceWitness_sound`, `validateBceWitness_complete_for_ref`, `validateBceWitness_rejects_unguarded_oob_bce`, `validateBceWitness_rejects_elided_guard_oob_bce` (CLI `lake exe fmx-tv` in [TvCli.lean](TvCli.lean), schema [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)) |
 | [FermixFormal/VerifiedDropBceLowering.lean](FermixFormal/VerifiedDropBceLowering.lean) | Phase 3a Verified Automatic `Drop`-Flag (`_fmx_drop_<x>`) & Interval-Guarded BCE Lowering (`fermix#106`) | 12 theorems: `dropFlag_lowering_preserves_trace`, `dropFlag_unwind_cleared_zero`, `dropFlag_unwind_at_most_once`, `dropFlag_no_double_drop`, `dropFlag_overwrite_drops_old_once`, `dropFlag_cond_move_then_overwrite`, `dropFlag_lifo_order`, `bce_checked_loop_eq_unchecked_of_le`, `bce_unchecked_loop_zero_traps_zero_oob`, `bce_guarded_loop_preserves_semantics`, `lowerBce_preserves_semantics`, counterexample `bce_unguarded_lowering_unsound_witness` |
+| [FermixFormal/DynamicCursorBce.lean](FermixFormal/DynamicCursorBce.lean) | Dynamic Cursor-Guard BCE Propagation & Fixed-Width LE/Wildcopy Intrinsics (`@load_u16_le`, `@load_u32_le`, `@load_u64_le`, `@copy_8`, `@copy_16`, `fermix#102`) | `cursor_guard_offset_in_bounds`, `cursor_guard_bce_read_equiv`, `cursor_guard_advance_preserves`, `load_u16_le_sound`, `load_u32_le_sound`, `load_u64_le_sound`, `copy_8_sound`, `copy_16_sound`, `lz4_hot_loop_discharges_all_intrinsics`, plus 4 OOB counterexample witnesses (`cursor_guard_violated_oob_witness`, `cursor_offset_exceeds_margin_oob_witness`, `load_le_violated_guard_oob_witness`, `wildcopy_violated_guard_oob_witness`) |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---
