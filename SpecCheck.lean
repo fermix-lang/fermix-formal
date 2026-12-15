@@ -628,3 +628,84 @@ example :
       (.retOk 0, [.evPrint 1, .evPrint 42]) := by decide
 
 end SpecCheck.VerifiedLowering
+
+/-! ## FermixFormal.TranslationValidator -/
+namespace SpecCheck.TranslationValidator
+
+open FermixFormal.VerifiedLowering
+open FermixFormal.TranslationValidator
+
+example (surf : SurfStmt) (core : CoreStmt) :
+    validateWitness surf core =
+      (if evalCore core = evalSurfProgram surf then
+        .ok
+      else
+        .mismatch (evalSurfProgram surf) (evalCore core)) := rfl
+
+example (surf : SurfStmt) (core : CoreStmt) :
+    validateWitness surf core = .ok ↔ evalCore core = evalSurfProgram surf :=
+  FermixFormal.TranslationValidator.validateWitness_iff surf core
+
+example (surf : SurfStmt) (core : CoreStmt)
+    (h : validateWitness surf core = .ok) :
+    evalCore core = evalSurfProgram surf :=
+  FermixFormal.TranslationValidator.validateWitness_sound surf core h
+
+example (surf : SurfStmt) :
+    validateWitness surf (lowerProgram surf) = .ok :=
+  FermixFormal.TranslationValidator.validateWitness_complete_for_ref surf
+
+example (surf : SurfStmt) (core : CoreStmt)
+    (exp act : Outcome × List TraceEvent)
+    (h : validateWitness surf core = .mismatch exp act) :
+    exp = evalSurfProgram surf ∧ act = evalCore core ∧ act ≠ exp :=
+  FermixFormal.TranslationValidator.validateWitness_mismatch_sound surf core exp act h
+
+example (core : CoreStmt)
+    (hDrop : evalCore core = (.retOk 0, [.evPrint 1])) :
+    validateWitness
+      (.seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0)))
+      core ≠ .ok :=
+  FermixFormal.TranslationValidator.validateWitness_rejects_dropped_defer_builtin core hDrop
+
+example :
+    let prog : SurfStmt := .seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0))
+    let buggyCore : CoreStmt :=
+      .seq (.builtinPrint 1) (.seq (buggyLowerDeferBody (.builtinPrint 42)) (.retOk 0))
+    validateWitness prog buggyCore =
+      .mismatch (.retOk 0, [.evPrint 1, .evPrint 42]) (.retOk 0, [.evPrint 1]) :=
+  FermixFormal.TranslationValidator.validateWitness_rejects_buggy_lower_defer_builtin
+
+example :
+    let prog : SurfStmt :=
+      .seq (.defer (.builtinPrint 1)) (.seq (.defer (.builtinPrint 2)) (.retOk 0))
+    let swappedCore : CoreStmt :=
+      .seq (.builtinPrint 1) (.seq (.builtinPrint 2) (.retOk 0))
+    validateWitness prog swappedCore =
+      .mismatch (.retOk 0, [.evPrint 2, .evPrint 1]) (.retOk 0, [.evPrint 1, .evPrint 2]) :=
+  FermixFormal.TranslationValidator.validateWitness_rejects_swapped_lifo
+
+example :
+    let prog : SurfStmt := .seq (.errdefer (.builtinPrint 99)) (.retOk 0)
+    let buggyCore : CoreStmt := .seq (.builtinPrint 99) (.retOk 0)
+    validateWitness prog buggyCore =
+      .mismatch (.retOk 0, []) (.retOk 0, [.evPrint 99]) :=
+  FermixFormal.TranslationValidator.validateWitness_rejects_errdefer_on_retOk
+
+example :
+    let prog : SurfStmt :=
+      .seq (.defer (.builtinPrint 77)) (.seq (.sinkReinit 0 10) (.retOk 0))
+    let buggyCore : CoreStmt :=
+      .seq (.assign 0 10) (.seq (.builtinPrint 77) (.retOk 0))
+    validateWitness prog buggyCore =
+      .mismatch
+        (.retOk 0, [.evDrop 0, .evSinkReinit 0 10, .evPrint 77])
+        (.retOk 0, [.evAssign 0 10, .evPrint 77]) :=
+  FermixFormal.TranslationValidator.validateWitness_rejects_missing_sinkReinit
+
+example :
+    validateWitness
+      (.seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0)))
+      (.seq (.builtinPrint 1) (.seq (.builtinPrint 42) (.retOk 0))) = .ok := by decide
+
+end SpecCheck.TranslationValidator

@@ -83,7 +83,12 @@ jobs:
 
       - name: Lean build (all audited targets)
         run: |
-          lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
+          lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck fmx-tv
+
+      - name: Translation validator CLI self-test & unit tests
+        run: |
+          lake exe fmx-tv --self-test
+          python3 -m unittest discover -s tests -p 'test_fmx_tv.py' -v
 
       - name: Lean build (audit module)
         run: |

@@ -29,3 +29,10 @@ Contains only `example`s: verbatim definition locks (`rfl`), exact theorem-type 
 (`exact`), and concrete anchors (`by decide`).  Compiled in CI with `warningAsError`. -/
 lean_lib «SpecCheck» where
   roots := #[`SpecCheck]
+
+/-- Executable Lean 4 translation validator CLI (`fmx-tv`, schema `fmx-tv-v1`).
+Kept outside `FermixFormalCore` so `Lean.Data.Json` and `IO` never enter the zero-axiom
+kernel library. -/
+@[default_target]
+lean_exe «fmx-tv» where
+  root := `TvCli

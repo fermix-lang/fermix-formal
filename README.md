@@ -61,6 +61,7 @@ Verification layers in CI:
 | [FermixFormal/PackageDeps.lean](FermixFormal/PackageDeps.lean) | Package dependency DAG acyclicity, 40/64-char SHA lockfile pinning, and supply-chain capability confinement | `dep_graph_acyclic`, `supply_chain_cap_confinement`, `zero_cap_dep_cannot_exfiltrate`, `transitive_deps_sha_pinned`, `ambient_dep_poisoning_witness` |
 | [FermixFormal/FCoreBCE.lean](FermixFormal/FCoreBCE.lean) | Stage-1 F-Core bulk-slice bounds, dominated-guard BCE, unified F-Core IR consistency & zero-byte ghost erasure (`fermix#85`, `fermix#93`) | `bulk_slice_guard_overflow_free`, `naive_bulk_slice_wraparound_witness_u64`, `naive_bulk_slice_wraparound_witness_i64`, `dominated_guard_bce_loop_equiv`, `early_exit_guard_implies_bce`, `fcore_bce_implies_lean_obligation`, `ghost_erasure_zero_byte_sound` |
 | [FermixFormal/VerifiedLowering.lean](FermixFormal/VerifiedLowering.lean) | Phase 1 Verified Lowering & Translation Validation (`defer` / `errdefer`, `@builtin`, `sinkReinit`) | `lower_is_defer_free`, `lower_defer_preserves_semantics`, `lower_preserves_builtin_print`, `lower_preserves_sink_reinit`, `lifo_nested_defer_errdefer_retErr`, `lifo_nested_defer_errdefer_retOk`, `regression_defer_inline_builtin_print`, `regression_defer_block_matches_inline_builtin_print`, `regression_errdefer_only_on_err`, counterexample `buggy_drop_builtin_defer_unsound_witness` |
+| [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | Phase 2 Executable Translation Validator (`fmx-tv`, `fmx-tv-v1`, `fermix#106`) | `validateWitness_sound`, `validateWitness_iff`, `validateWitness_complete_for_ref`, `validateWitness_mismatch_sound`, `validateWitness_rejects_dropped_defer_builtin`, `validateWitness_rejects_swapped_lifo`, `validateWitness_rejects_errdefer_on_retOk`, `validateWitness_rejects_missing_sinkReinit` (CLI `lake exe fmx-tv` in [TvCli.lean](TvCli.lean), schema [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)) |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---
@@ -83,6 +84,7 @@ lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
 lake build Challenge
 python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
 lake env leanchecker FermixFormalCore
+lake exe fmx-tv --self-test
 ```
 
 ---
@@ -91,6 +93,7 @@ lake env leanchecker FermixFormalCore
 
 - **Memory Safety Audit & Compiler Hardening Roadmap**: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/ROADMAP.zh-CN.md](docs/ROADMAP.zh-CN.md)
 - **`fermix1 emit-lean` Export Contract (`fmx-lean-v1`)**: [docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md)
+- **Translation Validation Witness Schema (`fmx-tv-v1`)**: [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)
 - **Architecture Decisions**: [docs/DECISIONS.md](docs/DECISIONS.md)
 - **Agent & Contributor Discipline**: [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 - **Citation**: [CITATION.cff](CITATION.cff) · [.zenodo.json](.zenodo.json)

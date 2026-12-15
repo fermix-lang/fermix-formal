@@ -13,6 +13,7 @@ import FermixFormal.OsKernel
 import FermixFormal.PackageDeps
 import FermixFormal.FCoreBCE
 import FermixFormal.VerifiedLowering
+import FermixFormal.TranslationValidator
 import FermixFormal.Basic
 
 /-!
