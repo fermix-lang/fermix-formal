@@ -1274,3 +1274,60 @@ example : evalC23Arith true .add (BitVec.ofInt 64 i64Max) (BitVec.ofInt 64 1) =
     .ok (BitVec.ofInt 64 i64Min) := by decide
 
 end SpecCheck.C23Refinement
+
+/-! ## `FermixFormal.FlattenAudit` -/
+
+namespace SpecCheck.FlattenAudit
+
+open FermixFormal.FlattenAudit
+
+example (a b : EscapeState) :
+    EscapeState.join a b = EscapeState.join b a :=
+  EscapeState.join_comm a b
+
+example (a b c : EscapeState) :
+    EscapeState.join (EscapeState.join a b) c = EscapeState.join a (EscapeState.join b c) :=
+  EscapeState.join_assoc a b c
+
+example (a : EscapeState) :
+    EscapeState.join a a = a :=
+  EscapeState.join_idem a
+
+example (a : EscapeState) :
+    EscapeState.join .noEscape a = a :=
+  EscapeState.join_bot_left a
+
+example {a₁ a₂ b₁ b₂ : EscapeState}
+    (ha : EscapeState.le a₁ a₂) (hb : EscapeState.le b₁ b₂) :
+    EscapeState.le (EscapeState.join a₁ b₁) (EscapeState.join a₂ b₂) :=
+  EscapeState.join_mono ha hb
+
+example (fn : FlattenFn) (h : FlattenableFn fn) : SroaEligible fn :=
+  no_escape_sroa_eligible fn h
+
+example (fn : FlattenFn) (h : FlattenableFn fn) : Vectorizable fn :=
+  disjoint_aliasing_vectorizable fn h
+
+example (fn : FlattenFn) (h : FlattenableFn fn) : DirectCallInlinable fn :=
+  direct_calls_inlinable fn h
+
+example (fn : FlattenFn) (h : FlattenableFn fn) : ScevBounded fn :=
+  no_top_interval_scev_bounded fn h
+
+example (fn : FlattenFn) (h : FlattenableFn fn) : PureTrapFreeReorderable fn :=
+  pure_no_assert_reorderable fn h
+
+example (fn : FlattenFn) (h : validateFlattenFn fn = .ok)
+    (hAnn : fn.flattenAnnotated = true) : FlattenableFn fn :=
+  validateFlattenFn_sound fn h hAnn
+
+example (w : FlattenWitness) (h : validateFlattenWitness w = .ok) :
+    w.functions ≠ [] ∧
+    (∃ fn ∈ w.functions, fn.flattenAnnotated = true) ∧
+    ∀ fn ∈ w.functions, fn.flattenAnnotated = true → FlattenableFn fn :=
+  validateFlattenWitness_sound w h
+
+example : EscapeState.join .noEscape .argEscape = .argEscape ∧
+    EscapeState.join .argEscape .globalEscape = .globalEscape := by decide
+
+end SpecCheck.FlattenAudit

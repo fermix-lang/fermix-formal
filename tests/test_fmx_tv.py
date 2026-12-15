@@ -1051,5 +1051,124 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertIn("unknown fmx-tv-v3 c23-refinement op kind", proc7.stderr)
 
 
+    def test_check_v3_flatten_audit_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: clean @flatten function + non-annotated helper function
+            pos_flatten = {
+                "schema": "fmx-tv-v3",
+                "kind": "flatten-audit",
+                "source": "examples/flatten_ok.fmx",
+                "functions": [
+                    {
+                        "name": "dot_product",
+                        "flattenAnnotated": True,
+                        "escapeMax": "NoEscape",
+                        "aliasingDisjoint": True,
+                        "indirectCallCount": 0,
+                        "topIntervalCount": 0,
+                        "residualAssertCount": 0,
+                        "effectMask": 0,
+                        "symbols": [
+                            {"name": "x", "escape": "NoEscape"},
+                            {"name": "acc", "escape": "NoEscape"},
+                        ],
+                    },
+                    {
+                        "name": "debug_log",
+                        "flattenAnnotated": False,
+                        "escapeMax": "GlobalEscape",
+                        "aliasingDisjoint": False,
+                        "indirectCallCount": 2,
+                        "topIntervalCount": 1,
+                        "residualAssertCount": 1,
+                        "effectMask": 7,
+                        "symbols": [
+                            {"name": "msg", "escape": "GlobalEscape"},
+                        ],
+                    },
+                ],
+            }
+            p1 = write_witness(tmp, "pos_v3_flatten.json", pos_flatten)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v3")
+            self.assertEqual(v1["kind"], "flatten-audit")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["functionCount"], 2)
+
+            # Negative 1: escapeMax = ArgEscape (SROA blocker)
+            neg_esc = json.loads(json.dumps(pos_flatten))
+            neg_esc["functions"][0]["escapeMax"] = "ArgEscape"
+            p2 = write_witness(tmp, "neg_v3_flatten_esc.json", neg_esc)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 1)
+            self.assertEqual(json.loads(proc2.stdout)["failure"]["reason"], "escapeBlocker")
+
+            # Negative 2: symbol escape = GlobalEscape (SROA blocker)
+            neg_sym_esc = json.loads(json.dumps(pos_flatten))
+            neg_sym_esc["functions"][0]["symbols"][0]["escape"] = "GlobalEscape"
+            p3 = write_witness(tmp, "neg_v3_flatten_sym_esc.json", neg_sym_esc)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            self.assertEqual(json.loads(proc3.stdout)["failure"]["reason"], "symbolEscapeBlocker")
+
+            # Negative 3: aliasingDisjoint = False (Vectorization/LICM blocker)
+            neg_alias = json.loads(json.dumps(pos_flatten))
+            neg_alias["functions"][0]["aliasingDisjoint"] = False
+            p4 = write_witness(tmp, "neg_v3_flatten_alias.json", neg_alias)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            self.assertEqual(json.loads(proc4.stdout)["failure"]["reason"], "aliasingBlocker")
+
+            # Negative 4: indirectCallCount > 0 (Inlining/IPA blocker)
+            neg_ind = json.loads(json.dumps(pos_flatten))
+            neg_ind["functions"][0]["indirectCallCount"] = 1
+            p5 = write_witness(tmp, "neg_v3_flatten_indirect.json", neg_ind)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 1)
+            self.assertEqual(json.loads(proc5.stdout)["failure"]["reason"], "indirectCallBlocker")
+
+            # Negative 5: topIntervalCount > 0 (SCEV blocker)
+            neg_top = json.loads(json.dumps(pos_flatten))
+            neg_top["functions"][0]["topIntervalCount"] = 1
+            p6 = write_witness(tmp, "neg_v3_flatten_top.json", neg_top)
+            proc6 = run_fmx_tv("--check", str(p6))
+            self.assertEqual(proc6.returncode, 1)
+            self.assertEqual(json.loads(proc6.stdout)["failure"]["reason"], "topIntervalBlocker")
+
+            # Negative 6: effectMask != 0 (effect barrier blocker)
+            neg_eff = json.loads(json.dumps(pos_flatten))
+            neg_eff["functions"][0]["effectMask"] = 4
+            p7 = write_witness(tmp, "neg_v3_flatten_eff.json", neg_eff)
+            proc7 = run_fmx_tv("--check", str(p7))
+            self.assertEqual(proc7.returncode, 1)
+            self.assertEqual(json.loads(proc7.stdout)["failure"]["reason"], "effectBarrierBlocker")
+
+            # Negative 7: residualAssertCount > 0 (residual assert blocker)
+            neg_assert = json.loads(json.dumps(pos_flatten))
+            neg_assert["functions"][0]["residualAssertCount"] = 2
+            p8 = write_witness(tmp, "neg_v3_flatten_assert.json", neg_assert)
+            proc8 = run_fmx_tv("--check", str(p8))
+            self.assertEqual(proc8.returncode, 1)
+            self.assertEqual(json.loads(proc8.stdout)["failure"]["reason"], "residualAssertBlocker")
+
+            # Negative 8: no flattenAnnotated == True function
+            neg_no_ann = json.loads(json.dumps(pos_flatten))
+            neg_no_ann["functions"][0]["flattenAnnotated"] = False
+            p9 = write_witness(tmp, "neg_v3_flatten_no_ann.json", neg_no_ann)
+            proc9 = run_fmx_tv("--check", str(p9))
+            self.assertEqual(proc9.returncode, 1)
+            self.assertEqual(json.loads(proc9.stdout)["failure"]["reason"], "noFlattenAnnotatedFunction")
+
+            # Decode error: invalid escape string -> exit code 2
+            bad_esc = json.loads(json.dumps(pos_flatten))
+            bad_esc["functions"][0]["escapeMax"] = "HeapEscape"
+            p10 = write_witness(tmp, "bad_v3_flatten_esc.json", bad_esc)
+            proc10 = run_fmx_tv("--check", str(p10))
+            self.assertEqual(proc10.returncode, 2)
+            self.assertIn("invalid flatten-audit escape state", proc10.stderr)
+
 if __name__ == "__main__":
     unittest.main()

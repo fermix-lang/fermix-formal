@@ -350,3 +350,40 @@ Validates Core-IR → restricted C23 subset lowering invariants (`-std=c23`, `-f
   - `memcpy_fixed`: `widthBytes ∈ {1, 2, 4, 8, 16}`, `alignedRequired == false`, `boundsGuarded == true`, `nonOverlapping == true`.
   - `bounds_access`: `checkedOrElided == true` and `oobTraps == true`.
   - `stack_read`: `initialized == true` and `slot` exists in `stackFrames` with `initBeforeRead == true`.
+
+### `kind: "flatten-audit"` — Zero-Cost Abstraction Formal Audit Witness (`FermixFormal/FlattenAudit.lean`, `fermix#120` Z1)
+
+Validates `@flatten` zero-cost abstraction non-blocking invariants across the escape join-semilattice (`NoEscape < ArgEscape < GlobalEscape`) and all five structural LLVM/C23 optimization conditions:
+- `functions` is non-empty, and at least one function has `flattenAnnotated == true`.
+- `escapeMax` and every symbol's `escape` must be one of `"NoEscape"`, `"ArgEscape"`, `"GlobalEscape"`.
+- For every function with `flattenAnnotated == true`:
+  1. `name` is non-empty.
+  2. **No Address Escape (SROA)**: `escapeMax == "NoEscape"` and every symbol in `symbols` has `escape == "NoEscape"`.
+  3. **No Pointer Aliasing Entanglement (Vectorization/LICM)**: `aliasingDisjoint == true`.
+  4. **No Unresolved Indirect Calls (Inlining/IPA)**: `indirectCallCount == 0`.
+  5. **No Top Wraparound Interval (SCEV)**: `topIntervalCount == 0`.
+  6. **No Implicit Effect Barriers & Zero Residual Asserts**: `effectMask == 0` (`CORE_EFF_NONE`) and `residualAssertCount == 0`.
+- Functions with `flattenAnnotated == false` are permitted without failing the audit as long as their escape strings are valid.
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "flatten-audit",
+  "source": "examples/flatten_ok.fmx",
+  "functions": [
+    {
+      "name": "dot_product",
+      "flattenAnnotated": true,
+      "escapeMax": "NoEscape",
+      "aliasingDisjoint": true,
+      "indirectCallCount": 0,
+      "topIntervalCount": 0,
+      "residualAssertCount": 0,
+      "effectMask": 0,
+      "symbols": [
+        {"name": "x", "escape": "NoEscape"}
+      ]
+    }
+  ]
+}
+```
