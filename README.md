@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (`Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (18 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -62,6 +62,7 @@ Verification layers in CI:
 | [FermixFormal/FCoreBCE.lean](FermixFormal/FCoreBCE.lean) | Stage-1 F-Core bulk-slice bounds, dominated-guard BCE, unified F-Core IR consistency & zero-byte ghost erasure (`fermix#85`, `fermix#93`) | `bulk_slice_guard_overflow_free`, `naive_bulk_slice_wraparound_witness_u64`, `naive_bulk_slice_wraparound_witness_i64`, `dominated_guard_bce_loop_equiv`, `early_exit_guard_implies_bce`, `fcore_bce_implies_lean_obligation`, `ghost_erasure_zero_byte_sound` |
 | [FermixFormal/VerifiedLowering.lean](FermixFormal/VerifiedLowering.lean) | Phase 1 Verified Lowering & Translation Validation (`defer` / `errdefer`, `@builtin`, `sinkReinit`) | `lower_is_defer_free`, `lower_defer_preserves_semantics`, `lower_preserves_builtin_print`, `lower_preserves_sink_reinit`, `lifo_nested_defer_errdefer_retErr`, `lifo_nested_defer_errdefer_retOk`, `regression_defer_inline_builtin_print`, `regression_defer_block_matches_inline_builtin_print`, `regression_errdefer_only_on_err`, counterexample `buggy_drop_builtin_defer_unsound_witness` |
 | [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | Phase 2 Executable Translation Validator (`fmx-tv`, `fmx-tv-v1`, `fermix#106`) | `validateWitness_sound`, `validateWitness_iff`, `validateWitness_complete_for_ref`, `validateWitness_mismatch_sound`, `validateWitness_rejects_dropped_defer_builtin`, `validateWitness_rejects_swapped_lifo`, `validateWitness_rejects_errdefer_on_retOk`, `validateWitness_rejects_missing_sinkReinit` (CLI `lake exe fmx-tv` in [TvCli.lean](TvCli.lean), schema [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)) |
+| [FermixFormal/VerifiedDropBceLowering.lean](FermixFormal/VerifiedDropBceLowering.lean) | Phase 3a Verified Automatic `Drop`-Flag (`_fmx_drop_<x>`) & Interval-Guarded BCE Lowering (`fermix#106`) | 12 theorems: `dropFlag_lowering_preserves_trace`, `dropFlag_unwind_cleared_zero`, `dropFlag_unwind_at_most_once`, `dropFlag_no_double_drop`, `dropFlag_overwrite_drops_old_once`, `dropFlag_cond_move_then_overwrite`, `dropFlag_lifo_order`, `bce_checked_loop_eq_unchecked_of_le`, `bce_unchecked_loop_zero_traps_zero_oob`, `bce_guarded_loop_preserves_semantics`, `lowerBce_preserves_semantics`, counterexample `bce_unguarded_lowering_unsound_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

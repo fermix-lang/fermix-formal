@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（`Lean v4.36.0`，零 `sorry`）
+## 已验证的核心形式化模块（18 个核心模块，`Lean v4.36.0`，零 `sorry`）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -55,6 +55,7 @@
 | [FermixFormal/FCoreBCE.lean](FermixFormal/FCoreBCE.lean) | Stage-1 F-Core 批量切片防溢出检查、支配守卫 BCE、统一 F-Core IR 后端一致性与零字节 ghost/observe 擦除（`fermix#85`、`fermix#93`） | `bulk_slice_guard_overflow_free`、`naive_bulk_slice_wraparound_witness_u64`、`naive_bulk_slice_wraparound_witness_i64`、`dominated_guard_bce_loop_equiv`、`early_exit_guard_implies_bce`、`fcore_bce_implies_lean_obligation`、`ghost_erasure_zero_byte_sound` |
 | [FermixFormal/VerifiedLowering.lean](FermixFormal/VerifiedLowering.lean) | 第一阶段验证降级与翻译校验（`defer` / `errdefer`、`@builtin`、`sinkReinit`） | `lower_is_defer_free`、`lower_defer_preserves_semantics`、`lower_preserves_builtin_print`、`lower_preserves_sink_reinit`、`lifo_nested_defer_errdefer_retErr`、`lifo_nested_defer_errdefer_retOk`、`regression_defer_inline_builtin_print`、`regression_defer_block_matches_inline_builtin_print`、`regression_errdefer_only_on_err`、反例 `buggy_drop_builtin_defer_unsound_witness` |
 | [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | 第二阶段可执行翻译校验器（`fmx-tv`、`fmx-tv-v1`、`fermix#106`） | `validateWitness_sound`、`validateWitness_iff`、`validateWitness_complete_for_ref`、`validateWitness_mismatch_sound`、`validateWitness_rejects_dropped_defer_builtin`、`validateWitness_rejects_swapped_lifo`、`validateWitness_rejects_errdefer_on_retOk`、`validateWitness_rejects_missing_sinkReinit`（可执行 CLI `lake exe fmx-tv` 位于 [TvCli.lean](TvCli.lean)，JSON 见证规范见 [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)） |
+| [FermixFormal/VerifiedDropBceLowering.lean](FermixFormal/VerifiedDropBceLowering.lean) | 第三阶段（Phase 3a）自动 `Drop` 标志（`_fmx_drop_<x>`）与区间支配守卫 BCE 验证降级（`fermix#106`） | 12 条定理：`dropFlag_lowering_preserves_trace`、`dropFlag_unwind_cleared_zero`、`dropFlag_unwind_at_most_once`、`dropFlag_no_double_drop`、`dropFlag_overwrite_drops_old_once`、`dropFlag_cond_move_then_overwrite`、`dropFlag_lifo_order`、`bce_checked_loop_eq_unchecked_of_le`、`bce_unchecked_loop_zero_traps_zero_oob`、`bce_guarded_loop_preserves_semantics`、`lowerBce_preserves_semantics`、反例 `bce_unguarded_lowering_unsound_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---

@@ -45,6 +45,7 @@ project:
     - "FermixFormal/FCoreBCE.lean"
     - "FermixFormal/VerifiedLowering.lean"
     - "FermixFormal/TranslationValidator.lean"
+    - "FermixFormal/VerifiedDropBceLowering.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"

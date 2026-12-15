@@ -14,6 +14,7 @@ import FermixFormal.PackageDeps
 import FermixFormal.FCoreBCE
 import FermixFormal.VerifiedLowering
 import FermixFormal.TranslationValidator
+import FermixFormal.VerifiedDropBceLowering
 import FermixFormal.Basic
 
 /-!
