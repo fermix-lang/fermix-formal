@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -34,6 +35,13 @@ def write_witness(directory: Path, filename: str, payload: dict[str, Any]) -> Pa
     return path
 
 
+def has_lake() -> bool:
+    elan_bin = str(Path.home() / ".elan" / "bin")
+    path = f"{elan_bin}:{os.environ.get('PATH', '')}"
+    return shutil.which("lake", path=path) is not None
+
+
+@unittest.skipUnless(has_lake(), "requires Lean/lake toolchain (executed in lean_build workflow)")
 class FmxTvCliTests(unittest.TestCase):
     def test_self_test_passes_all_positive_and_negative_cases(self) -> None:
         proc = run_fmx_tv("--self-test")
