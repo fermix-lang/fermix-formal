@@ -1435,6 +1435,166 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertEqual(proc_down.returncode, 1)
             self.assertEqual(json.loads(proc_down.stdout)["failure"]["reason"], "paramModeMismatch")
 
+            # Positive: exact emit_c23.fmx FMX_LINK_NAME(sym) preamble macro -> PASS
+            c_link_name = tmp / "ok_link_name.c"
+            c_link_name.write_text(
+                "#include <stdint.h>\n"
+                "#define FMX_LINK_NAME(sym) __asm__(sym)\n"
+                + clean_c,
+                encoding="utf-8",
+            )
+            proc_ln = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_link_name), str(w_p))
+            self.assertEqual(proc_ln.returncode, 0, msg=proc_ln.stdout + proc_ln.stderr)
+            self.assertEqual(json.loads(proc_ln.stdout)["status"], "PASS")
+
+            # Positive: spacing variation on exact FMX_LINK_NAME(sym) preamble macro -> PASS
+            c_link_name_sp = tmp / "ok_link_name_sp.c"
+            c_link_name_sp.write_text(
+                "#define FMX_LINK_NAME( sym )   __asm__( sym )\n" + clean_c,
+                encoding="utf-8",
+            )
+            proc_ln_sp = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_link_name_sp), str(w_p))
+            self.assertEqual(proc_ln_sp.returncode, 0, msg=proc_ln_sp.stdout + proc_ln_sp.stderr)
+            self.assertEqual(json.loads(proc_ln_sp.stdout)["status"], "PASS")
+
+            # Negative 6: non-whitelisted #define EVIL_ASM(sym) __asm__(sym) -> FAIL
+            bad_c_evil_asm = tmp / "bad_evil_asm.c"
+            bad_c_evil_asm.write_text("#define EVIL_ASM(sym) __asm__(sym)\n" + clean_c, encoding="utf-8")
+            proc_evil_asm = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_evil_asm), str(w_p))
+            self.assertEqual(proc_evil_asm.returncode, 1)
+            v_evil = json.loads(proc_evil_asm.stdout)
+            self.assertEqual(v_evil["failure"]["reason"], "forbiddenCDefineAlias")
+            self.assertEqual(v_evil["failure"]["macro"], "EVIL_ASM")
+            self.assertEqual(v_evil["failure"]["target"], "__asm__")
+
+            # Negative 7: FMX_LINK_NAME with extra payload tokens -> FAIL
+            bad_c_ln_payload = tmp / "bad_ln_payload.c"
+            bad_c_ln_payload.write_text("#define FMX_LINK_NAME(sym) __asm__(sym) + 1\n" + clean_c, encoding="utf-8")
+            proc_ln_payload = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_ln_payload), str(w_p))
+            self.assertEqual(proc_ln_payload.returncode, 1)
+            v_ln_payload = json.loads(proc_ln_payload.stdout)
+            self.assertEqual(v_ln_payload["failure"]["reason"], "forbiddenCDefineAlias")
+            self.assertEqual(v_ln_payload["failure"]["macro"], "FMX_LINK_NAME")
+            self.assertEqual(v_ln_payload["failure"]["target"], "__asm__")
+
+            # Negative 8: FMX_LINK_NAME with appended trap statement -> FAIL
+            bad_c_ln_trap = tmp / "bad_ln_trap.c"
+            bad_c_ln_trap.write_text(
+                "#define FMX_LINK_NAME(sym) __asm__(sym); fermix_trap(1)\n" + clean_c,
+                encoding="utf-8",
+            )
+            proc_ln_trap = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_ln_trap), str(w_p))
+            self.assertEqual(proc_ln_trap.returncode, 1)
+            v_ln_trap = json.loads(proc_ln_trap.stdout)
+            self.assertEqual(v_ln_trap["failure"]["reason"], "forbiddenCDefineAlias")
+            self.assertEqual(v_ln_trap["failure"]["macro"], "FMX_LINK_NAME")
+            self.assertEqual(v_ln_trap["failure"]["target"], "__asm__")
+
+            # Positive: exact emit_expr.fmx hosted FMX_TRAP / FMX_TRAP_MSG / FMX_UNREACHABLE preamble -> PASS
+            c_trap_hosted = tmp / "ok_trap_hosted.c"
+            c_trap_hosted.write_text(
+                '#define FMX_TRAP(code) do { fprintf(stderr, "FERMIX TRAP: code %d\n", (int)(code)); fflush(stderr); abort(); } while (0)\n'
+                '#define FMX_TRAP_MSG(code, msg) do { (void)(code); fprintf(stderr, "%s\n", (msg)); fflush(stderr); abort(); } while (0)\n'
+                '#define FMX_UNREACHABLE() FMX_TRAP(FMX_TRAP_UNREACHABLE)\n'
+                + clean_c,
+                encoding="utf-8",
+            )
+            proc_th = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_trap_hosted), str(w_p))
+            self.assertEqual(proc_th.returncode, 0, msg=proc_th.stdout + proc_th.stderr)
+            self.assertEqual(json.loads(proc_th.stdout)["status"], "PASS")
+
+            # Positive: exact emit_expr.fmx freestanding FMX_TRAP / FMX_TRAP_MSG preamble -> PASS
+            c_trap_fs = tmp / "ok_trap_fs.c"
+            c_trap_fs.write_text(
+                '#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n'
+                '#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n'
+                + clean_c,
+                encoding="utf-8",
+            )
+            proc_tfs = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_trap_fs), str(w_p))
+            self.assertEqual(proc_tfs.returncode, 0, msg=proc_tfs.stdout + proc_tfs.stderr)
+            self.assertEqual(json.loads(proc_tfs.stdout)["status"], "PASS")
+
+            # Negative 9: FMX_TRAP invoked inside @flatten body -> FAIL
+            bad_c_trap_body = tmp / "bad_trap_body.c"
+            bad_c_trap_body.write_text(
+                '#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n'
+                + clean_c.replace("return 0;", "FMX_TRAP(1); return 0;"),
+                encoding="utf-8",
+            )
+            proc_tb = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_trap_body), str(w_p))
+            self.assertEqual(proc_tb.returncode, 1)
+            v_tb = json.loads(proc_tb.stdout)
+            self.assertEqual(v_tb["failure"]["reason"], "forbiddenTrapInCBody")
+            self.assertEqual(v_tb["failure"]["ident"], "FMX_TRAP")
+
+            # Negative 10: non-whitelisted macro aliasing FMX_TRAP -> FAIL
+            bad_c_evil_trap = tmp / "bad_evil_trap.c"
+            bad_c_evil_trap.write_text("#define EVIL_TRAP(c) FMX_TRAP(c)\n" + clean_c, encoding="utf-8")
+            proc_et = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_evil_trap), str(w_p))
+            self.assertEqual(proc_et.returncode, 1)
+            v_et = json.loads(proc_et.stdout)
+            self.assertEqual(v_et["failure"]["reason"], "forbiddenCDefineAlias")
+            self.assertEqual(v_et["failure"]["macro"], "EVIL_TRAP")
+            self.assertEqual(v_et["failure"]["target"], "FMX_TRAP")
+
+            # Positive: bracket-generic helper fn mix_pair[T: Copy, U](...) monomorphized as mix_pair__i64 -> PASS
+            fmx_gen = tmp / "ok_gen.fmx"
+            fmx_gen.write_text(
+                "fn mix_pair[T: Copy, U](a: T, b: T) -> T { return a + b; }\n"
+                "@flatten\n"
+                "fn use_mix(x: i64) -> i64 { if x > 0 { return mix_pair.[i64](x, x); } return 0; }\n",
+                encoding="utf-8",
+            )
+            c_gen = tmp / "ok_gen.c"
+            c_gen.write_text(
+                "static inline int64_t mix_pair__i64(int64_t a, int64_t b) { return a + b; }\n"
+                "int64_t use_mix(int64_t x) { if (x > 0) { return mix_pair__i64(x, x); } return 0; }\n",
+                encoding="utf-8",
+            )
+            w_gen = tmp / "ok_gen.json"
+            w_gen.write_text(
+                json.dumps({
+                    "schema": "fmx-tv-v3",
+                    "kind": "borrow-slice",
+                    "source": "ok_gen.fmx",
+                    "functions": [{
+                        "name": "use_mix",
+                        "flattenAnnotated": True,
+                        "params": [{"name": "x", "mode": "byVal", "sizeBytes": 8, "mutated": False}],
+                        "callSites": [],
+                        "slices": [],
+                        "guardCount": 1,
+                        "deferCount": 0,
+                        "returnCount": 2,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            proc_gen = run_fmx_tv("--source", str(fmx_gen), "--c-out", str(c_gen), str(w_gen))
+            self.assertEqual(proc_gen.returncode, 0, msg=proc_gen.stdout + proc_gen.stderr)
+            self.assertEqual(json.loads(proc_gen.stdout)["status"], "PASS")
+
+            # Negative 11: extern "C" fn evil_ext(...) prototype must NOT allow evil_ext__i64 -> FAIL
+            fmx_ext = tmp / "bad_ext.fmx"
+            fmx_ext.write_text(
+                'extern "C" fn evil_ext(x: i64) -> i64;\n'
+                "@flatten\n"
+                "fn use_mix(x: i64) -> i64 { if x > 0 { return x; } return 0; }\n",
+                encoding="utf-8",
+            )
+            c_ext = tmp / "bad_ext.c"
+            c_ext.write_text(
+                "extern int64_t evil_ext__i64(int64_t x);\n"
+                "int64_t use_mix(int64_t x) { if (x > 0) { return evil_ext__i64(x); } return 0; }\n",
+                encoding="utf-8",
+            )
+            proc_ext = run_fmx_tv("--source", str(fmx_ext), "--c-out", str(c_ext), str(w_gen))
+            self.assertEqual(proc_ext.returncode, 1)
+            v_ext = json.loads(proc_ext.stdout)
+            self.assertEqual(v_ext["failure"]["reason"], "undeclaredRawFfiCall")
+            self.assertEqual(v_ext["failure"]["callee"], "evil_ext__i64")
+
             # Missing --c-out -> exit code 2
             proc_missing = run_fmx_tv("--source", str(fmx_p), str(w_p))
             self.assertEqual(proc_missing.returncode, 2)
