@@ -447,3 +447,99 @@ end SpecCheck.Basic
 #check @FermixFormal.PackageDeps.zero_cap_dep_cannot_exfiltrate
 #check @FermixFormal.PackageDeps.transitive_deps_sha_pinned
 #check @FermixFormal.PackageDeps.ambient_dep_poisoning_witness
+
+/-! ## `FermixFormal.FCoreBCE` (Stage-1 F-Core Bulk Slice, Dominated BCE & Ghost Erasure Lock) -/
+
+namespace SpecCheck.FCoreBCE
+
+open FermixFormal
+open FermixFormal.Interval
+open FermixFormal.FCoreBCE
+
+example (off len slen : I64) (hguard : BulkSliceGuard off len slen) :
+    (slen - off).toInt = slen.toInt - off.toInt ∧
+    (off + len).toInt = off.toInt + len.toInt ∧
+    (off + len).toInt ≤ slen.toInt ∧
+    ∀ k : I64, 0 ≤ k.toInt → k.toInt < len.toInt →
+      (off + k).toInt = off.toInt + k.toInt ∧
+      0 ≤ (off + k).toInt ∧
+      (off + k).toInt < slen.toInt :=
+  FermixFormal.FCoreBCE.bulk_slice_guard_overflow_free off len slen hguard
+
+example :
+    let off : BitVec 64 := BitVec.ofNat 64 (2 ^ 63)
+    let len : BitVec 64 := BitVec.ofNat 64 (2 ^ 63)
+    let slen : BitVec 64 := BitVec.ofNat 64 10
+    off.toNat + len.toNat ≥ 2 ^ 64 ∧
+    (off + len) ≤ slen ∧
+    slen.toNat < off.toNat :=
+  FermixFormal.FCoreBCE.naive_bulk_slice_wraparound_witness_u64
+
+example :
+    let off : I64 := BitVec.ofInt 64 (2 ^ 62)
+    let len : I64 := BitVec.ofInt 64 (2 ^ 62)
+    let slen : I64 := BitVec.ofInt 64 10
+    0 ≤ off.toInt ∧ 0 ≤ len.toInt ∧ 0 ≤ slen.toInt ∧
+    (off + len).toInt ≤ slen.toInt ∧
+    off.toInt + len.toInt > slen.toInt ∧
+    ¬ BulkSliceGuard off len slen :=
+  FermixFormal.FCoreBCE.naive_bulk_slice_wraparound_witness_i64
+
+example (base n slen : I64) :
+    EarlyExitRejects base n slen = false ↔ DominatedLoopGuard base n slen :=
+  FermixFormal.FCoreBCE.early_exit_false_iff_dominated_guard base n slen
+
+example {α : Type} (s : Slice α) (base n i : I64)
+    (hguard : DominatedLoopGuard base n s.slen)
+    (hi0 : 0 ≤ i.toInt) (hin : i.toInt < n.toInt) :
+    0 ≤ (base + i).toInt ∧
+    (base + i).toInt < s.slen.toInt ∧
+    checkedIndex s (base + i) = some (uncheckedIndex s (base + i)) :=
+  FermixFormal.FCoreBCE.dominated_guard_bce_index_equiv s base n i hguard hi0 hin
+
+example {α : Type} (s : Slice α) (base n : I64)
+    (hguard : DominatedLoopGuard base n s.slen) :
+    evalCheckedLoop s base n = some (evalUncheckedLoop s base n) :=
+  FermixFormal.FCoreBCE.dominated_guard_bce_loop_equiv s base n hguard
+
+example {α : Type} (s : Slice α) (base n : I64)
+    (hpass : EarlyExitRejects base n s.slen = false) :
+    evalCheckedLoop s base n = some (evalUncheckedLoop s base n) :=
+  FermixFormal.FCoreBCE.early_exit_guard_implies_bce s base n hpass
+
+example (m : CoreModule) (p : BceProof)
+    (hacc : fcoreCheckBceProof m p = true) :
+    EmitLean.ObligationHolds (emitBceUpperObligation m p) ∧
+    ∀ ρ : VarId → I64, EmitLean.EnvSatisfies m.facts ρ →
+      0 ≤ (ρ p.idxVar).toInt ∧ (ρ p.idxVar).toInt < (ρ p.lenVar).toInt :=
+  FermixFormal.FCoreBCE.fcore_bce_implies_lean_obligation m p hacc
+
+example (m : CoreModule) (hall : m.bceProofs.all (fcoreCheckBceProof m) = true) :
+    ∀ p ∈ m.bceProofs,
+      c23ElidesBoundsCheck m p = true ∧
+      EmitLean.ObligationHolds (emitBceUpperObligation m p) ∧
+      ∀ ρ : VarId → I64, EmitLean.EnvSatisfies m.facts ρ →
+        0 ≤ (ρ p.idxVar).toInt ∧ (ρ p.idxVar).toInt < (ρ p.lenVar).toInt :=
+  FermixFormal.FCoreBCE.fcore_module_all_bce_consistent m hall
+
+example (s : GStmt) : ghostFree (eraseGhost s) = true :=
+  FermixFormal.FCoreBCE.erase_ghost_is_ghost_free s
+
+example (s : GStmt) : eraseGhost (eraseGhost s) = eraseGhost s :=
+  FermixFormal.FCoreBCE.erase_ghost_idempotent s
+
+example (k : Nat) (s : GStmt) (σ : RStore) (γ : GStore) :
+    (evalGStmt k σ γ s).map Prod.fst = evalRuntime k σ (eraseGhost s) :=
+  FermixFormal.FCoreBCE.ghost_erasure_zero_byte_sound k s σ γ
+
+example (k : Nat) (s : GStmt) (σ : RStore) (γ1 γ2 : GStore) :
+    (evalGStmt k σ γ1 s).map Prod.fst = (evalGStmt k σ γ2 (eraseGhost s)).map Prod.fst :=
+  FermixFormal.FCoreBCE.erase_ghost_preserves_evalGStmt k s σ γ1 γ2
+
+example :
+    fcoreCheckBceProof
+      { facts := [⟨0, Interval.range 0 15⟩, ⟨1, Interval.const 16⟩],
+        bceProofs := [⟨0, 0, 1, Interval.range 0 15, Interval.const 16⟩] }
+      ⟨0, 0, 1, Interval.range 0 15, Interval.const 16⟩ = true := by decide
+
+end SpecCheck.FCoreBCE

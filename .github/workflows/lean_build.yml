@@ -164,6 +164,7 @@ jobs:
             FermixFormal.Closures \
             FermixFormal.OsKernel \
             FermixFormal.PackageDeps \
+            FermixFormal.FCoreBCE \
             FermixFormal.Basic \
             FermixFormalCore \
             Solution \

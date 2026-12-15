@@ -42,6 +42,7 @@ project:
     - "FermixFormal/Closures.lean"
     - "FermixFormal/OsKernel.lean"
     - "FermixFormal/PackageDeps.lean"
+    - "FermixFormal/FCoreBCE.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
