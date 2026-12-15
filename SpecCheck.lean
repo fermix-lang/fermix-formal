@@ -290,6 +290,67 @@ example {v : VWT} (hv : VWTValid v) (hd : v.hasDestructor = true) :
 example : ABICompatibleEvolution exampleVWTv1 exampleVWTv2 [0, 1] :=
   FermixFormal.ResilientABI.vwt_reorder_and_add_field_safe
 
+example : VWT_V1_MAGIC = 0x464D5831 := rfl
+example : minVwtSize = 48 := rfl
+example : FERMIX_VWT_FLAG_TRIVIAL = 1 := rfl
+
+example (hdr : VwtHeader) :
+    vwtCompatible hdr = true ↔
+      hdr.magic = VWT_V1_MAGIC ∧
+      hdr.vwt_size ≥ minVwtSize ∧
+      incompatFlags hdr.flags = 0 :=
+  FermixFormal.ResilientABI.vwt_compat_load_safe hdr
+
+example (hdr : VwtHeader) (hIncompat : incompatFlags hdr.flags ≠ 0) :
+    vwtCompatible hdr = false :=
+  FermixFormal.ResilientABI.vwt_incompat_flag_rejected hdr hIncompat
+
+example (hdr : VwtHeader) (hHigh : 65536 ≤ hdr.flags) :
+    vwtCompatible hdr = false :=
+  FermixFormal.ResilientABI.vwt_incompat_high_bit_rejected hdr hHigh
+
+example (size align : Nat) : size ≤ alignUp size align :=
+  FermixFormal.ResilientABI.alignUp_ge size align
+
+example (size align : Nat) (hpos : 0 < align) : align ∣ alignUp size align :=
+  FermixFormal.ResilientABI.alignUp_dvd size align hpos
+
+example (hdr : VwtHeader) (bytes : List Nat) (htriv : hasTrivialFlag hdr = true) :
+    vwtBulkCopyDrop hdr bytes = { dst := bytes, dropCalls := 0 } :=
+  FermixFormal.ResilientABI.trivial_vwt_bitwise_drop_equiv hdr bytes htriv
+
+example (oldKind newKind : TypeEvolutionKind) :
+    evolutionCompatible oldKind newKind = true ↔ oldKind = newKind :=
+  FermixFormal.ResilientABI.born_frozen_immutable oldKind newKind
+
+example : evolutionCompatible .frozen .frozen = true :=
+  FermixFormal.ResilientABI.born_frozen_preserved
+
+example : evolutionCompatible .resilient .resilient = true :=
+  FermixFormal.ResilientABI.born_resilient_preserved
+
+example : evolutionCompatible .frozen .resilient = false :=
+  FermixFormal.ResilientABI.born_frozen_to_resilient_rejected
+
+example : evolutionCompatible .resilient .frozen = false :=
+  FermixFormal.ResilientABI.born_resilient_to_frozen_rejected
+
+example (params : List AbiParam) :
+    assignAbiSlots (eraseZstParams params) = assignAbiSlots params :=
+  FermixFormal.ResilientABI.zst_register_erasure_preserves_abi_slots params
+
+example {T E : Type} (r : ResultTaggedUnion T E) :
+    (r.is_ok = 1 → readOkPayload r = some r.okPayload ∧ readErrPayload r = none) ∧
+    (r.is_ok = 0 → readOkPayload r = none ∧ readErrPayload r = some r.errPayload) ∧
+    ¬ ((readOkPayload r).isSome = true ∧ (readErrPayload r).isSome = true) :=
+  FermixFormal.ResilientABI.no_unwind_result_union_disjoint r
+
+example (c : FmxClosure) (t : Nat) (hStd : c.fnPtrBytes = 8 ∧ c.ctxPtrBytes = 8) :
+    fmxClosureSize c = 16 ∧
+    (closureValidAt c t → ¬ closureEscapesAt c t) ∧
+    (closureEscapesAt c t → ¬ closureValidAt c t) :=
+  FermixFormal.ResilientABI.thick_closure_pair_non_escaping c t hStd
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/

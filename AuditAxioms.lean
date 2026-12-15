@@ -66,6 +66,21 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.ResilientABI.vwt_evolution_field_access_safe
 #print axioms FermixFormal.ResilientABI.vwt_evolution_destructor_safe
 #print axioms FermixFormal.ResilientABI.vwt_reorder_and_add_field_safe
+#print axioms FermixFormal.ResilientABI.vwt_compat_load_safe
+#print axioms FermixFormal.ResilientABI.vwt_incompat_flag_rejected
+#print axioms FermixFormal.ResilientABI.vwt_incompat_high_bit_rejected
+#print axioms FermixFormal.ResilientABI.alignUp_ge
+#print axioms FermixFormal.ResilientABI.alignUp_dvd
+#print axioms FermixFormal.ResilientABI.trivial_vwt_bitwise_drop_equiv
+#print axioms FermixFormal.ResilientABI.born_frozen_immutable
+#print axioms FermixFormal.ResilientABI.born_frozen_preserved
+#print axioms FermixFormal.ResilientABI.born_resilient_preserved
+#print axioms FermixFormal.ResilientABI.born_frozen_to_resilient_rejected
+#print axioms FermixFormal.ResilientABI.born_resilient_to_frozen_rejected
+#print axioms FermixFormal.ResilientABI.assignAbiSlotsAux_erase
+#print axioms FermixFormal.ResilientABI.zst_register_erasure_preserves_abi_slots
+#print axioms FermixFormal.ResilientABI.no_unwind_result_union_disjoint
+#print axioms FermixFormal.ResilientABI.thick_closure_pair_non_escaping
 
 -- FermixFormal.EmitLean
 #print axioms FermixFormal.EmitLean.emit_lean_discharge_sound
