@@ -8,6 +8,7 @@ Standalone executable wrapper around `FermixFormal.TranslationValidator`:
 - `fmx-tv-v1`: `validateWitness` (`defer` / `errdefer` / `@builtin` / `sinkReinit`)
 - `fmx-tv-v2` (`kind: "drop"`): `validateDropWitness` (automatic `_fmx_drop_<x>` drop-flag lowering)
 - `fmx-tv-v2` (`kind: "bce"`): `validateBceWitness` (interval-guarded bounds-check elimination)
+- `fmx-tv-v2` (`kind: "cursor-bce"`): `validateCursorBceWitness` (dynamic cursor-guard BCE & fixed-width LE/wildcopy intrinsics)
 
 Kept outside `FermixFormalCore` so `Lean.Data.Json` and `IO` never enter the zero-axiom
 kernel library.
@@ -233,10 +234,51 @@ partial def decodeBceCoreStmt (j : Json) : Except String BceCoreStmt := do
   | other =>
       throw s!"unknown BceCoreStmt op: '{other}'"
 
+def decodeCursorAccessOp (s : String) : Except String CursorAccessOp :=
+  match s with
+  | "idx" => pure .idx
+  | "load_u16_le" => pure .loadU16Le
+  | "load_u32_le" => pure .loadU32Le
+  | "load_u64_le" => pure .loadU64Le
+  | "copy_8" => pure .copy8
+  | "copy_16" => pure .copy16
+  | other => throw s!"unknown cursor-bce op: '{other}'"
+
+def encodeCursorAccessOp : CursorAccessOp → String
+  | .idx => "idx"
+  | .loadU16Le => "load_u16_le"
+  | .loadU32Le => "load_u32_le"
+  | .loadU64Le => "load_u64_le"
+  | .copy8 => "copy_8"
+  | .copy16 => "copy_16"
+
+def decodeCursorGuardSpec (j : Json) : Except String CursorGuardSpec := do
+  let pos ← getNatField j "pos"
+  let margin ← getNatField j "margin"
+  let len ← getNatField j "len"
+  pure { pos, margin, len }
+
+def decodeCursorAccessSpec (j : Json) : Except String CursorAccessSpec := do
+  let opStr ← getStrField j "op"
+  let op ← decodeCursorAccessOp opStr
+  let offset ← getNatField j "offset"
+  let width ← getNatField j "width"
+  let elided ← getBoolField j "elided"
+  pure { op, offset, width, elided }
+
+def decodeCursorAccessList (j : Json) : Except String (List CursorAccessSpec) := do
+  let arr ← j.getArr?
+  let mut out : List CursorAccessSpec := []
+  for item in arr do
+    let spec ← decodeCursorAccessSpec item
+    out := out ++ [spec]
+  pure out
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
   | v2Bce (name : String) (surface : BceSurfStmt) (lowered : BceCoreStmt)
+  | v2CursorBce (name : String) (guard : CursorGuardSpec) (accesses : List CursorAccessSpec)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -245,9 +287,9 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     match root.getObjVal? "name" with
     | .ok v => (v.getStr?).toOption.getD "<unnamed>"
     | .error _ => "<unnamed>"
-  let surfJson ← getField root "surface"
-  let coreJson ← getField root "lowered"
   if schema == schemaVersion then
+    let surfJson ← getField root "surface"
+    let coreJson ← getField root "lowered"
     let surface ← decodeSurfStmt surfJson
     let lowered ← decodeCoreStmt coreJson
     pure (.v1 name surface lowered)
@@ -255,15 +297,23 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     let kind ← getStrField root "kind"
     match kind with
     | "drop" =>
+        let surfJson ← getField root "surface"
+        let coreJson ← getField root "lowered"
         let surface ← decodeDropSurfStmt surfJson
         let lowered ← decodeDropCoreStmt coreJson
         pure (.v2Drop name surface lowered)
     | "bce" =>
+        let surfJson ← getField root "surface"
+        let coreJson ← getField root "lowered"
         let surface ← decodeBceSurfStmt surfJson
         let lowered ← decodeBceCoreStmt coreJson
         pure (.v2Bce name surface lowered)
+    | "cursor-bce" =>
+        let guard ← decodeCursorGuardSpec (← getField root "guard")
+        let accesses ← decodeCursorAccessList (← getField root "accesses")
+        pure (.v2CursorBce name guard accesses)
     | other =>
-        throw s!"unsupported fmx-tv-v2 kind '{other}' (expected 'drop' or 'bce')"
+        throw s!"unsupported fmx-tv-v2 kind '{other}' (expected 'drop', 'bce', or 'cursor-bce')"
   else
     throw s!"unsupported schema '{schema}' (expected '{schemaVersion}' or '{schemaVersionV2}')"
 
@@ -372,12 +422,69 @@ def encodeBceVerdict (name : String) (res : BceValidationResult) (expected : Bce
         ("actual", encodeBceResult act)
       ]
 
+
+def encodeCursorGuard (g : CursorGuardSpec) : Json :=
+  Json.mkObj [
+    ("pos", Json.num g.pos),
+    ("margin", Json.num g.margin),
+    ("len", Json.num g.len)
+  ]
+
+def encodeCursorBceFailure : CursorBceFailure → Json
+  | .widthMismatch index op expected actual =>
+      Json.mkObj [
+        ("reason", Json.str "widthMismatch"),
+        ("index", Json.num index),
+        ("op", Json.str (encodeCursorAccessOp op)),
+        ("expectedWidth", Json.num expected),
+        ("actualWidth", Json.num actual)
+      ]
+  | .guardViolated index pos margin len =>
+      Json.mkObj [
+        ("reason", Json.str "guardViolated"),
+        ("index", Json.num index),
+        ("pos", Json.num pos),
+        ("margin", Json.num margin),
+        ("len", Json.num len)
+      ]
+  | .offsetOutOfMargin index offset width margin =>
+      Json.mkObj [
+        ("reason", Json.str "offsetOutOfMargin"),
+        ("index", Json.num index),
+        ("offset", Json.num offset),
+        ("width", Json.num width),
+        ("margin", Json.num margin)
+      ]
+
+def encodeCursorBceVerdict (name : String) (g : CursorGuardSpec) (accessCount : Nat)
+    (res : CursorBceValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV2),
+        ("kind", Json.str "cursor-bce"),
+        ("name", Json.str name),
+        ("status", Json.str "PASS"),
+        ("guard", encodeCursorGuard g),
+        ("accessCount", Json.num accessCount)
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV2),
+        ("kind", Json.str "cursor-bce"),
+        ("name", Json.str name),
+        ("status", Json.str "FAIL"),
+        ("guard", encodeCursorGuard g),
+        ("failure", encodeCursorBceFailure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
   | v1 (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (surface : DropSurfStmt) (lowered : DropCoreStmt)
   | v2Bce (surface : BceSurfStmt) (lowered : BceCoreStmt)
+  | v2CursorBce (guard : CursorGuardSpec) (accesses : List CursorAccessSpec)
 
 structure SelfTestCase where
   name : String
@@ -389,6 +496,7 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v1 surf core => (validateWitness surf core).isOk
   | .v2Drop surf core => (validateDropWitness surf core).isOk
   | .v2Bce surf core => (validateBceWitness surf core).isOk
+  | .v2CursorBce guard accesses => (validateCursorBceWitness guard accesses).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -496,7 +604,29 @@ def selfTestCases : List SelfTestCase :=
     { name := "neg_v2_bce_unguarded_oob_loop", expectPass := false,
       payload := .v2Bce (.checkedLoop 4 3) (.uncheckedLoop 4) },
     { name := "neg_v2_bce_elided_guard_oob_loop", expectPass := false,
-      payload := .v2Bce (.ifBoundLeLen 4 3 (.checkedLoop 4 3)) (.uncheckedLoop 4) }
+      payload := .v2Bce (.ifBoundLeLen 4 3 (.checkedLoop 4 3)) (.uncheckedLoop 4) },
+    -- v2 Cursor-BCE Positive cases: must PASS
+    { name := "pos_v2_cursor_bce_all_intrinsics", expectPass := true,
+      payload := .v2CursorBce { pos := 0, margin := 16, len := 64 }
+        [ { op := .idx, offset := 0, width := 1, elided := true },
+          { op := .loadU16Le, offset := 2, width := 2, elided := true },
+          { op := .loadU32Le, offset := 4, width := 4, elided := true },
+          { op := .loadU64Le, offset := 8, width := 8, elided := true },
+          { op := .copy8, offset := 0, width := 8, elided := true },
+          { op := .copy16, offset := 0, width := 16, elided := true } ] },
+    { name := "pos_v2_cursor_bce_non_elided_safe", expectPass := true,
+      payload := .v2CursorBce { pos := 60, margin := 16, len := 64 }
+        [ { op := .loadU64Le, offset := 20, width := 8, elided := false } ] },
+    -- v2 Cursor-BCE Negative cases: must FAIL
+    { name := "neg_v2_cursor_bce_oob_load_u64_le", expectPass := false,
+      payload := .v2CursorBce { pos := 0, margin := 16, len := 64 }
+        [ { op := .loadU64Le, offset := 10, width := 8, elided := true } ] },
+    { name := "neg_v2_cursor_bce_violated_guard", expectPass := false,
+      payload := .v2CursorBce { pos := 56, margin := 16, len := 64 }
+        [ { op := .loadU64Le, offset := 0, width := 8, elided := true } ] },
+    { name := "neg_v2_cursor_bce_width_mismatch", expectPass := false,
+      payload := .v2CursorBce { pos := 0, margin := 16, len := 64 }
+        [ { op := .loadU64Le, offset := 0, width := 4, elided := true } ] }
   ]
 
 def runSelfTest : IO UInt32 := do
@@ -558,13 +688,20 @@ def runCheck (path : String) : IO UInt32 := do
       match res with
       | .ok => pure 0
       | .mismatch _ _ => pure 1
+  | .ok (.v2CursorBce name guard accesses) =>
+      let res := validateCursorBceWitness guard accesses
+      let verdictJson := encodeCursorBceVerdict name guard accesses.length res
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
 
 def printUsage : IO Unit := do
   IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2)"
   IO.println ""
   IO.println "Usage:"
   IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2)"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1 or fmx-tv-v2 (drop/bce) JSON witness file"
+  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1 or fmx-tv-v2 (drop/bce/cursor-bce) JSON witness file"
   IO.println "  lake exe fmx-tv --help                  Show this help message"
 
 end FermixFormal.TvCli
