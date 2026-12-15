@@ -59,6 +59,7 @@ Verification layers in CI:
 | [FermixFormal/Closures.lean](FermixFormal/Closures.lean) | Non-escaping lexical closures (`fermix#35` E2) | `closure_cannot_escape_captured_scope`, `closure_captures_respect_exclusivity` |
 | [FermixFormal/OsKernel.lean](FermixFormal/OsKernel.lean) | `fermix-os` kernel subsystems (`vmm.fmx`, `spsc.fmx`, `pmm.fmx`) | `vmm_wx_invariant`, `vmm_rwx_rejected`, `spsc_mask_in_bounds`, `spsc_push_preserves_bound`, `spsc_pop_preserves_bound`, `pmm_alloc_disjoint` |
 | [FermixFormal/PackageDeps.lean](FermixFormal/PackageDeps.lean) | Package dependency DAG acyclicity, 40/64-char SHA lockfile pinning, and supply-chain capability confinement | `dep_graph_acyclic`, `supply_chain_cap_confinement`, `zero_cap_dep_cannot_exfiltrate`, `transitive_deps_sha_pinned`, `ambient_dep_poisoning_witness` |
+| [FermixFormal/FCoreBCE.lean](FermixFormal/FCoreBCE.lean) | Stage-1 F-Core bulk-slice bounds, dominated-guard BCE, unified F-Core IR consistency & zero-byte ghost erasure (`fermix#85`, `fermix#93`) | `bulk_slice_guard_overflow_free`, `naive_bulk_slice_wraparound_witness_u64`, `naive_bulk_slice_wraparound_witness_i64`, `dominated_guard_bce_loop_equiv`, `early_exit_guard_implies_bce`, `fcore_bce_implies_lean_obligation`, `ghost_erasure_zero_byte_sound` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

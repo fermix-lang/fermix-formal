@@ -52,6 +52,7 @@
 | [FermixFormal/Closures.lean](FermixFormal/Closures.lean) | 非逃逸词法闭包（`fermix#35` E2） | `closure_cannot_escape_captured_scope`、`closure_captures_respect_exclusivity` |
 | [FermixFormal/OsKernel.lean](FermixFormal/OsKernel.lean) | `fermix-os` 核心内核子系统（`vmm.fmx`、`spsc.fmx`、`pmm.fmx`） | `vmm_wx_invariant`、`vmm_rwx_rejected`、`spsc_mask_in_bounds`、`spsc_push_preserves_bound`、`spsc_pop_preserves_bound`、`pmm_alloc_disjoint` |
 | [FermixFormal/PackageDeps.lean](FermixFormal/PackageDeps.lean) | 包依赖图 DAG 无环性、40/64 位 SHA 锁文件固定与传递性供应链能力隔离 | `dep_graph_acyclic`、`supply_chain_cap_confinement`、`zero_cap_dep_cannot_exfiltrate`、`transitive_deps_sha_pinned`、`ambient_dep_poisoning_witness` |
+| [FermixFormal/FCoreBCE.lean](FermixFormal/FCoreBCE.lean) | Stage-1 F-Core 批量切片防溢出检查、支配守卫 BCE、统一 F-Core IR 后端一致性与零字节 ghost/observe 擦除（`fermix#85`、`fermix#93`） | `bulk_slice_guard_overflow_free`、`naive_bulk_slice_wraparound_witness_u64`、`naive_bulk_slice_wraparound_witness_i64`、`dominated_guard_bce_loop_equiv`、`early_exit_guard_implies_bce`、`fcore_bce_implies_lean_obligation`、`ghost_erasure_zero_byte_sound` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---

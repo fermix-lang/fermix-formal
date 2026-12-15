@@ -138,3 +138,18 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.PackageDeps.zero_cap_dep_cannot_exfiltrate
 #print axioms FermixFormal.PackageDeps.transitive_deps_sha_pinned
 #print axioms FermixFormal.PackageDeps.ambient_dep_poisoning_witness
+
+-- FermixFormal.FCoreBCE
+#print axioms FermixFormal.FCoreBCE.bulk_slice_guard_overflow_free
+#print axioms FermixFormal.FCoreBCE.naive_bulk_slice_wraparound_witness_u64
+#print axioms FermixFormal.FCoreBCE.naive_bulk_slice_wraparound_witness_i64
+#print axioms FermixFormal.FCoreBCE.early_exit_false_iff_dominated_guard
+#print axioms FermixFormal.FCoreBCE.dominated_guard_bce_index_equiv
+#print axioms FermixFormal.FCoreBCE.dominated_guard_bce_loop_equiv
+#print axioms FermixFormal.FCoreBCE.early_exit_guard_implies_bce
+#print axioms FermixFormal.FCoreBCE.fcore_bce_implies_lean_obligation
+#print axioms FermixFormal.FCoreBCE.fcore_module_all_bce_consistent
+#print axioms FermixFormal.FCoreBCE.erase_ghost_is_ghost_free
+#print axioms FermixFormal.FCoreBCE.erase_ghost_idempotent
+#print axioms FermixFormal.FCoreBCE.ghost_erasure_zero_byte_sound
+#print axioms FermixFormal.FCoreBCE.erase_ghost_preserves_evalGStmt
