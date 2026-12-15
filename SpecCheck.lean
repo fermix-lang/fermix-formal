@@ -878,3 +878,166 @@ example :
   decide
 
 end SpecCheck.VerifiedDropBceLowering
+
+/-! ## FermixFormal.DynamicCursorBce -/
+namespace SpecCheck.DynamicCursorBce
+
+open FermixFormal.DynamicCursorBce
+
+example (pos margin len : Nat) : CursorGuard pos margin len = (pos + margin ≤ len) := rfl
+example (ip srcLen op dstLen : Nat) :
+    Lz4HotLoopGuard ip srcLen op dstLen = (ip + 16 ≤ srcLen ∧ op + 32 ≤ dstLen) := rfl
+
+example (pos K len c : Nat) (hguard : CursorGuard pos K len) (hc : c < K) :
+    pos + c < len :=
+  FermixFormal.DynamicCursorBce.cursor_guard_offset_in_bounds pos K len c hguard hc
+
+example (buf : List UInt8) (pos K c : Nat)
+    (hguard : CursorGuard pos K buf.length) (hc : c < K) :
+    checkedReadByte buf (pos + c) = some (uncheckedReadByte buf (pos + c)) :=
+  FermixFormal.DynamicCursorBce.cursor_guard_bce_read_equiv buf pos K c hguard hc
+
+example (pos K len step : Nat) (hguard : CursorGuard pos K len) (hstep : step ≤ K) :
+    CursorGuard (pos + step) (K - step) len :=
+  FermixFormal.DynamicCursorBce.cursor_guard_advance_preserves pos K len step hguard hstep
+
+example (pos K len step c : Nat)
+    (hguard : CursorGuard pos K len) (hstep : step ≤ K) (hc : c < K - step) :
+    (pos + step) + c < len :=
+  FermixFormal.DynamicCursorBce.cursor_guard_advance_offset_in_bounds pos K len step c hguard hstep hc
+
+example (off width len : Nat) (h : off + width ≤ len) :
+    ∀ j < width, off + j < len :=
+  FermixFormal.DynamicCursorBce.fixed_width_load_bytes_in_bounds off width len h
+
+example (buf : List UInt8) (off width : Nat) :
+    uncheckedLoadLeNat buf off width < 2 ^ (8 * width) :=
+  FermixFormal.DynamicCursorBce.uncheckedLoadLeNat_lt_pow buf off width
+
+example (buf : List UInt8) (off width : Nat) (h : off + width ≤ buf.length) :
+    checkedLoadLeNat buf off width = some (uncheckedLoadLeNat buf off width) :=
+  FermixFormal.DynamicCursorBce.checked_load_le_eq_unchecked buf off width h
+
+example (buf : List UInt8) (off : Nat) (h : off + 2 ≤ buf.length) :
+    (∀ j < 2, off + j < buf.length) ∧
+    checkedLoadU16Le buf off = some (uncheckedLoadU16Le buf off) ∧
+    uncheckedLoadLeNat buf off 2 < 2 ^ 16 :=
+  FermixFormal.DynamicCursorBce.load_u16_le_sound buf off h
+
+example (buf : List UInt8) (off : Nat) (h : off + 4 ≤ buf.length) :
+    (∀ j < 4, off + j < buf.length) ∧
+    checkedLoadU32Le buf off = some (uncheckedLoadU32Le buf off) ∧
+    uncheckedLoadLeNat buf off 4 < 2 ^ 32 :=
+  FermixFormal.DynamicCursorBce.load_u32_le_sound buf off h
+
+example (buf : List UInt8) (off : Nat) (h : off + 8 ≤ buf.length) :
+    (∀ j < 8, off + j < buf.length) ∧
+    checkedLoadU64Le buf off = some (uncheckedLoadU64Le buf off) ∧
+    uncheckedLoadLeNat buf off 8 < 2 ^ 64 :=
+  FermixFormal.DynamicCursorBce.load_u64_le_sound buf off h
+
+example (srcOff dstOff width srcLen dstLen : Nat)
+    (hsrc : srcOff + width ≤ srcLen) (hdst : dstOff + width ≤ dstLen) :
+    ∀ j < width, srcOff + j < srcLen ∧ dstOff + j < dstLen :=
+  FermixFormal.DynamicCursorBce.wildcopy_bytes_in_bounds srcOff dstOff width srcLen dstLen hsrc hdst
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff width : Nat) :
+    (uncheckedWildcopy src srcOff dst dstOff width).length = dst.length :=
+  FermixFormal.DynamicCursorBce.uncheckedWildcopy_length src srcOff dst dstOff width
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff width : Nat)
+    (hsrc : srcOff + width ≤ src.length) (hdst : dstOff + width ≤ dst.length) :
+    checkedWildcopy src srcOff dst dstOff width =
+      some (uncheckedWildcopy src srcOff dst dstOff width) :=
+  FermixFormal.DynamicCursorBce.checked_wildcopy_eq_unchecked src srcOff dst dstOff width hsrc hdst
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff width i : Nat)
+    (hout : i < dstOff ∨ dstOff + width ≤ i) :
+    (uncheckedWildcopy src srcOff dst dstOff width)[i]? = dst[i]? :=
+  FermixFormal.DynamicCursorBce.wildcopy_preserves_outside src srcOff dst dstOff width i hout
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff width j : Nat)
+    (hsrc : srcOff + width ≤ src.length) (hdst : dstOff + width ≤ dst.length) (hj : j < width) :
+    (uncheckedWildcopy src srcOff dst dstOff width)[dstOff + j]? = src[srcOff + j]? :=
+  FermixFormal.DynamicCursorBce.wildcopy_writes_window src srcOff dst dstOff width j hsrc hdst hj
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff : Nat)
+    (hsrc : srcOff + 8 ≤ src.length) (hdst : dstOff + 8 ≤ dst.length) :
+    (∀ j < 8, srcOff + j < src.length ∧ dstOff + j < dst.length) ∧
+    checkedCopy8 src srcOff dst dstOff = some (uncheckedCopy8 src srcOff dst dstOff) ∧
+    (uncheckedCopy8 src srcOff dst dstOff).length = dst.length ∧
+    (∀ j < 8, (uncheckedCopy8 src srcOff dst dstOff)[dstOff + j]? = src[srcOff + j]?) ∧
+    (∀ i, (i < dstOff ∨ dstOff + 8 ≤ i) →
+      (uncheckedCopy8 src srcOff dst dstOff)[i]? = dst[i]?) :=
+  FermixFormal.DynamicCursorBce.copy_8_sound src srcOff dst dstOff hsrc hdst
+
+example (src : List UInt8) (srcOff : Nat) (dst : List UInt8) (dstOff : Nat)
+    (hsrc : srcOff + 16 ≤ src.length) (hdst : dstOff + 16 ≤ dst.length) :
+    (∀ j < 16, srcOff + j < src.length ∧ dstOff + j < dst.length) ∧
+    checkedCopy16 src srcOff dst dstOff = some (uncheckedCopy16 src srcOff dst dstOff) ∧
+    (uncheckedCopy16 src srcOff dst dstOff).length = dst.length ∧
+    (∀ j < 16, (uncheckedCopy16 src srcOff dst dstOff)[dstOff + j]? = src[srcOff + j]?) ∧
+    (∀ i, (i < dstOff ∨ dstOff + 16 ≤ i) →
+      (uncheckedCopy16 src srcOff dst dstOff)[i]? = dst[i]?) :=
+  FermixFormal.DynamicCursorBce.copy_16_sound src srcOff dst dstOff hsrc hdst
+
+example (src dst : List UInt8) (ip op : Nat)
+    (h : Lz4HotLoopGuard ip src.length op dst.length) :
+    (∀ c < 16, checkedReadByte src (ip + c) = some (uncheckedReadByte src (ip + c))) ∧
+    (∀ c ≤ 14, checkedLoadU16Le src (ip + c) = some (uncheckedLoadU16Le src (ip + c))) ∧
+    (∀ c ≤ 12, checkedLoadU32Le src (ip + c) = some (uncheckedLoadU32Le src (ip + c))) ∧
+    (∀ c ≤ 8, checkedLoadU64Le src (ip + c) = some (uncheckedLoadU64Le src (ip + c))) ∧
+    (∀ d ≤ 24, checkedCopy8 src ip dst (op + d) = some (uncheckedCopy8 src ip dst (op + d))) ∧
+    (∀ d ≤ 16, checkedCopy16 src ip dst (op + d) = some (uncheckedCopy16 src ip dst (op + d))) :=
+  FermixFormal.DynamicCursorBce.lz4_hot_loop_discharges_all_intrinsics src dst ip op h
+
+example :
+    let buf : List UInt8 := [10, 20, 30]
+    let pos : Nat := 2
+    let K : Nat := 2
+    let c : Nat := 1
+    pos + K > buf.length ∧
+    c < K ∧
+    pos + c ≥ buf.length ∧
+    checkedReadByte buf (pos + c) = none ∧
+    checkedReadByte buf (pos + c) ≠ some (uncheckedReadByte buf (pos + c)) :=
+  FermixFormal.DynamicCursorBce.cursor_guard_violated_oob_witness
+
+example :
+    let buf : List UInt8 := [10, 20, 30]
+    let pos : Nat := 1
+    let K : Nat := 2
+    let c : Nat := 2
+    CursorGuard pos K buf.length ∧
+    c ≥ K ∧
+    pos + c ≥ buf.length ∧
+    checkedReadByte buf (pos + c) = none ∧
+    checkedReadByte buf (pos + c) ≠ some (uncheckedReadByte buf (pos + c)) :=
+  FermixFormal.DynamicCursorBce.cursor_offset_exceeds_margin_oob_witness
+
+example :
+    let buf3 : List UInt8 := [1, 2, 3]
+    let buf5 : List UInt8 := [1, 2, 3, 4, 5]
+    let buf9 : List UInt8 := [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    (2 + 2 > buf3.length ∧ checkedLoadU16Le buf3 2 = none) ∧
+    (2 + 4 > buf5.length ∧ checkedLoadU32Le buf5 2 = none) ∧
+    (2 + 8 > buf9.length ∧ checkedLoadU64Le buf9 2 = none) :=
+  FermixFormal.DynamicCursorBce.load_le_violated_guard_oob_witness
+
+example :
+    let b7 : List UInt8 := List.replicate 7 1
+    let b8 : List UInt8 := List.replicate 8 2
+    let b15 : List UInt8 := List.replicate 15 3
+    let b16 : List UInt8 := List.replicate 16 4
+    (0 + 8 > b7.length ∧ checkedCopy8 b7 0 b8 0 = none) ∧
+    (0 + 8 > b7.length ∧ checkedCopy8 b8 0 b7 0 = none) ∧
+    (0 + 16 > b15.length ∧ checkedCopy16 b15 0 b16 0 = none) ∧
+    (0 + 16 > b15.length ∧ checkedCopy16 b16 0 b15 0 = none) :=
+  FermixFormal.DynamicCursorBce.wildcopy_violated_guard_oob_witness
+
+example :
+    checkedLoadU16Le [0x34, 0x12] 0 = some (0x1234 : UInt16) ∧
+    checkedLoadU32Le [0x78, 0x56, 0x34, 0x12] 0 = some (0x12345678 : UInt32) := by
+  decide
+
+end SpecCheck.DynamicCursorBce

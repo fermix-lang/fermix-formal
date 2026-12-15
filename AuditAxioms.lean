@@ -204,3 +204,28 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VerifiedDropBceLowering.bce_guarded_loop_preserves_semantics
 #print axioms FermixFormal.VerifiedDropBceLowering.lowerBce_preserves_semantics
 #print axioms FermixFormal.VerifiedDropBceLowering.bce_unguarded_lowering_unsound_witness
+
+-- FermixFormal.DynamicCursorBce
+#print axioms FermixFormal.DynamicCursorBce.checkedReadByte_eq_some_unchecked
+#print axioms FermixFormal.DynamicCursorBce.cursor_guard_offset_in_bounds
+#print axioms FermixFormal.DynamicCursorBce.cursor_guard_bce_read_equiv
+#print axioms FermixFormal.DynamicCursorBce.cursor_guard_advance_preserves
+#print axioms FermixFormal.DynamicCursorBce.cursor_guard_advance_offset_in_bounds
+#print axioms FermixFormal.DynamicCursorBce.fixed_width_load_bytes_in_bounds
+#print axioms FermixFormal.DynamicCursorBce.uncheckedLoadLeNat_lt_pow
+#print axioms FermixFormal.DynamicCursorBce.checked_load_le_eq_unchecked
+#print axioms FermixFormal.DynamicCursorBce.load_u16_le_sound
+#print axioms FermixFormal.DynamicCursorBce.load_u32_le_sound
+#print axioms FermixFormal.DynamicCursorBce.load_u64_le_sound
+#print axioms FermixFormal.DynamicCursorBce.wildcopy_bytes_in_bounds
+#print axioms FermixFormal.DynamicCursorBce.uncheckedWildcopy_length
+#print axioms FermixFormal.DynamicCursorBce.checked_wildcopy_eq_unchecked
+#print axioms FermixFormal.DynamicCursorBce.wildcopy_preserves_outside
+#print axioms FermixFormal.DynamicCursorBce.wildcopy_writes_window
+#print axioms FermixFormal.DynamicCursorBce.copy_8_sound
+#print axioms FermixFormal.DynamicCursorBce.copy_16_sound
+#print axioms FermixFormal.DynamicCursorBce.lz4_hot_loop_discharges_all_intrinsics
+#print axioms FermixFormal.DynamicCursorBce.cursor_guard_violated_oob_witness
+#print axioms FermixFormal.DynamicCursorBce.cursor_offset_exceeds_margin_oob_witness
+#print axioms FermixFormal.DynamicCursorBce.load_le_violated_guard_oob_witness
+#print axioms FermixFormal.DynamicCursorBce.wildcopy_violated_guard_oob_witness
