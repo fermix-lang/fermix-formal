@@ -54,6 +54,7 @@
 | [FermixFormal/PackageDeps.lean](FermixFormal/PackageDeps.lean) | 包依赖图 DAG 无环性、40/64 位 SHA 锁文件固定与传递性供应链能力隔离 | `dep_graph_acyclic`、`supply_chain_cap_confinement`、`zero_cap_dep_cannot_exfiltrate`、`transitive_deps_sha_pinned`、`ambient_dep_poisoning_witness` |
 | [FermixFormal/FCoreBCE.lean](FermixFormal/FCoreBCE.lean) | Stage-1 F-Core 批量切片防溢出检查、支配守卫 BCE、统一 F-Core IR 后端一致性与零字节 ghost/observe 擦除（`fermix#85`、`fermix#93`） | `bulk_slice_guard_overflow_free`、`naive_bulk_slice_wraparound_witness_u64`、`naive_bulk_slice_wraparound_witness_i64`、`dominated_guard_bce_loop_equiv`、`early_exit_guard_implies_bce`、`fcore_bce_implies_lean_obligation`、`ghost_erasure_zero_byte_sound` |
 | [FermixFormal/VerifiedLowering.lean](FermixFormal/VerifiedLowering.lean) | 第一阶段验证降级与翻译校验（`defer` / `errdefer`、`@builtin`、`sinkReinit`） | `lower_is_defer_free`、`lower_defer_preserves_semantics`、`lower_preserves_builtin_print`、`lower_preserves_sink_reinit`、`lifo_nested_defer_errdefer_retErr`、`lifo_nested_defer_errdefer_retOk`、`regression_defer_inline_builtin_print`、`regression_defer_block_matches_inline_builtin_print`、`regression_errdefer_only_on_err`、反例 `buggy_drop_builtin_defer_unsound_witness` |
+| [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | 第二阶段可执行翻译校验器（`fmx-tv`、`fmx-tv-v1`、`fermix#106`） | `validateWitness_sound`、`validateWitness_iff`、`validateWitness_complete_for_ref`、`validateWitness_mismatch_sound`、`validateWitness_rejects_dropped_defer_builtin`、`validateWitness_rejects_swapped_lifo`、`validateWitness_rejects_errdefer_on_retOk`、`validateWitness_rejects_missing_sinkReinit`（可执行 CLI `lake exe fmx-tv` 位于 [TvCli.lean](TvCli.lean)，JSON 见证规范见 [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)） |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---
@@ -70,6 +71,7 @@ lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
 lake build Challenge
 python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
 lake env leanchecker FermixFormalCore
+lake exe fmx-tv --self-test
 ```
 
 ## 开源协议

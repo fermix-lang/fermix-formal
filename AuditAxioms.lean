@@ -167,3 +167,14 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VerifiedLowering.regression_defer_block_matches_inline_builtin_print
 #print axioms FermixFormal.VerifiedLowering.regression_errdefer_only_on_err
 #print axioms FermixFormal.VerifiedLowering.buggy_drop_builtin_defer_unsound_witness
+
+-- FermixFormal.TranslationValidator
+#print axioms FermixFormal.TranslationValidator.validateWitness_iff
+#print axioms FermixFormal.TranslationValidator.validateWitness_sound
+#print axioms FermixFormal.TranslationValidator.validateWitness_complete_for_ref
+#print axioms FermixFormal.TranslationValidator.validateWitness_mismatch_sound
+#print axioms FermixFormal.TranslationValidator.validateWitness_rejects_dropped_defer_builtin
+#print axioms FermixFormal.TranslationValidator.validateWitness_rejects_buggy_lower_defer_builtin
+#print axioms FermixFormal.TranslationValidator.validateWitness_rejects_swapped_lifo
+#print axioms FermixFormal.TranslationValidator.validateWitness_rejects_errdefer_on_retOk
+#print axioms FermixFormal.TranslationValidator.validateWitness_rejects_missing_sinkReinit
