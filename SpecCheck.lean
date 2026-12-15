@@ -1214,6 +1214,36 @@ example (w : CoreIrWitness) (h : validateCoreIrWitness w = .ok) :
 example : evalMatchDecisionTree 2 false 1 = .matchedBranch 1 := by decide
 example : evalTryCatchErrorExit [1, 2] true = { errdeferCleanupOrder := [2, 1], returnedErr := true } := by decide
 
+
+example (e : TaggedCoreExpr) (env : BranchEnv) :
+    evalCoreFlat env (eraseBranchKindTags e) = evalTaggedCore env e :=
+  erase_branch_kind_tags_preserves_semantics e env
+
+example (e : SurfBranchExpr) :
+    flattenSurfBranch e = eraseBranchKindTags (lowerSurfToTagged e) :=
+  flatten_eq_erase_tagged e
+
+example (e : SurfBranchExpr) (env : BranchEnv) :
+    evalCoreFlat env (flattenSurfBranch e) = evalSurfBranch env e :=
+  flatten_surf_branch_preserves_semantics e env
+
+example (env : BranchEnv) (cond : Bool) (thenBr elseBr : SurfBranchExpr) :
+    evalCoreFlat env (flattenSurfBranch (.surfIf cond thenBr elseBr)) =
+      evalSurfBranch env (.surfIf cond thenBr elseBr) :=
+  flatten_if_preserves_semantics env cond thenBr elseBr
+
+example (env : BranchEnv) (scrutTag : Nat) (arms : SurfMatchArms)
+    (payload : Int) (fallback : SurfBranchExpr) :
+    evalCoreFlat env (flattenSurfBranch (.surfMatch scrutTag arms payload fallback)) =
+      evalSurfBranch env (.surfMatch scrutTag arms payload fallback) :=
+  flatten_match_preserves_semantics env scrutTag arms payload fallback
+
+example (env : BranchEnv) (isErr : Bool) (okVal errPayload : Int)
+    (errBindVar : Nat) (handler : SurfBranchExpr) :
+    evalCoreFlat env (flattenSurfBranch (.surfCatch isErr okVal errPayload errBindVar handler)) =
+      evalSurfBranch env (.surfCatch isErr okVal errPayload errBindVar handler) :=
+  flatten_catch_preserves_semantics env isErr okVal errPayload errBindVar handler
+
 end SpecCheck.CoreIrLowering
 
 /-! ## `FermixFormal.C23Refinement` -/
@@ -1388,5 +1418,20 @@ example (view : SliceView) (idx : Int)
 
 example : mvsPairCompatible ⟨0, .param .inBorrow⟩ ⟨0, .slice .readSlice⟩ = true ∧
     mvsPairCompatible ⟨0, .param .inoutBorrow⟩ ⟨0, .param .inBorrow⟩ = false := by decide
+
+
+example : flattenByValMaxBytes = 64 := rfl
+
+example (args : List Access) (h : checkPairwiseMvs args = none) :
+    mvsCallValid args :=
+  checkPairwiseMvs_none_implies_mvsCallValid args h
+
+example (fn : BorrowSliceFn) (h : validateBorrowSliceFn fn = .ok) :
+    borrowSliceFnValid fn :=
+  validateBorrowSliceFn_sound fn h
+
+example (w : BorrowSliceWitness) (h : validateBorrowSliceWitness w = .ok) :
+    w.functions ≠ [] ∧ ∀ fn ∈ w.functions, borrowSliceFnValid fn :=
+  validateBorrowSliceWitness_sound w h
 
 end SpecCheck.BorrowSlice

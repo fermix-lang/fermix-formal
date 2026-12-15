@@ -81,6 +81,13 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("neg_v3_c23_unguarded_memcpy_fixed", proc.stdout)
         self.assertIn("neg_v3_c23_uninit_stack_read", proc.stdout)
         self.assertIn("neg_v3_c23_escaping_stack_slot", proc.stdout)
+        # v3 borrow-slice cases
+        self.assertIn("pos_v3_borrow_slice_shared_read_and_flatten_ok", proc.stdout)
+        self.assertIn("neg_v3_borrow_slice_mutated_in_param", proc.stdout)
+        self.assertIn("neg_v3_borrow_slice_inout_in_alias", proc.stdout)
+        self.assertIn("neg_v3_borrow_slice_inout_inout_alias", proc.stdout)
+        self.assertIn("neg_v3_borrow_slice_escaping_slice", proc.stdout)
+        self.assertIn("neg_v3_borrow_slice_flatten_large_byval", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1169,6 +1176,112 @@ class FmxTvCliTests(unittest.TestCase):
             proc10 = run_fmx_tv("--check", str(p10))
             self.assertEqual(proc10.returncode, 2)
             self.assertIn("invalid flatten-audit escape state", proc10.stderr)
+
+
+    def test_check_v3_borrow_slice_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pos_bs = {
+                "schema": "fmx-tv-v3",
+                "kind": "borrow-slice",
+                "source": "examples/borrow_slice_ok.fmx",
+                "functions": [
+                    {
+                        "name": "hot_dot",
+                        "flattenAnnotated": True,
+                        "params": [
+                            {"name": "a", "mode": "in", "sizeBytes": 256, "mutated": False},
+                            {"name": "b", "mode": "in", "sizeBytes": 256, "mutated": False},
+                            {"name": "n", "mode": "byVal", "sizeBytes": 8, "mutated": False},
+                        ],
+                        "callSites": [
+                            {
+                                "callee": "sum_pair",
+                                "args": [
+                                    {"root": 0, "mode": "in"},
+                                    {"root": 0, "mode": "in"},
+                                ],
+                            },
+                            {
+                                "callee": "scan_view",
+                                "args": [
+                                    {"root": 0, "mode": "in"},
+                                    {"root": 0, "mode": "readSlice"},
+                                ],
+                            },
+                        ],
+                        "slices": [
+                            {"name": "win", "root": 0, "kind": "readSlice", "escapesScope": False},
+                        ],
+                    },
+                    {
+                        "name": "cold_helper",
+                        "flattenAnnotated": False,
+                        "params": [
+                            {"name": "big", "mode": "byVal", "sizeBytes": 128, "mutated": False},
+                        ],
+                        "callSites": [],
+                        "slices": [],
+                    },
+                ],
+            }
+            p1 = write_witness(tmp, "pos_v3_borrow_slice.json", pos_bs)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v3")
+            self.assertEqual(v1["kind"], "borrow-slice")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["functionCount"], 2)
+
+            # Negative 1: mutated `in` parameter
+            neg_mut = json.loads(json.dumps(pos_bs))
+            neg_mut["functions"][0]["params"][0]["mutated"] = True
+            p2 = write_witness(tmp, "neg_v3_bs_mut_in.json", neg_mut)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 1)
+            self.assertEqual(json.loads(proc2.stdout)["failure"]["reason"], "mutatedInParam")
+
+            # Negative 2: inout x in aliasing on same root
+            neg_rw = json.loads(json.dumps(pos_bs))
+            neg_rw["functions"][0]["callSites"][0]["args"][0]["mode"] = "inout"
+            p3 = write_witness(tmp, "neg_v3_bs_rw.json", neg_rw)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            self.assertEqual(json.loads(proc3.stdout)["failure"]["reason"], "aliasingConflict")
+
+            # Negative 3: inout x inout aliasing on same root
+            neg_ww = json.loads(json.dumps(pos_bs))
+            neg_ww["functions"][0]["callSites"][0]["args"][0]["mode"] = "inout"
+            neg_ww["functions"][0]["callSites"][0]["args"][1]["mode"] = "inout"
+            p4 = write_witness(tmp, "neg_v3_bs_ww.json", neg_ww)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            self.assertEqual(json.loads(proc4.stdout)["failure"]["reason"], "aliasingConflict")
+
+            # Negative 4: escaping Slice view
+            neg_esc = json.loads(json.dumps(pos_bs))
+            neg_esc["functions"][0]["slices"][0]["escapesScope"] = True
+            p5 = write_witness(tmp, "neg_v3_bs_esc.json", neg_esc)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 1)
+            self.assertEqual(json.loads(proc5.stdout)["failure"]["reason"], "escapingSliceView")
+
+            # Negative 5: @flatten function with byVal parameter > 64 bytes
+            neg_big = json.loads(json.dumps(pos_bs))
+            neg_big["functions"][0]["params"][2]["sizeBytes"] = 128
+            p6 = write_witness(tmp, "neg_v3_bs_flatten_big.json", neg_big)
+            proc6 = run_fmx_tv("--check", str(p6))
+            self.assertEqual(proc6.returncode, 1)
+            self.assertEqual(json.loads(proc6.stdout)["failure"]["reason"], "flattenLargeByVal")
+
+            # Decode error: invalid param mode -> exit code 2
+            bad_mode = json.loads(json.dumps(pos_bs))
+            bad_mode["functions"][0]["params"][0]["mode"] = "moveRef"
+            p7 = write_witness(tmp, "bad_v3_bs_mode.json", bad_mode)
+            proc7 = run_fmx_tv("--check", str(p7))
+            self.assertEqual(proc7.returncode, 2)
+            self.assertIn("invalid borrow-slice param mode", proc7.stderr)
 
 if __name__ == "__main__":
     unittest.main()
