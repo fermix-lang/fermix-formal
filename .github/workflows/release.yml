@@ -1,0 +1,430 @@
+name: Release · Lean 4 Proof Snapshot & Verification Report
+
+run-name: Release · ${{ github.ref_name }} · ${{ github.event_name }}
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_mode:
+        description: Release track ('nightly' for rolling pre-release, 'semver' for immutable milestone tag)
+        required: false
+        type: choice
+        default: nightly
+        options:
+          - nightly
+          - semver
+      tag:
+        description: Release tag (defaults to 'nightly' in nightly mode; required vX.Y.Z when release_mode is 'semver')
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Pinned to the commits validated against Lean v4.36.0 (export format 3.1.0).
+  LEAN4EXPORT_REV: df81913eee5519d5a88ae5b0fd701b5298cc29ab
+  NANODA_REV: 0da9f98feadd3a0a2ef4b3dbcf52a298a6fef929
+
+jobs:
+  verify-and-package:
+    name: Build, Verify & Package Proof Snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release_mode: ${{ steps.meta.outputs.release_mode }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_MODE: ${{ inputs.release_mode }}
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          short_sha="${GH_SHA:0:7}"
+
+          if [ "${EVENT_NAME}" = "push" ] && [ "${GH_REF_TYPE}" = "tag" ]; then
+            mode="semver"
+            tag="${GH_REF_NAME}"
+          else
+            mode="${INPUT_RELEASE_MODE:-nightly}"
+            tag="${INPUT_TAG}"
+            if [ -z "${tag}" ] && [ "${mode}" = "nightly" ]; then
+              tag="nightly"
+            fi
+          fi
+
+          if [ "${mode}" != "semver" ] && [ "${mode}" != "nightly" ]; then
+            echo "::error::Unsupported release_mode '${mode}'. Expected 'semver' or 'nightly'." >&2
+            exit 1
+          fi
+
+          if [ -z "${tag}" ]; then
+            echo "::error::Release tag is required when release_mode is '${mode}'." >&2
+            exit 1
+          fi
+
+          if [ "${mode}" = "semver" ]; then
+            if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::SemVer release tag '${tag}' must match v<major>.<minor>.<patch>." >&2
+              exit 1
+            fi
+          else
+            if [[ ! "${tag}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Nightly release tag '${tag}' contains invalid characters." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "release_mode=${mode}"
+            echo "short_sha=${short_sha}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Secret, SSOT & unit-test guards
+        run: |
+          set -euo pipefail
+          python3 scripts/check_no_secrets.py --tree
+          python3 scripts/verify_ssot.py
+          python3 -m unittest discover -s tests -v
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 5 --retry-connrefused \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          rm -f "$RUNNER_TEMP/elan-init.sh"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Lean & Lake toolchain
+        run: |
+          set -euo pipefail
+          lean --version
+          lake --version
+
+      - name: Lean build (all audited targets & comparators)
+        run: |
+          set -euo pipefail
+          lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
+          lake env lean -D warningAsError=true AuditAxioms.lean
+          lake build Solution
+          lake build Challenge
+
+      - name: Core source gate (no sorry/admit/native_decide/axiom)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          def strip_comments(s: str) -> str:
+              s = re.sub(r"/-.*?-/", "", s, flags=re.S)
+              s = re.sub(r"--[^\n]*", "", s)
+              return s
+
+          core = sorted(pathlib.Path("FermixFormal").glob("*.lean")) + [
+              pathlib.Path("FermixFormalCore.lean"),
+              pathlib.Path("FermixFormal.lean"),
+              pathlib.Path("Solution.lean"),
+              pathlib.Path("SpecCheck.lean"),
+          ]
+          bad = False
+          for f in core:
+              text = strip_comments(f.read_text(encoding="utf-8"))
+              for kw in ("sorry", "admit", "native_decide"):
+                  for m in re.finditer(r"\b" + kw + r"\b", text):
+                      line = text[: m.start()].count("\n") + 1
+                      print(f"::error file={f},line={line}::forbidden `{kw}` in core module")
+                      bad = True
+              if re.search(r"^\s*(private\s+|protected\s+|noncomputable\s+)*axiom\b", text, re.M):
+                  print(f"::error file={f}::core modules must not declare axioms")
+                  bad = True
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Verify root surface, kernel axioms, SpecCheck & bridge oracle
+        run: |
+          set -euo pipefail
+          lake env lean -D warningAsError=true FermixFormal.lean
+          python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice \
+            | tee "$RUNNER_TEMP/axioms-report.txt"
+          lake env lean -D warningAsError=true SpecCheck.lean
+          python3 bridge/verify_bridge.py | tee "$RUNNER_TEMP/bridge-report.txt"
+
+      - name: Kernel replay (leanchecker)
+        run: |
+          set -euo pipefail
+          modules=(
+            FermixFormal.Types
+            FermixFormal.MVS
+            FermixFormal.Interval
+            FermixFormal.Capabilities
+            FermixFormal.Projection
+            FermixFormal.Generics
+            FermixFormal.ResilientABI
+            FermixFormal.EmitLean
+            FermixFormal.CapKernelBridge
+            FermixFormal.Atomics
+            FermixFormal.Closures
+            FermixFormal.OsKernel
+            FermixFormal.PackageDeps
+            FermixFormal.Basic
+            FermixFormalCore
+            Solution
+            SpecCheck
+          )
+          for m in "${modules[@]}"; do
+            echo "::group::leanchecker $m"
+            lake env leanchecker "$m"
+            echo "::endgroup::"
+          done
+          printf '%s\n' "${modules[@]}" > "$RUNNER_TEMP/leanchecker-modules.txt"
+
+      - name: Build lean4export
+        run: |
+          set -euo pipefail
+          git clone https://github.com/leanprover/lean4export.git "$RUNNER_TEMP/lean4export"
+          cd "$RUNNER_TEMP/lean4export"
+          git checkout "$LEAN4EXPORT_REV"
+          cp "$GITHUB_WORKSPACE/lean-toolchain" lean-toolchain
+          lake build
+          echo "LEAN4EXPORT_BIN=$RUNNER_TEMP/lean4export/.lake/build/bin/lean4export" >> "$GITHUB_ENV"
+
+      - name: Build nanoda_lib
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ammkrn/nanoda_lib.git "$RUNNER_TEMP/nanoda_lib"
+          cd "$RUNNER_TEMP/nanoda_lib"
+          git checkout "$NANODA_REV"
+          cargo build --release
+          echo "NANODA_BIN=$RUNNER_TEMP/nanoda_lib/target/release/nanoda_bin" >> "$GITHUB_ENV"
+
+      - name: Export & independent kernel check (nanoda)
+        run: |
+          set -euo pipefail
+          lake env "$LEAN4EXPORT_BIN" FermixFormalCore > "$RUNNER_TEMP/core.export"
+          cat > "$RUNNER_TEMP/nanoda-core.json" <<JSON
+          {
+            "export_file_path": "$RUNNER_TEMP/core.export",
+            "use_stdin": false,
+            "num_threads": 4,
+            "unsafe_permit_all_axioms": true,
+            "unpermitted_axiom_hard_error": false,
+            "nat_extension": true,
+            "string_extension": true
+          }
+          JSON
+          "$NANODA_BIN" "$RUNNER_TEMP/nanoda-core.json" | tee "$RUNNER_TEMP/nanoda-report.txt"
+
+      - name: Package deterministic proof snapshot & verification report
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_MODE: ${{ steps.meta.outputs.release_mode }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          tarball="dist/fermix-formal-proofs-${TAG}.tar.gz"
+          report="dist/verification-report-${TAG}.txt"
+
+          # Deterministic source/proof snapshot archive (commit timestamp + gzip -n).
+          git archive --format=tar --prefix="fermix-formal-proofs-${TAG}/" HEAD \
+            | gzip -n -9 > "${tarball}"
+
+          tarball_sha256="$(sha256sum "${tarball}" | awk '{print $1}')"
+          tarball_bytes="$(wc -c < "${tarball}" | tr -d ' ')"
+          export_sha256="$(sha256sum "$RUNNER_TEMP/core.export" | awk '{print $1}')"
+          export_bytes="$(wc -c < "$RUNNER_TEMP/core.export" | tr -d ' ')"
+          lean_toolchain="$(tr -d '\r\n' < lean-toolchain)"
+          lean_version="$(lean --version)"
+          lake_version="$(lake --version)"
+          commit_date="$(git show -s --format=%cI HEAD)"
+          module_count="$(wc -l < "$RUNNER_TEMP/leanchecker-modules.txt" | tr -d ' ')"
+
+          {
+            echo "Fermix Formal Verification Report"
+            echo "================================="
+            echo "Repository:      ${GH_REPOSITORY}"
+            echo "Release Tag:     ${TAG}"
+            echo "Release Mode:    ${RELEASE_MODE}"
+            echo "Commit SHA:      ${GH_SHA}"
+            echo "Commit Date:     ${commit_date}"
+            echo "Workflow Run:    https://github.com/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
+            echo ""
+            echo "Toolchain"
+            echo "---------"
+            echo "lean-toolchain:  ${lean_toolchain}"
+            echo "lean --version:  ${lean_version}"
+            echo "lake --version:  ${lake_version}"
+            echo ""
+            echo "Snapshot Archive"
+            echo "----------------"
+            echo "Filename:        fermix-formal-proofs-${TAG}.tar.gz"
+            echo "Size (bytes):    ${tarball_bytes}"
+            echo "SHA-256:         ${tarball_sha256}"
+            echo ""
+            echo "Verification Gates"
+            echo "------------------"
+            echo "- Secret & layout gate (scripts/check_no_secrets.py --tree): PASS"
+            echo "- SSOT invariant gate (scripts/verify_ssot.py):              PASS"
+            echo "- SSOT unit tests (unittest discover -s tests):              PASS"
+            echo "- Lean build (-KwarningAsError=true):                        PASS"
+            echo "- Core source gate (no sorry/admit/native_decide/axiom):     PASS"
+            echo "- SpecCheck lock (SpecCheck.lean):                           PASS"
+            echo "- Root library surface (FermixFormal.lean):                  PASS"
+            echo "- Kernel replay (leanchecker, ${module_count} modules):      PASS"
+            echo ""
+            echo "Kernel Axioms Audit (allowed: propext,Quot.sound,Classical.choice)"
+            echo "------------------------------------------------------------------"
+            cat "$RUNNER_TEMP/axioms-report.txt"
+            echo ""
+            echo "Implementation-to-Formal Bridge Oracle (bridge/verify_bridge.py)"
+            echo "----------------------------------------------------------------"
+            cat "$RUNNER_TEMP/bridge-report.txt"
+            echo ""
+            echo "Independent Kernel Replay (nanoda)"
+            echo "----------------------------------"
+            echo "lean4export rev: ${LEAN4EXPORT_REV}"
+            echo "nanoda_lib rev:  ${NANODA_REV}"
+            echo "Export target:   FermixFormalCore"
+            echo "Export size:     ${export_bytes} bytes"
+            echo "Export SHA-256:  ${export_sha256}"
+            echo "Status:          PASS"
+            if [ -s "$RUNNER_TEMP/nanoda-report.txt" ]; then
+              echo ""
+              cat "$RUNNER_TEMP/nanoda-report.txt"
+            fi
+          } > "${report}"
+
+          ls -lh dist/
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fermix-formal-release
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Stage, Attest & Publish GitHub Release
+    needs: [verify-and-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fermix-formal-release
+          path: release-assets
+
+      - name: Generate & verify deterministic SHA256SUMS
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            rm -f SHA256SUMS
+            mapfile -t staged_files < <(find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | LC_ALL=C sort)
+            if [ "${#staged_files[@]}" -eq 0 ]; then
+              echo "::error::No staged release assets found in release-assets/." >&2
+              exit 1
+            fi
+            sha256sum "${staged_files[@]}" > SHA256SUMS
+            cat SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-and-package.outputs.tag }}
+          RELEASE_MODE: ${{ needs.verify-and-package.outputs.release_mode }}
+          SHORT_SHA: ${{ needs.verify-and-package.outputs.short_sha }}
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_SHA: ${{ github.sha }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in release-assets/." >&2
+            exit 1
+          fi
+
+          if [ "${RELEASE_MODE}" = "semver" ]; then
+            if gh release view -R "${GH_REPOSITORY}" "${TAG}" >/dev/null 2>&1; then
+              echo "::error::SemVer release '${TAG}' already exists and is immutable." >&2
+              exit 1
+            fi
+
+            cmd=(
+              gh release create -R "${GH_REPOSITORY}" "${TAG}" "${assets[@]}"
+              --title "Fermix Formal ${TAG}"
+              --target "${GH_SHA}"
+              --generate-notes
+            )
+            if [ "${GH_REF_TYPE}" = "tag" ]; then
+              cmd+=(--verify-tag)
+            fi
+            "${cmd[@]}"
+          else
+            notes_file="$(mktemp)"
+            trap 'rm -f "${notes_file}"' EXIT
+            {
+              echo "## Fermix Formal Nightly (${SHORT_SHA})"
+              echo ""
+              echo "Rolling Lean 4 proof snapshot (\`fermix-formal-proofs-${TAG}.tar.gz\`) and independent-kernel (\`nanoda\`) verification report (\`verification-report-${TAG}.txt\`) built from commit \`${SHORT_SHA}\` (\`${GH_SHA}\`)."
+              echo ""
+              echo "- Workflow run: https://github.com/${GH_REPOSITORY}/actions/runs/${GH_RUN_ID}"
+              echo "- Checksums: \`SHA256SUMS\` (SHA-256)"
+            } > "${notes_file}"
+
+            if gh release view -R "${GH_REPOSITORY}" "${TAG}" >/dev/null 2>&1; then
+              gh release upload -R "${GH_REPOSITORY}" "${TAG}" "${assets[@]}" --clobber
+              gh release edit -R "${GH_REPOSITORY}" "${TAG}" \
+                --title "Fermix Formal Nightly (${SHORT_SHA})" \
+                --notes-file "${notes_file}" \
+                --prerelease \
+                --target "${GH_SHA}"
+            else
+              gh release create -R "${GH_REPOSITORY}" "${TAG}" "${assets[@]}" \
+                --title "Fermix Formal Nightly (${SHORT_SHA})" \
+                --notes-file "${notes_file}" \
+                --prerelease \
+                --target "${GH_SHA}"
+            fi
+          fi
