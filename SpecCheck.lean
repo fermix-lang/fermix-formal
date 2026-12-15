@@ -1331,3 +1331,62 @@ example : EscapeState.join .noEscape .argEscape = .argEscape ∧
     EscapeState.join .argEscape .globalEscape = .globalEscape := by decide
 
 end SpecCheck.FlattenAudit
+
+/-! ## `FermixFormal.BorrowSlice` -/
+
+namespace SpecCheck.BorrowSlice
+
+open FermixFormal.BorrowSlice
+
+example : ParamMode.inBorrow.canMutate = false := rfl
+
+example : SliceKind.readSlice.canMutate = false := rfl
+
+example :
+    let b := lowerParam .inBorrow
+    b.cLower = .constRestrictPtr ∧
+    b.zeroCopy = true ∧
+    b.escape = .noEscape ∧
+    b.mode.canMutate = false :=
+  in_borrow_zero_copy_no_escape
+
+example (a b : Access) :
+    mvsPairCompatible a b = mvsPairCompatible b a :=
+  mvsPairCompatible_symm a b
+
+example {args : List Access}
+    (hreads : ∀ a ∈ args, a.kind.canMutate = false) :
+    mvsCallValid args :=
+  in_borrow_shared_read_sound hreads
+
+example (r : RootId) :
+    ¬ mvsCallValid [⟨r, .param .inoutBorrow⟩, ⟨r, .param .inBorrow⟩] :=
+  inout_in_alias_rejected r
+
+example (v : Int) :
+    writeThrough (.param .inBorrow) v = .error .mutatingReadOnlyBorrow :=
+  in_borrow_mutation_rejected v
+
+example (r : RootId) :
+    ¬ mvsCallValid [⟨r, .slice .mutSlice⟩, ⟨r, .slice .readSlice⟩] ∧
+    ¬ mvsCallValid [⟨r, .slice .mutSlice⟩, ⟨r, .slice .mutSlice⟩] :=
+  mut_slice_overlap_rejected r
+
+example (view : SliceView) (callerScope : ScopeDepth)
+    (hlt : callerScope < view.scope) :
+    checkSliceReturn view callerScope = .error .escapingView ∧
+    sliceEscapeValid view callerScope .noEscape = false ∧
+    sliceEscapeValid view view.scope .escapesScope = false :=
+  slice_escape_rejected view callerScope hlt
+
+example (view : SliceView) (idx : Int)
+    (hge : 0 ≤ idx) (hlt : idx < (view.len : Int)) :
+    ∃ addr, view.indexAddr idx = .ok addr ∧
+      addr = view.ptr + idx.toNat ∧
+      idx.toNat < view.len :=
+  slice_inbounds_safe view idx hge hlt
+
+example : mvsPairCompatible ⟨0, .param .inBorrow⟩ ⟨0, .slice .readSlice⟩ = true ∧
+    mvsPairCompatible ⟨0, .param .inoutBorrow⟩ ⟨0, .param .inBorrow⟩ = false := by decide
+
+end SpecCheck.BorrowSlice

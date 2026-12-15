@@ -51,6 +51,7 @@ project:
     - "FermixFormal/CoreIrLowering.lean"
     - "FermixFormal/C23Refinement.lean"
     - "FermixFormal/FlattenAudit.lean"
+    - "FermixFormal/BorrowSlice.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
