@@ -1843,6 +1843,84 @@ def selfTestCases : List SelfTestCase :=
         { source := "self_test_dropped_guard.fmx",
           functions := [{
             name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Positive 2: exact emit_c23.fmx FMX_LINK_NAME(sym) preamble macro
+    { name := "pos_v3_crosscheck_fmx_link_name_preamble", expectPass := true,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#include <stdint.h>\n" ++
+         "#include <stddef.h>\n" ++
+         "#define FMX_LINK_NAME(sym) __asm__(sym)\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n")
+        { source := "self_test_link_name_preamble.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedDeferCount := some 0, expectedReturnCount := some 2 }] } },
+    -- v3 Source Cross-Check Negative 8: non-whitelisted #define aliasing __asm__
+    { name := "neg_v3_crosscheck_evil_asm_define", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#define EVIL_ASM(sym) __asm__(sym)\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n")
+        { source := "self_test_evil_asm_define.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 9: FMX_LINK_NAME with extra RHS payload tokens
+    { name := "neg_v3_crosscheck_fmx_link_name_extra_payload", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#define FMX_LINK_NAME(sym) __asm__(sym) + 1\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n")
+        { source := "self_test_link_name_payload.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Positive 3: exact emit_expr.fmx hosted FMX_TRAP preamble macros
+    { name := "pos_v3_crosscheck_fmx_trap_hosted_preamble", expectPass := true,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#define FMX_TRAP(code) do { fprintf(stderr, \"FERMIX TRAP: code %d\\n\", (int)(code)); fflush(stderr); abort(); } while (0)\n" ++
+         "#define FMX_TRAP_MSG(code, msg) do { (void)(code); fprintf(stderr, \"%s\\n\", (msg)); fflush(stderr); abort(); } while (0)\n" ++
+         "#define FMX_UNREACHABLE() FMX_TRAP(FMX_TRAP_UNREACHABLE)\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n")
+        { source := "self_test_trap_hosted_preamble.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedDeferCount := some 0, expectedReturnCount := some 2 }] } },
+    -- v3 Source Cross-Check Positive 4: exact emit_expr.fmx freestanding FMX_TRAP preamble macros
+    { name := "pos_v3_crosscheck_fmx_trap_freestanding_preamble", expectPass := true,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n" ++
+         "#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n")
+        { source := "self_test_trap_freestanding_preamble.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedDeferCount := some 0, expectedReturnCount := some 2 }] } },
+    -- v3 Source Cross-Check Negative 10: FMX_TRAP invoked inside @flatten body
+    { name := "neg_v3_crosscheck_fmx_trap_in_flatten_body", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { FMX_TRAP(1); return 1; } return 0; }\n")
+        { source := "self_test_trap_in_body.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Negative 11: non-whitelisted macro aliasing FMX_TRAP
+    { name := "neg_v3_crosscheck_evil_trap_define", expectPass := false,
+      payload := .v3SourceCrossCheck
+        "@flatten\nfn parse_wire(in wire: Slice<u8>, ct_end: usize) -> i64 { if 17 <= ct_end { return 1; } return 0; }\n"
+        ("#define EVIL_TRAP(c) FMX_TRAP(c)\n" ++
+         "int64_t parse_wire(const uint8_t *wire, size_t ct_end) { if (17 <= ct_end) { return 1; } return 0; }\n")
+        { source := "self_test_evil_trap_define.fmx",
+          functions := [{
+            name := "parse_wire", flattenAnnotated := true,
             paramModes := some [.inBorrow, .byVal] }] } }
   ]
 

@@ -22,7 +22,9 @@ the `fmx-tv-v3` JSON witness together:
 3. **`.c` Restricted C23 Sub-Lexer & Body Audit (`auditCDefines`, `auditCBody`,
    `c_body_trap_free_sound`)**:
    - Rejects `#define` macro redefinitions or aliasing of `fmx_idx_check`, `fermix_trap`,
-     `abort`, `__builtin_trap`, `exit`, `_Exit`, `asm`, `goto`, or audited `@flatten` names.
+     `abort`, `__builtin_trap`, `exit`, `_Exit`, `asm`, `goto`, or audited `@flatten` names
+     (whitelisting ONLY the exact top-level `emit_c23.fmx` preamble macro
+     `#define FMX_LINK_NAME(sym) __asm__(sym)`).
    - Rejects inline `asm`/`__asm`/`__asm__`, `goto`, indirect function pointer calls
      `(*...)(...)`, `fmx_idx_check`, `fermix_trap`, `abort`, `__builtin_trap`, and undeclared
      raw/FFI calls inside every audited `@flatten` C function body.
@@ -241,6 +243,7 @@ def extractFmxFnsLoop : Nat → Bool → List Tok → List FmxFnSig → List Fmx
       let restAfterGen :=
         match rest with
         | .sym '<' :: r => (takeBalanced '<' '>' (r.length + 1) 0 r []).2
+        | .sym '[' :: r => (takeBalanced '[' ']' (r.length + 1) 0 r []).2
         | _ => rest
       match restAfterGen with
       | .sym '(' :: restParams =>
@@ -444,7 +447,7 @@ theorem flatten_set_bijection_sound (fmxFns : List FmxFnSig) (witFns : List Witn
 
 /-- Trap/abort identifiers strictly prohibited inside audited `@flatten` C bodies. -/
 def forbiddenTrapIdents : List String :=
-  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap"]
+  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap", "FMX_TRAP", "FMX_TRAP_MSG"]
 
 /-- Macro names that `#define` is strictly prohibited from redefining. -/
 def forbiddenDefineNames : List String :=
@@ -452,7 +455,8 @@ def forbiddenDefineNames : List String :=
 
 /-- Identifiers strictly prohibited on the right-hand side of any `#define` macro in emitted C. -/
 def forbiddenDefineRhsIdents : List String :=
-  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap", "asm", "__asm", "__asm__", "goto"]
+  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap",
+   "FMX_TRAP", "FMX_TRAP_MSG", "asm", "__asm", "__asm__", "goto"]
 
 /-- Inline assembly keywords strictly prohibited inside audited `@flatten` C bodies. -/
 def forbiddenAsmIdents : List String :=
@@ -488,8 +492,55 @@ def findForbiddenRhsIdent : List Tok → Option String
       if forbiddenDefineRhsIdents.contains s then some s else findForbiddenRhsIdent rest
   | _ :: rest => findForbiddenRhsIdent rest
 
+/-- Exact token-level whitelist for the standard `emit_expr.fmx` top-level symbol-naming
+preamble macro `#define FMX_LINK_NAME(sym) __asm__(sym)`. -/
+def isWhitelistedLinkNameDefine (macroName : String) (rhs : List Tok) : Bool :=
+  macroName == "FMX_LINK_NAME" &&
+  rhs == [.sym '(', .ident "sym", .sym ')', .ident "__asm__", .sym '(', .ident "sym", .sym ')']
+
+/-- Exact token-level whitelist for the standard `emit_expr.fmx` (`emit_portable_macros`)
+hosted & freestanding trap/unreachable preamble macros. Note that `FMX_TRAP` and
+`FMX_TRAP_MSG` remain in `forbiddenTrapIdents` so any invocation inside an audited
+`@flatten` C function body is still strictly rejected by `auditCBody`. -/
+def isWhitelistedTrapPreambleDefine (macroName : String) (rhs : List Tok) : Bool :=
+  (macroName == "FMX_TRAP" &&
+    (rhs == [.sym '(', .ident "code", .sym ')',
+             .ident "do", .sym '{',
+             .ident "fermix_trap", .sym '(', .sym '(', .ident "uint32_t", .sym ')',
+             .sym '(', .ident "code", .sym ')', .sym ')', .sym ';',
+             .ident "for", .sym '(', .sym ';', .sym ';', .sym ')', .sym '{', .sym '}',
+             .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] ||
+     rhs == [.sym '(', .ident "code", .sym ')',
+             .ident "do", .sym '{',
+             .ident "fprintf", .sym '(', .ident "stderr", .sym ',', .strLit, .sym ',',
+             .sym '(', .ident "int", .sym ')', .sym '(', .ident "code", .sym ')', .sym ')', .sym ';',
+             .ident "fflush", .sym '(', .ident "stderr", .sym ')', .sym ';',
+             .ident "abort", .sym '(', .sym ')', .sym ';',
+             .sym '}', .ident "while", .sym '(', .num "0", .sym ')'])) ||
+  (macroName == "FMX_TRAP_MSG" &&
+    (rhs == [.sym '(', .ident "code", .sym ',', .ident "msg", .sym ')',
+             .ident "do", .sym '{',
+             .sym '(', .ident "void", .sym ')', .sym '(', .ident "msg", .sym ')', .sym ';',
+             .ident "FMX_TRAP", .sym '(', .ident "code", .sym ')', .sym ';',
+             .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] ||
+     rhs == [.sym '(', .ident "code", .sym ',', .ident "msg", .sym ')',
+             .ident "do", .sym '{',
+             .sym '(', .ident "void", .sym ')', .sym '(', .ident "code", .sym ')', .sym ';',
+             .ident "fprintf", .sym '(', .ident "stderr", .sym ',', .strLit, .sym ',',
+             .sym '(', .ident "msg", .sym ')', .sym ')', .sym ';',
+             .ident "fflush", .sym '(', .ident "stderr", .sym ')', .sym ';',
+             .ident "abort", .sym '(', .sym ')', .sym ';',
+             .sym '}', .ident "while", .sym '(', .num "0", .sym ')'])) ||
+  (macroName == "FMX_UNREACHABLE" &&
+    rhs == [.sym '(', .sym ')', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_UNREACHABLE", .sym ')'])
+
+/-- Combined exact token-level whitelist for standard `emit_expr.fmx` top-level preamble macros. -/
+def isWhitelistedPreambleDefine (macroName : String) (rhs : List Tok) : Bool :=
+  isWhitelistedLinkNameDefine macroName rhs || isWhitelistedTrapPreambleDefine macroName rhs
+
 /-- Audit all `#define` directives in a C file against forbidden trap/evasion macros and
-audited `@flatten` function names. -/
+audited `@flatten` function names, whitelisting ONLY the exact top-level `emit_expr.fmx`
+preamble macros (`FMX_LINK_NAME`, `FMX_TRAP`, `FMX_TRAP_MSG`, `FMX_UNREACHABLE`). -/
 def auditCDefineList (auditedNames : List String) :
     List (String × List Tok) → CrossCheckResult
   | [] => .ok
@@ -498,6 +549,8 @@ def auditCDefineList (auditedNames : List String) :
          auditedNames.contains macroName ||
          auditedNames.any (fun n => "fmx_" ++ n == macroName) then
         .invalid (.forbiddenCDefine macroName)
+      else if isWhitelistedPreambleDefine macroName rhs then
+        auditCDefineList auditedNames rest
       else
         match findForbiddenRhsIdent rhs with
         | some target => .invalid (.forbiddenCDefineAlias macroName target)
@@ -506,6 +559,59 @@ def auditCDefineList (auditedNames : List String) :
 /-- File-wide C `#define` macro hygiene audit. -/
 def auditCDefines (auditedNames : List String) (cToks : List Tok) : CrossCheckResult :=
   auditCDefineList auditedNames (extractCDefines cToks)
+
+/-- Declarative C `#define` hygiene invariant: every `#define` directive neither redefines
+a forbidden/audited name, nor aliases a forbidden identifier unless it is an exact
+whitelisted `emit_expr.fmx` preamble macro. -/
+def CDefineHygiene (auditedNames : List String) (d : String × List Tok) : Prop :=
+  forbiddenDefineNames.contains d.1 = false ∧
+  auditedNames.contains d.1 = false ∧
+  auditedNames.any (fun n => "fmx_" ++ n == d.1) = false ∧
+  (isWhitelistedPreambleDefine d.1 d.2 = true ∨ findForbiddenRhsIdent d.2 = none)
+
+private theorem auditCDefineList_sound (auditedNames : List String) :
+    ∀ (defs : List (String × List Tok)),
+      auditCDefineList auditedNames defs = .ok →
+      ∀ d ∈ defs, CDefineHygiene auditedNames d
+  | [], _, _, hd => by cases hd
+  | (macroName, rhs) :: rest, h, d, hd => by
+      simp only [auditCDefineList] at h
+      split at h
+      · cases h
+      · rename_i hNotBad
+        have hNotForb : forbiddenDefineNames.contains macroName = false := by
+          cases h1 : forbiddenDefineNames.contains macroName
+          · rfl
+          · exfalso; apply hNotBad; simp only [h1, Bool.true_or]
+        have hNotAud : auditedNames.contains macroName = false := by
+          cases h2 : auditedNames.contains macroName
+          · rfl
+          · exfalso; apply hNotBad; simp only [h2, Bool.or_true, Bool.true_or]
+        have hNotPref : auditedNames.any (fun n => "fmx_" ++ n == macroName) = false := by
+          cases h3 : auditedNames.any (fun n => "fmx_" ++ n == macroName)
+          · rfl
+          · exfalso; apply hNotBad; simp only [h3, Bool.or_true]
+        split at h
+        · rename_i hWl
+          cases hd with
+          | head => exact ⟨hNotForb, hNotAud, hNotPref, Or.inl hWl⟩
+          | tail _ hmem => exact auditCDefineList_sound auditedNames rest h d hmem
+        · cases hFind : findForbiddenRhsIdent rhs with
+          | some target => simp [hFind] at h
+          | none =>
+              simp only [hFind] at h
+              cases hd with
+              | head => exact ⟨hNotForb, hNotAud, hNotPref, Or.inr hFind⟩
+              | tail _ hmem => exact auditCDefineList_sound auditedNames rest h d hmem
+
+/-- Soundness Theorem (`auditCDefines_sound`):
+If `auditCDefines auditedNames cToks = .ok`, then every `#define` directive in `cToks`
+satisfies `CDefineHygiene` (no forbidden/audited redefinitions, and no forbidden RHS
+identifier except the exact whitelisted `FMX_LINK_NAME(sym) __asm__(sym)` preamble). -/
+theorem auditCDefines_sound (auditedNames : List String) (cToks : List Tok)
+    (h : auditCDefines auditedNames cToks = .ok) :
+    ∀ d ∈ extractCDefines cToks, CDefineHygiene auditedNames d :=
+  auditCDefineList_sound auditedNames (extractCDefines cToks) h
 
 /-- Parsed top-level C function definition. -/
 structure CFnDef where
@@ -851,10 +957,19 @@ private theorem auditFlattenCEntries_sound
                       | tail _ hmem =>
                           exact auditFlattenCEntries_sound allowedCallees fmxFlat cFns tl h wFn hmem
 
+/-- Whether a C function defined in the emitted translation unit is a monomorphized instance
+of a `.fmx` function (e.g., `mix_pair__i64` for `fn mix_pair<T>`). -/
+def isMonomorphOfFmx (fmxAll : List FmxFnSig) (cName : String) : Bool :=
+  fmxAll.any (fun f =>
+    cName.startsWith (f.name ++ "__") || cName.startsWith ("fmx_" ++ f.name ++ "__"))
+
 /-- Compute the allowed callee list for audited `@flatten` C bodies:
-witness-declared callees plus all functions defined in `.fmx` (and their `fmx_`-prefixed forms). -/
-def computeAllowedCallees (w : CrossCheckWitness) (fmxAll : List FmxFnSig) : List String :=
-  w.allowedCallees ++ fmxAll.map (fun f => f.name) ++ fmxAll.map (fun f => "fmx_" ++ f.name)
+witness-declared callees plus all functions defined in `.fmx` (their bare, `fmx_`-prefixed,
+and same-TU monomorphized `fn__<ty>` forms). -/
+def computeAllowedCallees (w : CrossCheckWitness) (fmxAll : List FmxFnSig)
+    (cFns : List CFnDef) : List String :=
+  let monomorphs := (cFns.filter (fun c => isMonomorphOfFmx fmxAll c.name)).map (fun c => c.name)
+  w.allowedCallees ++ fmxAll.map (fun f => f.name) ++ fmxAll.map (fun f => "fmx_" ++ f.name) ++ monomorphs
 
 /-- Top-level independent `.fmx`/`.c`/witness cross-checker. -/
 def crossCheckSourceAndC (fmxSrc cSrc : String) (w : CrossCheckWitness) : CrossCheckResult :=
@@ -872,8 +987,8 @@ def crossCheckSourceAndC (fmxSrc cSrc : String) (w : CrossCheckWitness) : CrossC
         match auditCDefines (witFlat.map (fun f => f.name)) cToks with
         | .invalid f => .invalid f
         | .ok =>
-            let allowed := computeAllowedCallees w fmxAll
             let cFns := extractCFns cToks
+            let allowed := computeAllowedCallees w fmxAll cFns
             auditFlattenCEntries allowed fmxFlat cFns witFlat
 
 /-- Main Soundness Theorem (`source_cross_check_sound`):
@@ -892,8 +1007,8 @@ theorem source_cross_check_sound (fmxSrc cSrc : String) (w : CrossCheckWitness)
     let fmxAll := extractFmxFns fmxToks
     let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
     let witFlat := witnessFlattenFns w
-    let allowed := computeAllowedCallees w fmxAll
     let cFns := extractCFns cToks
+    let allowed := computeAllowedCallees w fmxAll cFns
     witFlat ≠ [] ∧
     (∀ f ∈ fmxFlat, ∃ wf ∈ witFlat, wf.name = f.name ∧
       (∀ modes, wf.paramModes = some modes → f.paramModes = modes)) ∧
@@ -921,7 +1036,7 @@ theorem source_cross_check_sound (fmxSrc cSrc : String) (w : CrossCheckWitness)
             simp only [hDef] at h
             have hBijSound := flatten_set_bijection_sound _ _ hBij
             have hBodySound := auditFlattenCEntries_sound
-              (computeAllowedCallees w (extractFmxFns (lexSource fmxSrc)))
+              (computeAllowedCallees w (extractFmxFns (lexSource fmxSrc)) (extractCFns (lexSource cSrc)))
               ((extractFmxFns (lexSource fmxSrc)).filter (fun f => f.flattenAnnotated))
               (extractCFns (lexSource cSrc))
               (witnessFlattenFns w) h
@@ -1004,6 +1119,59 @@ theorem crossCheck_rejects_downgraded_inout_to_in :
     }
     crossCheckSourceAndC sampleCleanSubsliceFmx sampleCleanSubsliceC downgradedWitness =
       .invalid (.paramModeMismatch "f" [.inBorrow, .inoutBorrow, .byVal] [.inBorrow, .inBorrow, .byVal]) := by
+  decide
+
+/-- Positive witness 2: exact `emit_c23.fmx` preamble macro `#define FMX_LINK_NAME(sym) __asm__(sym)`
+alongside a clean `@flatten` function is accepted by `crossCheckSourceAndC`. -/
+theorem crossCheck_accepts_fmx_link_name_preamble :
+    let cWithPreamble := "#define FMX_LINK_NAME(sym) __asm__(sym)\n" ++ sampleCleanSubsliceC
+    crossCheckSourceAndC sampleCleanSubsliceFmx cWithPreamble sampleCleanSubsliceWitness = .ok := by
+  decide
+
+/-- Adversarial witness 6: non-whitelisted macro aliasing `__asm__` is REJECTED. -/
+theorem crossCheck_rejects_evil_asm_define :
+    let badC := "#define EVIL_ASM(sym) __asm__(sym)\n" ++ sampleCleanSubsliceC
+    crossCheckSourceAndC sampleCleanSubsliceFmx badC sampleCleanSubsliceWitness =
+      .invalid (.forbiddenCDefineAlias "EVIL_ASM" "__asm__") := by
+  decide
+
+/-- Adversarial witness 7: `FMX_LINK_NAME` with extra RHS payload tokens is REJECTED. -/
+theorem crossCheck_rejects_fmx_link_name_extra_payload :
+    let badC := "#define FMX_LINK_NAME(sym) __asm__(sym) + 1\n" ++ sampleCleanSubsliceC
+    crossCheckSourceAndC sampleCleanSubsliceFmx badC sampleCleanSubsliceWitness =
+      .invalid (.forbiddenCDefineAlias "FMX_LINK_NAME" "__asm__") := by
+  decide
+
+/-- Positive witness 3: exact `emit_expr.fmx` hosted `FMX_TRAP` / `FMX_TRAP_MSG` / `FMX_UNREACHABLE`
+preamble macros are accepted by `auditCDefines`. -/
+theorem crossCheck_accepts_fmx_trap_hosted_preamble :
+    let cPreamble :=
+      "#define FMX_TRAP(code) do { fprintf(stderr, \"FERMIX TRAP: code %d\\n\", (int)(code)); fflush(stderr); abort(); } while (0)\n" ++
+      "#define FMX_TRAP_MSG(code, msg) do { (void)(code); fprintf(stderr, \"%s\\n\", (msg)); fflush(stderr); abort(); } while (0)\n" ++
+      "#define FMX_UNREACHABLE() FMX_TRAP(FMX_TRAP_UNREACHABLE)\n"
+    auditCDefines ["f"] (lexSource cPreamble) = .ok := by
+  decide
+
+/-- Positive witness 4: exact `emit_expr.fmx` freestanding `FMX_TRAP` / `FMX_TRAP_MSG`
+preamble macros are accepted by `auditCDefines`. -/
+theorem crossCheck_accepts_fmx_trap_freestanding_preamble :
+    let cPreamble :=
+      "#define FMX_TRAP(code) do { fermix_trap((uint32_t)(code)); for (;;) {} } while (0)\n" ++
+      "#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n"
+    auditCDefines ["f"] (lexSource cPreamble) = .ok := by
+  decide
+
+/-- Adversarial witness 8: invoking `FMX_TRAP` inside an audited `@flatten` C body is REJECTED
+by `auditCBody` even when the standard `FMX_TRAP` preamble macro is whitelisted. -/
+theorem crossCheck_rejects_fmx_trap_in_flatten_body :
+    auditCBody "f" [] (lexSource "if (17<=e) { FMX_TRAP(1); return 1; } return 0;") =
+      .invalid (.forbiddenTrapInCBody "f" "FMX_TRAP") := by
+  decide
+
+/-- Adversarial witness 9: non-whitelisted macro aliasing `FMX_TRAP` is REJECTED. -/
+theorem crossCheck_rejects_evil_trap_define :
+    auditCDefines ["f"] (lexSource "#define EVIL_TRAP(c) FMX_TRAP(c)\n") =
+      .invalid (.forbiddenCDefineAlias "EVIL_TRAP" "FMX_TRAP") := by
   decide
 
 end KernelWitnesses

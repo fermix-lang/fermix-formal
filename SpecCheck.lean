@@ -1493,8 +1493,8 @@ example (fmxSrc cSrc : String) (w : CrossCheckWitness)
     let fmxAll := extractFmxFns fmxToks
     let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
     let witFlat := witnessFlattenFns w
-    let allowed := computeAllowedCallees w fmxAll
     let cFns := extractCFns cToks
+    let allowed := computeAllowedCallees w fmxAll cFns
     witFlat ≠ [] ∧
     (∀ f ∈ fmxFlat, ∃ wf ∈ witFlat, wf.name = f.name ∧
       (∀ modes, wf.paramModes = some modes → f.paramModes = modes)) ∧
