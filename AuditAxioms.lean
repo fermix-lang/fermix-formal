@@ -167,6 +167,11 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VerifiedLowering.regression_defer_block_matches_inline_builtin_print
 #print axioms FermixFormal.VerifiedLowering.regression_errdefer_only_on_err
 #print axioms FermixFormal.VerifiedLowering.buggy_drop_builtin_defer_unsound_witness
+#print axioms FermixFormal.VerifiedLowering.lowerLoopStmt_simulates
+#print axioms FermixFormal.VerifiedLowering.lowerLoopIter_preserves_semantics
+#print axioms FermixFormal.VerifiedLowering.lowerLoop_preserves_trace
+#print axioms FermixFormal.VerifiedLowering.loop_defer_lifo_on_continue_and_break
+#print axioms FermixFormal.VerifiedLowering.buggy_skip_loop_defer_on_continue_break_unsound_witness
 
 -- FermixFormal.TranslationValidator
 #print axioms FermixFormal.TranslationValidator.validateWitness_iff
@@ -190,6 +195,14 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.TranslationValidator.validateBceWitness_mismatch_sound
 #print axioms FermixFormal.TranslationValidator.validateBceWitness_rejects_unguarded_oob_bce
 #print axioms FermixFormal.TranslationValidator.validateBceWitness_rejects_elided_guard_oob_bce
+#print axioms FermixFormal.TranslationValidator.validateCursorAccess_iff
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_iff
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_sound
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_complete
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_rejects_elided_oob_load_u64_le
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_rejects_violated_guard
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_rejects_width_mismatch
+#print axioms FermixFormal.TranslationValidator.validateCursorBceWitness_accepts_non_elided_even_when_guard_violated
 
 -- FermixFormal.VerifiedDropBceLowering
 #print axioms FermixFormal.VerifiedDropBceLowering.dropFlag_lowering_preserves_trace
@@ -204,6 +217,9 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VerifiedDropBceLowering.bce_guarded_loop_preserves_semantics
 #print axioms FermixFormal.VerifiedDropBceLowering.lowerBce_preserves_semantics
 #print axioms FermixFormal.VerifiedDropBceLowering.bce_unguarded_lowering_unsound_witness
+#print axioms FermixFormal.VerifiedDropBceLowering.fieldDrop_lowering_preserves_trace
+#print axioms FermixFormal.VerifiedDropBceLowering.struct_field_overwrite_drop_before_write_sound
+#print axioms FermixFormal.VerifiedDropBceLowering.buggy_direct_field_overwrite_leaks_old_value_witness
 
 -- FermixFormal.DynamicCursorBce
 #print axioms FermixFormal.DynamicCursorBce.checkedReadByte_eq_some_unchecked

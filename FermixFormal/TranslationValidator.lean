@@ -1,11 +1,13 @@
 import FermixFormal.VerifiedLowering
 import FermixFormal.VerifiedDropBceLowering
+import FermixFormal.DynamicCursorBce
 
 /-!
 # `FermixFormal.TranslationValidator` — Verified Translation Validation Core (`fmx-tv-v1` & `fmx-tv-v2`)
 
-Pure-kernel translation validator core over `FermixFormal.VerifiedLowering` (`fmx-tv-v1`) and
-`FermixFormal.VerifiedDropBceLowering` (`fmx-tv-v2`: `drop` and `bce`).
+Pure-kernel translation validator core over `FermixFormal.VerifiedLowering` (`fmx-tv-v1`),
+`FermixFormal.VerifiedDropBceLowering` (`fmx-tv-v2`: `drop` and `bce`), and
+`FermixFormal.DynamicCursorBce` (`fmx-tv-v2`: `cursor-bce`).
 Zero external dependencies, zero `IO`, zero `sorry`, and zero custom axioms.
 
 ## Architecture
@@ -51,6 +53,7 @@ namespace FermixFormal.TranslationValidator
 
 open FermixFormal.VerifiedLowering
 open FermixFormal.VerifiedDropBceLowering
+open FermixFormal.DynamicCursorBce
 
 /-! ## 1. `fmx-tv-v1` Validation Verdict & Total Kernel Validator -/
 
@@ -318,6 +321,214 @@ theorem validateBceWitness_rejects_elided_guard_oob_bce :
       .mismatch
         (.ok, [])
         (.ok, [.evAccess 0, .evAccess 1, .evAccess 2, .evAccess 3]) := by
+  decide
+
+
+/-! ## 6. `fmx-tv-v2` Dynamic Cursor-Guard BCE Validator (`kind: "cursor-bce"`) -/
+
+/-- Supported cursor-guard access operations in `fmx-tv-v2` `kind: "cursor-bce"`. -/
+inductive CursorAccessOp where
+  | idx
+  | loadU16Le
+  | loadU32Le
+  | loadU64Le
+  | copy8
+  | copy16
+  deriving Repr, DecidableEq
+
+/-- Required byte width for each `CursorAccessOp`. -/
+def CursorAccessOp.expectedWidth : CursorAccessOp → Nat
+  | .idx => 1
+  | .loadU16Le => 2
+  | .loadU32Le => 4
+  | .loadU64Le => 8
+  | .copy8 => 8
+  | .copy16 => 16
+
+/-- Dominating dynamic cursor guard `{ pos, margin, len }`. -/
+structure CursorGuardSpec where
+  pos : Nat
+  margin : Nat
+  len : Nat
+  deriving Repr, DecidableEq
+
+/-- Individual cursor access witness entry `{ op, offset, width, elided }`. -/
+structure CursorAccessSpec where
+  op : CursorAccessOp
+  offset : Nat
+  width : Nat
+  elided : Bool
+  deriving Repr, DecidableEq
+
+/-- Failure diagnostic when a `cursor-bce` access entry violates validation rules. -/
+inductive CursorBceFailure where
+  | widthMismatch (index : Nat) (op : CursorAccessOp) (expected actual : Nat)
+  | guardViolated (index : Nat) (pos margin len : Nat)
+  | offsetOutOfMargin (index : Nat) (offset width margin : Nat)
+  deriving Repr, DecidableEq
+
+/-- Result of validating a `fmx-tv-v2` `kind: "cursor-bce"` witness. -/
+inductive CursorBceValidationResult where
+  | ok
+  | invalid (failure : CursorBceFailure)
+  deriving Repr, DecidableEq
+
+/-- Boolean convenience predicate for `CursorBceValidationResult`. -/
+def CursorBceValidationResult.isOk : CursorBceValidationResult → Bool
+  | .ok => true
+  | .invalid _ => false
+
+/-- Declarative validity predicate for a single cursor access entry under `g`:
+1. `a.width = a.op.expectedWidth`, AND
+2. if `a.elided = true`, then `CursorGuard g.pos g.margin g.len` (`pos + margin ≤ len`) and
+   `a.offset + a.width ≤ g.margin`.
+Non-elided accesses (`elided = false`) retain a runtime bounds check and are always safe. -/
+def cursorAccessValid (g : CursorGuardSpec) (a : CursorAccessSpec) : Prop :=
+  a.width = a.op.expectedWidth ∧
+  (a.elided = true → CursorGuard g.pos g.margin g.len ∧ a.offset + a.width ≤ g.margin)
+
+/-- Validate a single `CursorAccessSpec` at position `idx` under `g`. -/
+def validateCursorAccess (g : CursorGuardSpec) (idx : Nat) (a : CursorAccessSpec) :
+    CursorBceValidationResult :=
+  if a.width = a.op.expectedWidth then
+    if a.elided then
+      if g.pos + g.margin ≤ g.len then
+        if a.offset + a.width ≤ g.margin then
+          .ok
+        else
+          .invalid (.offsetOutOfMargin idx a.offset a.width g.margin)
+      else
+        .invalid (.guardViolated idx g.pos g.margin g.len)
+    else
+      .ok
+  else
+    .invalid (.widthMismatch idx a.op a.op.expectedWidth a.width)
+
+/-- Indexed helper validating a list of `CursorAccessSpec` entries left-to-right. -/
+def validateCursorBceWitnessAux (g : CursorGuardSpec) (idx : Nat) :
+    List CursorAccessSpec → CursorBceValidationResult
+  | [] => .ok
+  | a :: rest =>
+      match validateCursorAccess g idx a with
+      | .ok => validateCursorBceWitnessAux g (idx + 1) rest
+      | .invalid f => .invalid f
+
+/-- Pure-kernel translation validator for `fmx-tv-v2` `kind: "cursor-bce"` witnesses. -/
+def validateCursorBceWitness (g : CursorGuardSpec) (accesses : List CursorAccessSpec) :
+    CursorBceValidationResult :=
+  validateCursorBceWitnessAux g 0 accesses
+
+/-- Exact biconditional characterization of `validateCursorAccess`. -/
+theorem validateCursorAccess_iff (g : CursorGuardSpec) (idx : Nat) (a : CursorAccessSpec) :
+    validateCursorAccess g idx a = .ok ↔ cursorAccessValid g a := by
+  unfold validateCursorAccess cursorAccessValid CursorGuard
+  by_cases hw : a.width = a.op.expectedWidth
+  · cases he : a.elided
+    · simp [hw]
+    · by_cases hg : g.pos + g.margin ≤ g.len
+      · split <;> simp [*]
+      · simp [hw, hg]
+  · simp [hw]
+
+/-- Helper: indexed `validateCursorBceWitnessAux` returns `.ok` iff every entry is valid. -/
+theorem validateCursorBceWitnessAux_iff (g : CursorGuardSpec) (accesses : List CursorAccessSpec) :
+    ∀ idx, validateCursorBceWitnessAux g idx accesses = .ok ↔
+      ∀ a ∈ accesses, cursorAccessValid g a := by
+  induction accesses with
+  | nil =>
+      intro idx
+      simp [validateCursorBceWitnessAux]
+  | cons a rest ih =>
+      intro idx
+      simp only [validateCursorBceWitnessAux, List.mem_cons, forall_eq_or_imp]
+      cases hAcc : validateCursorAccess g idx a with
+      | ok =>
+          have hValid : cursorAccessValid g a := (validateCursorAccess_iff g idx a).mp hAcc
+          rw [ih (idx + 1)]
+          exact ⟨fun hRest => ⟨hValid, hRest⟩, fun ⟨_, hRest⟩ => hRest⟩
+      | invalid f =>
+          constructor
+          · intro hContra
+            cases hContra
+          · intro ⟨hValid, _⟩
+            have hOk : validateCursorAccess g idx a = .ok :=
+              (validateCursorAccess_iff g idx a).mpr hValid
+            rw [hOk] at hAcc
+            cases hAcc
+
+/-- Exact biconditional characterization of `validateCursorBceWitness`. -/
+theorem validateCursorBceWitness_iff (g : CursorGuardSpec) (accesses : List CursorAccessSpec) :
+    validateCursorBceWitness g accesses = .ok ↔ ∀ a ∈ accesses, cursorAccessValid g a :=
+  validateCursorBceWitnessAux_iff g accesses 0
+
+/-- Theorem 9 (`cursor-bce` Translation Validation Soundness):
+If `validateCursorBceWitness g accesses = .ok`, then for every entry `a ∈ accesses`:
+- `a.width` matches `a.op.expectedWidth`, and
+- if `a.elided = true`, then `CursorGuard g.pos g.margin g.len` holds,
+  `g.pos + a.offset + a.width ≤ g.len`, and every accessed byte satisfies
+  `g.pos + a.offset + j < g.len` for all `j < a.width`. -/
+theorem validateCursorBceWitness_sound (g : CursorGuardSpec) (accesses : List CursorAccessSpec)
+    (h : validateCursorBceWitness g accesses = .ok) :
+    ∀ a ∈ accesses,
+      a.width = a.op.expectedWidth ∧
+      (a.elided = true →
+        CursorGuard g.pos g.margin g.len ∧
+        g.pos + a.offset + a.width ≤ g.len ∧
+        ∀ j < a.width, g.pos + a.offset + j < g.len) := by
+  have hAll := (validateCursorBceWitness_iff g accesses).mp h
+  intro a ha
+  rcases hAll a ha with ⟨hw, hElided⟩
+  refine ⟨hw, fun hel => ?_⟩
+  rcases hElided hel with ⟨hGuard, hOff⟩
+  have hTotal : (g.pos + a.offset) + a.width ≤ g.len := by
+    unfold CursorGuard at hGuard
+    omega
+  exact ⟨hGuard, hTotal, fixed_width_load_bytes_in_bounds (g.pos + a.offset) a.width g.len hTotal⟩
+
+/-- Theorem 10 (`cursor-bce` Translation Validation Completeness):
+Whenever every access in `accesses` satisfies `cursorAccessValid g a`,
+`validateCursorBceWitness g accesses = .ok`. -/
+theorem validateCursorBceWitness_complete (g : CursorGuardSpec) (accesses : List CursorAccessSpec)
+    (h : ∀ a ∈ accesses, cursorAccessValid g a) :
+    validateCursorBceWitness g accesses = .ok :=
+  (validateCursorBceWitness_iff g accesses).mpr h
+
+/-- Counterexample (Elided OOB `@load_u64_le` Rejection):
+Under `guard = { pos := 0, margin := 16, len := 64 }`, an elided `@load_u64_le` at
+`offset = 10` (`10 + 8 = 18 > 16`) is rejected with `.invalid (.offsetOutOfMargin 0 10 8 16)`. -/
+theorem validateCursorBceWitness_rejects_elided_oob_load_u64_le :
+    let g : CursorGuardSpec := { pos := 0, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 10, width := 8, elided := true }]
+    validateCursorBceWitness g accesses = .invalid (.offsetOutOfMargin 0 10 8 16) := by
+  decide
+
+/-- Counterexample (Violated Cursor Guard Rejection):
+When `pos + margin > len` (`56 + 16 = 72 > 64`), an elided `@load_u64_le` at `offset = 0`
+is rejected with `.invalid (.guardViolated 0 56 16 64)`. -/
+theorem validateCursorBceWitness_rejects_violated_guard :
+    let g : CursorGuardSpec := { pos := 56, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 0, width := 8, elided := true }]
+    validateCursorBceWitness g accesses = .invalid (.guardViolated 0 56 16 64) := by
+  decide
+
+/-- Counterexample (Width Mismatch Rejection):
+Declaring `@load_u64_le` with `width = 4` (expected `8`) is rejected with `.widthMismatch`. -/
+theorem validateCursorBceWitness_rejects_width_mismatch :
+    let g : CursorGuardSpec := { pos := 0, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 0, width := 4, elided := true }]
+    validateCursorBceWitness g accesses = .invalid (.widthMismatch 0 .loadU64Le 8 4) := by
+  decide
+
+/-- Non-elided accesses retain a runtime bounds check and are accepted even when
+`pos + margin > len` or `offset + width > margin`, provided `width` matches `op`. -/
+theorem validateCursorBceWitness_accepts_non_elided_even_when_guard_violated :
+    let g : CursorGuardSpec := { pos := 60, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 20, width := 8, elided := false }]
+    validateCursorBceWitness g accesses = .ok := by
   decide
 
 end FermixFormal.TranslationValidator

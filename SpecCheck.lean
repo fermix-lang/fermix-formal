@@ -627,6 +627,37 @@ example :
     evalCore (lowerProgram (.seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0)))) =
       (.retOk 0, [.evPrint 1, .evPrint 42]) := by decide
 
+
+example (s : LoopSurfStmt) :
+    evalLoopCore (lowerLoopIter s) = evalLoopIterSurf s :=
+  FermixFormal.VerifiedLowering.lowerLoopIter_preserves_semantics s
+
+example (iters : List LoopSurfStmt) :
+    evalLoopCoreSeq (iters.map lowerLoopIter) = evalLoopSurfSeq iters :=
+  FermixFormal.VerifiedLowering.lowerLoop_preserves_trace iters
+
+example (a b c d : Int) :
+    let iter1 : LoopSurfStmt :=
+      .seq (.defer (.builtinPrint a)) (.seq (.defer (.builtinPrint b)) .cont)
+    let iter2 : LoopSurfStmt :=
+      .seq (.defer (.builtinPrint c)) (.seq (.defer (.builtinPrint d)) .brk)
+    let iter3 : LoopSurfStmt := .builtinPrint 999
+    let iters : List LoopSurfStmt := [iter1, iter2, iter3]
+    evalLoopCoreSeq (iters.map lowerLoopIter) = [.evPrint b, .evPrint a, .evPrint d, .evPrint c] ∧
+    evalLoopSurfSeq iters = [.evPrint b, .evPrint a, .evPrint d, .evPrint c] :=
+  FermixFormal.VerifiedLowering.loop_defer_lifo_on_continue_and_break a b c d
+
+example :
+    let contIter : LoopSurfStmt := .seq (.defer (.builtinPrint 10)) .cont
+    let brkIter : LoopSurfStmt := .seq (.defer (.builtinPrint 20)) .brk
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind contIter) = (.cont, []) ∧
+    evalLoopIterSurf contIter = (.cont, [.evPrint 10]) ∧
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind contIter) ≠ evalLoopIterSurf contIter ∧
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind brkIter) = (.brk, []) ∧
+    evalLoopIterSurf brkIter = (.brk, [.evPrint 20]) ∧
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind brkIter) ≠ evalLoopIterSurf brkIter :=
+  FermixFormal.VerifiedLowering.buggy_skip_loop_defer_on_continue_break_unsound_witness
+
 end SpecCheck.VerifiedLowering
 
 /-! ## FermixFormal.TranslationValidator -/
@@ -787,6 +818,56 @@ example :
         (.ok, [.evAccess 0, .evAccess 1, .evAccess 2, .evAccess 3]) :=
   FermixFormal.TranslationValidator.validateBceWitness_rejects_elided_guard_oob_bce
 
+
+open FermixFormal.DynamicCursorBce in
+example (g : CursorGuardSpec) (accesses : List CursorAccessSpec) :
+    validateCursorBceWitness g accesses = .ok ↔ ∀ a ∈ accesses, cursorAccessValid g a :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_iff g accesses
+
+open FermixFormal.DynamicCursorBce in
+example (g : CursorGuardSpec) (accesses : List CursorAccessSpec)
+    (h : validateCursorBceWitness g accesses = .ok) :
+    ∀ a ∈ accesses,
+      a.width = a.op.expectedWidth ∧
+      (a.elided = true →
+        CursorGuard g.pos g.margin g.len ∧
+        g.pos + a.offset + a.width ≤ g.len ∧
+        ∀ j < a.width, g.pos + a.offset + j < g.len) :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_sound g accesses h
+
+example (g : CursorGuardSpec) (accesses : List CursorAccessSpec)
+    (h : ∀ a ∈ accesses, cursorAccessValid g a) :
+    validateCursorBceWitness g accesses = .ok :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_complete g accesses h
+
+example :
+    let g : CursorGuardSpec := { pos := 0, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 10, width := 8, elided := true }]
+    validateCursorBceWitness g accesses = .invalid (.offsetOutOfMargin 0 10 8 16) :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_rejects_elided_oob_load_u64_le
+
+example :
+    let g : CursorGuardSpec := { pos := 56, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 0, width := 8, elided := true }]
+    validateCursorBceWitness g accesses = .invalid (.guardViolated 0 56 16 64) :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_rejects_violated_guard
+
+example :
+    let g : CursorGuardSpec := { pos := 0, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 0, width := 4, elided := true }]
+    validateCursorBceWitness g accesses = .invalid (.widthMismatch 0 .loadU64Le 8 4) :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_rejects_width_mismatch
+
+example :
+    let g : CursorGuardSpec := { pos := 60, margin := 16, len := 64 }
+    let accesses : List CursorAccessSpec :=
+      [{ op := .loadU64Le, offset := 20, width := 8, elided := false }]
+    validateCursorBceWitness g accesses = .ok :=
+  FermixFormal.TranslationValidator.validateCursorBceWitness_accepts_non_elided_even_when_guard_violated
+
 end SpecCheck.TranslationValidator
 
 /-! ## FermixFormal.VerifiedDropBceLowering -/
@@ -876,6 +957,31 @@ example :
     evalBceCore (lowerBceStmt (.ifBoundLeLen 3 4 (.checkedLoop 3 4))) =
       (.ok, [.evAccess 0, .evAccess 1, .evAccess 2]) := by
   decide
+
+
+example (s : FieldDropSurfStmt) :
+    evalDropCore (lowerFieldDropProgram s) = evalFieldDropSurfProgram s :=
+  FermixFormal.VerifiedDropBceLowering.fieldDrop_lowering_preserves_trace s
+
+example (f1 f2 : LocalId) (hne : f1 ≠ f2) :
+    let liveOverwrite : FieldDropSurfStmt :=
+      .seq (.initStruct [f1, f2]) (.overwriteField f1)
+    let movedOverwrite : FieldDropSurfStmt :=
+      .seq (.initStruct [f1, f2]) (.seq (.moveField f1) (.overwriteField f1))
+    evalDropCore (lowerFieldDropProgram liveOverwrite) = [.evDrop f1, .evDrop f2, .evDrop f1] ∧
+    evalFieldDropSurfProgram liveOverwrite = [.evDrop f1, .evDrop f2, .evDrop f1] ∧
+    evalDropCore (lowerFieldDropProgram movedOverwrite) = [.evDrop f2, .evDrop f1] ∧
+    evalFieldDropSurfProgram movedOverwrite = [.evDrop f2, .evDrop f1] :=
+  FermixFormal.VerifiedDropBceLowering.struct_field_overwrite_drop_before_write_sound f1 f2 hne
+
+example :
+    let prog : FieldDropSurfStmt := .seq (.initStruct [0, 1]) (.overwriteField 0)
+    evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog) = [.evDrop 1, .evDrop 0] ∧
+    evalFieldDropSurfProgram prog = [.evDrop 0, .evDrop 1, .evDrop 0] ∧
+    (evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog)).count (.evDrop 0) = 1 ∧
+    (evalFieldDropSurfProgram prog).count (.evDrop 0) = 2 ∧
+    evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog) ≠ evalFieldDropSurfProgram prog :=
+  FermixFormal.VerifiedDropBceLowering.buggy_direct_field_overwrite_leaks_old_value_witness
 
 end SpecCheck.VerifiedDropBceLowering
 

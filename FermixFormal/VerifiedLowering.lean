@@ -680,4 +680,436 @@ theorem buggy_drop_builtin_defer_unsound_witness :
     evalCore buggyCore ≠ evalSurfProgram prog := by
   decide
 
+
+/-! ## 7. Innermost-Loop `defer` Unwinding on `break` and `continue` (`fermix#112`) -/
+
+/-- Control-flow outcome of evaluating a single loop-iteration body. -/
+inductive LoopOutcome where
+  | normal
+  | cont
+  | brk
+  deriving Repr, DecidableEq
+
+/-- Closed inductive Surface IR for an innermost loop body with loop-local `defer`,
+lexical `block`/`ifThenElse`, `continue`, and `break`. -/
+inductive LoopSurfStmt where
+  | skip
+  | builtinPrint (val : Int)
+  | call (fnId : Nat)
+  | seq (s1 s2 : LoopSurfStmt)
+  | block (body : LoopSurfStmt)
+  | ifThenElse (cond : Bool) (tBranch fBranch : LoopSurfStmt)
+  | defer (body : LoopSurfStmt)
+  | cont
+  | brk
+  deriving Repr, DecidableEq
+
+/-- Closed inductive defer-free Core IR for a lowered loop iteration body. -/
+inductive LoopCoreStmt where
+  | skip
+  | builtinPrint (val : Int)
+  | call (fnId : Nat)
+  | seq (s1 s2 : LoopCoreStmt)
+  | ifThenElse (cond : Bool) (tBranch fBranch : LoopCoreStmt)
+  | cont
+  | brk
+  deriving Repr, DecidableEq
+
+/-- Materialize a LIFO list of lowered loop-local `defer` actions into sequential Core IR. -/
+def unwindLoopCore : List LoopCoreStmt → LoopCoreStmt
+  | [] => .skip
+  | c :: cs => .seq c (unwindLoopCore cs)
+
+/-- Total reference lowering for an innermost loop body: unwinds `localCleanups` in LIFO order
+at normal scope exit and unwinds all enclosing loop-local cleanups (`localCleanups ++ outer`)
+in LIFO order immediately before every `continue` and `break`. -/
+def lowerLoopStmt (outer localCleanups : List LoopCoreStmt) :
+    LoopSurfStmt → LoopCoreStmt × List LoopCoreStmt
+  | .skip => (.skip, localCleanups)
+  | .builtinPrint v => (.builtinPrint v, localCleanups)
+  | .call fnId => (.call fnId, localCleanups)
+  | .seq s1 s2 =>
+      let (c1, local1) := lowerLoopStmt outer localCleanups s1
+      let (c2, local2) := lowerLoopStmt outer local1 s2
+      (.seq c1 c2, local2)
+  | .block body =>
+      let (cBody, bodyCleanups) := lowerLoopStmt (localCleanups ++ outer) [] body
+      (.seq cBody (unwindLoopCore bodyCleanups), localCleanups)
+  | .ifThenElse cond tBranch fBranch =>
+      let (cThen, tCleanups) := lowerLoopStmt (localCleanups ++ outer) [] tBranch
+      let (cElse, fCleanups) := lowerLoopStmt (localCleanups ++ outer) [] fBranch
+      (.ifThenElse cond
+        (.seq cThen (unwindLoopCore tCleanups))
+        (.seq cElse (unwindLoopCore fCleanups)),
+       localCleanups)
+  | .defer body =>
+      let (cBody, bodyCleanups) := lowerLoopStmt [] [] body
+      let loweredBody := LoopCoreStmt.seq cBody (unwindLoopCore bodyCleanups)
+      (.skip, loweredBody :: localCleanups)
+  | .cont =>
+      (.seq (unwindLoopCore (localCleanups ++ outer)) .cont, localCleanups)
+  | .brk =>
+      (.seq (unwindLoopCore (localCleanups ++ outer)) .brk, localCleanups)
+
+/-- Lower a single loop iteration body and append LIFO unwinding for normal iteration end. -/
+def lowerLoopIter (s : LoopSurfStmt) : LoopCoreStmt :=
+  let (cBody, localCleanups) := lowerLoopStmt [] [] s
+  .seq cBody (unwindLoopCore localCleanups)
+
+/-- Big-step observable trace evaluator for lowered `LoopCoreStmt`. -/
+def evalLoopCore : LoopCoreStmt → LoopOutcome × List TraceEvent
+  | .skip => (.normal, [])
+  | .builtinPrint v => (.normal, [.evPrint v])
+  | .call fnId => (.normal, [.evCall fnId])
+  | .seq s1 s2 =>
+      let (out1, tr1) := evalLoopCore s1
+      match out1 with
+      | .normal =>
+          let (out2, tr2) := evalLoopCore s2
+          (out2, tr1 ++ tr2)
+      | _ => (out1, tr1)
+  | .ifThenElse cond tBranch fBranch =>
+      if cond then evalLoopCore tBranch else evalLoopCore fBranch
+  | .cont => (.cont, [])
+  | .brk => (.brk, [])
+
+/-- Replay a LIFO list of surface loop-defer results sequentially. -/
+def evalUnwindLoopSurf : List (LoopOutcome × List TraceEvent) → LoopOutcome × List TraceEvent
+  | [] => (.normal, [])
+  | (out1, tr1) :: rest =>
+      match out1 with
+      | .normal =>
+          let (out2, tr2) := evalUnwindLoopSurf rest
+          (out2, tr1 ++ tr2)
+      | _ => (out1, tr1)
+
+/-- Big-step surface trace evaluator for `LoopSurfStmt`, unwinding loop-local `defer` stacks
+in LIFO order on normal scope exit, `continue`, and `break`. -/
+def evalLoopSurf (outer localCleanups : List (LoopOutcome × List TraceEvent)) :
+    LoopSurfStmt → LoopOutcome × List TraceEvent × List (LoopOutcome × List TraceEvent)
+  | .skip => (.normal, [], localCleanups)
+  | .builtinPrint v => (.normal, [.evPrint v], localCleanups)
+  | .call fnId => (.normal, [.evCall fnId], localCleanups)
+  | .seq s1 s2 =>
+      let (out1, tr1, local1) := evalLoopSurf outer localCleanups s1
+      match out1 with
+      | .normal =>
+          let (out2, tr2, local2) := evalLoopSurf outer local1 s2
+          (out2, tr1 ++ tr2, local2)
+      | _ => (out1, tr1, local1)
+  | .block body =>
+      let (outB, trB, bodyCleanups) := evalLoopSurf (localCleanups ++ outer) [] body
+      match outB with
+      | .normal =>
+          let (outU, trU) := evalUnwindLoopSurf bodyCleanups
+          (outU, trB ++ trU, localCleanups)
+      | _ => (outB, trB, localCleanups)
+  | .ifThenElse cond tBranch fBranch =>
+      if cond then
+        let (outB, trB, bodyCleanups) := evalLoopSurf (localCleanups ++ outer) [] tBranch
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindLoopSurf bodyCleanups
+            (outU, trB ++ trU, localCleanups)
+        | _ => (outB, trB, localCleanups)
+      else
+        let (outB, trB, bodyCleanups) := evalLoopSurf (localCleanups ++ outer) [] fBranch
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindLoopSurf bodyCleanups
+            (outU, trB ++ trU, localCleanups)
+        | _ => (outB, trB, localCleanups)
+  | .defer body =>
+      let (outB, trB, bodyCleanups) := evalLoopSurf [] [] body
+      let deferredRes :=
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindLoopSurf bodyCleanups
+            (outU, trB ++ trU)
+        | _ => (outB, trB)
+      (.normal, [], deferredRes :: localCleanups)
+  | .cont =>
+      let (outU, trU) := evalUnwindLoopSurf (localCleanups ++ outer)
+      match outU with
+      | .normal => (.cont, trU, localCleanups)
+      | _ => (outU, trU, localCleanups)
+  | .brk =>
+      let (outU, trU) := evalUnwindLoopSurf (localCleanups ++ outer)
+      match outU with
+      | .normal => (.brk, trU, localCleanups)
+      | _ => (outU, trU, localCleanups)
+
+/-- Evaluate a single loop iteration body under surface semantics. -/
+def evalLoopIterSurf (s : LoopSurfStmt) : LoopOutcome × List TraceEvent :=
+  let (outB, trB, localCleanups) := evalLoopSurf [] [] s
+  match outB with
+  | .normal =>
+      let (outU, trU) := evalUnwindLoopSurf localCleanups
+      (outU, trB ++ trU)
+  | _ => (outB, trB)
+
+/-- Evaluate a bounded multi-iteration loop (sequence of lowered iteration bodies):
+`.normal` and `.cont` proceed to the next iteration; `.brk` stops the loop. -/
+def evalLoopCoreSeq : List LoopCoreStmt → List TraceEvent
+  | [] => []
+  | c :: rest =>
+      let (out, tr) := evalLoopCore c
+      match out with
+      | .normal | .cont => tr ++ evalLoopCoreSeq rest
+      | .brk => tr
+
+/-- Evaluate a bounded multi-iteration loop under surface semantics. -/
+def evalLoopSurfSeq : List LoopSurfStmt → List TraceEvent
+  | [] => []
+  | s :: rest =>
+      let (out, tr) := evalLoopIterSurf s
+      match out with
+      | .normal | .cont => tr ++ evalLoopSurfSeq rest
+      | .brk => tr
+
+/-- Helper: `unwindLoopCore` evaluates identically to `evalUnwindLoopSurf` on evaluated stacks. -/
+theorem evalLoopCore_unwindLoopCore (cs : List LoopCoreStmt) :
+    evalLoopCore (unwindLoopCore cs) = evalUnwindLoopSurf (cs.map evalLoopCore) := by
+  induction cs with
+  | nil => rfl
+  | cons c rest ih =>
+      simp only [unwindLoopCore, evalLoopCore, List.map, evalUnwindLoopSurf]
+      cases hC : evalLoopCore c with
+      | mk out1 tr1 =>
+          cases out1 with
+          | normal =>
+              simp only [ih]
+          | cont | brk =>
+              rfl
+
+/-- Structural simulation lemma for `lowerLoopStmt` across normal exit, `continue`, and `break`. -/
+theorem lowerLoopStmt_simulates (s : LoopSurfStmt) :
+    ∀ (outer localCleanups : List LoopCoreStmt),
+      let (c, localC) := lowerLoopStmt outer localCleanups s
+      let (outS, trS, localS) :=
+        evalLoopSurf (outer.map evalLoopCore) (localCleanups.map evalLoopCore) s
+      evalLoopCore c = (outS, trS) ∧
+      (outS = .normal → localC.map evalLoopCore = localS) := by
+  induction s with
+  | skip =>
+      intro outer localCleanups
+      exact ⟨rfl, fun _ => rfl⟩
+  | builtinPrint v =>
+      intro outer localCleanups
+      exact ⟨rfl, fun _ => rfl⟩
+  | call fnId =>
+      intro outer localCleanups
+      exact ⟨rfl, fun _ => rfl⟩
+  | seq s1 s2 ih1 ih2 =>
+      intro outer localCleanups
+      simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore]
+      have h1 := ih1 outer localCleanups
+      rcases h1 with ⟨hEval1, hLoc1⟩
+      rw [hEval1]
+      cases hS1 : evalLoopSurf (outer.map evalLoopCore) (localCleanups.map evalLoopCore) s1 with
+      | mk out1 rest1 =>
+          rcases rest1 with ⟨tr1, localS1⟩
+          cases out1 with
+          | normal =>
+              have hLoc1' : (lowerLoopStmt outer localCleanups s1).2.map evalLoopCore = localS1 := by
+                simpa [hS1] using hLoc1 (by rw [hS1])
+              have h2 := ih2 outer (lowerLoopStmt outer localCleanups s1).2
+              rw [hLoc1'] at h2
+              rcases h2 with ⟨hEval2, hLoc2⟩
+              simp only [hEval2]
+              exact ⟨trivial, hLoc2⟩
+          | cont | brk =>
+              exact ⟨rfl, fun h => nomatch h⟩
+  | block body ih =>
+      intro outer localCleanups
+      simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore]
+      have hB := ih (localCleanups ++ outer) []
+      simp only [List.map_append, List.map_nil] at hB
+      rcases hB with ⟨hEvalB, hLocB⟩
+      rw [hEvalB]
+      cases hSB : evalLoopSurf (localCleanups.map evalLoopCore ++ outer.map evalLoopCore) [] body with
+      | mk outB restB =>
+          rcases restB with ⟨trB, bodyCleanups⟩
+          cases outB with
+          | normal =>
+              have hLocB' : (lowerLoopStmt (localCleanups ++ outer) [] body).2.map evalLoopCore =
+                  bodyCleanups := by
+                simpa [hSB] using hLocB (by rw [hSB])
+              rw [evalLoopCore_unwindLoopCore, hLocB']
+              exact ⟨rfl, fun _ => rfl⟩
+          | cont | brk =>
+              exact ⟨rfl, fun h => nomatch h⟩
+  | ifThenElse cond tBranch fBranch ihT ihF =>
+      intro outer localCleanups
+      cases cond
+      · simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore, Bool.false_eq_true, ↓reduceIte]
+        have hF := ihF (localCleanups ++ outer) []
+        simp only [List.map_append, List.map_nil] at hF
+        rcases hF with ⟨hEvalF, hLocF⟩
+        rw [hEvalF]
+        cases hSF : evalLoopSurf (localCleanups.map evalLoopCore ++ outer.map evalLoopCore) [] fBranch with
+        | mk outF restF =>
+            rcases restF with ⟨trF, bodyCleanups⟩
+            cases outF with
+            | normal =>
+                have hLocF' : (lowerLoopStmt (localCleanups ++ outer) [] fBranch).2.map evalLoopCore =
+                    bodyCleanups := by
+                  simpa [hSF] using hLocF (by rw [hSF])
+                rw [evalLoopCore_unwindLoopCore, hLocF']
+                exact ⟨rfl, fun _ => rfl⟩
+            | cont | brk =>
+                exact ⟨rfl, fun h => nomatch h⟩
+      · simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore, ↓reduceIte]
+        have hT := ihT (localCleanups ++ outer) []
+        simp only [List.map_append, List.map_nil] at hT
+        rcases hT with ⟨hEvalT, hLocT⟩
+        rw [hEvalT]
+        cases hST : evalLoopSurf (localCleanups.map evalLoopCore ++ outer.map evalLoopCore) [] tBranch with
+        | mk outT restT =>
+            rcases restT with ⟨trT, bodyCleanups⟩
+            cases outT with
+            | normal =>
+                have hLocT' : (lowerLoopStmt (localCleanups ++ outer) [] tBranch).2.map evalLoopCore =
+                    bodyCleanups := by
+                  simpa [hST] using hLocT (by rw [hST])
+                rw [evalLoopCore_unwindLoopCore, hLocT']
+                exact ⟨rfl, fun _ => rfl⟩
+            | cont | brk =>
+                exact ⟨rfl, fun h => nomatch h⟩
+  | defer body ih =>
+      intro outer localCleanups
+      simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore, List.map]
+      refine ⟨trivial, fun _ => ?_⟩
+      congr 1
+      have hB := ih [] []
+      simp only [List.map_nil] at hB
+      rcases hB with ⟨hEvalB, hLocB⟩
+      rw [hEvalB]
+      cases hSB : evalLoopSurf [] [] body with
+      | mk outB restB =>
+          rcases restB with ⟨trB, bodyCleanups⟩
+          cases outB with
+          | normal =>
+              have hLocB' : (lowerLoopStmt [] [] body).2.map evalLoopCore = bodyCleanups := by
+                simpa [hSB] using hLocB (by rw [hSB])
+              rw [evalLoopCore_unwindLoopCore, hLocB']
+          | cont | brk =>
+              rfl
+  | cont =>
+      intro outer localCleanups
+      simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore]
+      rw [evalLoopCore_unwindLoopCore, List.map_append]
+      cases hU : evalUnwindLoopSurf (localCleanups.map evalLoopCore ++ outer.map evalLoopCore) with
+      | mk outU trU =>
+          cases outU with
+          | normal => exact ⟨by simp [List.append_nil], fun h => nomatch h⟩
+          | cont | brk => exact ⟨rfl, fun h => nomatch h⟩
+  | brk =>
+      intro outer localCleanups
+      simp only [lowerLoopStmt, evalLoopSurf, evalLoopCore]
+      rw [evalLoopCore_unwindLoopCore, List.map_append]
+      cases hU : evalUnwindLoopSurf (localCleanups.map evalLoopCore ++ outer.map evalLoopCore) with
+      | mk outU trU =>
+          cases outU with
+          | normal => exact ⟨by simp [List.append_nil], fun h => nomatch h⟩
+          | cont | brk => exact ⟨rfl, fun h => nomatch h⟩
+
+/-- Theorem 7 (Innermost-Loop Iteration `defer` Unwinding Soundness):
+Lowering any loop iteration body `s : LoopSurfStmt` preserves exact outcome and observable
+trace across normal iteration end, `continue`, and `break` (including LIFO unwinding of all
+enclosing loop-local `defer` actions). -/
+theorem lowerLoopIter_preserves_semantics (s : LoopSurfStmt) :
+    evalLoopCore (lowerLoopIter s) = evalLoopIterSurf s := by
+  simp only [lowerLoopIter, evalLoopIterSurf, evalLoopCore]
+  have h := lowerLoopStmt_simulates s [] []
+  simp only [List.map_nil] at h
+  rcases h with ⟨hEval, hLoc⟩
+  rw [hEval]
+  cases hS : evalLoopSurf [] [] s with
+  | mk outB restB =>
+      rcases restB with ⟨trB, localCleanups⟩
+      cases outB with
+      | normal =>
+          have hLoc' : (lowerLoopStmt [] [] s).2.map evalLoopCore = localCleanups := by
+            simpa [hS] using hLoc (by rw [hS])
+          rw [evalLoopCore_unwindLoopCore, hLoc']
+      | cont | brk =>
+          rfl
+
+/-- Theorem 8 (Multi-Iteration Loop `defer` Trace Equivalence):
+Lowering every iteration body in a bounded loop sequence preserves the exact observable trace
+across normal iterations, `continue` iterations, and terminating `break` iterations. -/
+theorem lowerLoop_preserves_trace (iters : List LoopSurfStmt) :
+    evalLoopCoreSeq (iters.map lowerLoopIter) = evalLoopSurfSeq iters := by
+  induction iters with
+  | nil => rfl
+  | cons s rest ih =>
+      simp only [List.map, evalLoopCoreSeq, evalLoopSurfSeq, lowerLoopIter_preserves_semantics]
+      cases evalLoopIterSurf s with
+      | mk out tr =>
+          cases out with
+          | normal | cont => simp [ih]
+          | brk => rfl
+
+/-- Parametric LIFO unwinding theorem on `continue` and `break`:
+In a 3-iteration loop where iteration 1 registers `defer @print(a); defer @print(b); continue`,
+iteration 2 registers `defer @print(c); defer @print(d); break`, and iteration 3 is unreachable,
+both lowered Core IR and Surface IR produce exact LIFO trace `[b, a, d, c]`. -/
+theorem loop_defer_lifo_on_continue_and_break (a b c d : Int) :
+    let iter1 : LoopSurfStmt :=
+      .seq (.defer (.builtinPrint a)) (.seq (.defer (.builtinPrint b)) .cont)
+    let iter2 : LoopSurfStmt :=
+      .seq (.defer (.builtinPrint c)) (.seq (.defer (.builtinPrint d)) .brk)
+    let iter3 : LoopSurfStmt := .builtinPrint 999
+    let iters : List LoopSurfStmt := [iter1, iter2, iter3]
+    evalLoopCoreSeq (iters.map lowerLoopIter) = [.evPrint b, .evPrint a, .evPrint d, .evPrint c] ∧
+    evalLoopSurfSeq iters = [.evPrint b, .evPrint a, .evPrint d, .evPrint c] := by
+  exact ⟨rfl, rfl⟩
+
+/-- Model of the historical Stage-1 bug (`fermix#112`) that emits raw `continue`/`break`
+without unwinding innermost-loop `defer` actions. -/
+def buggyLowerLoopStmtNoExitUnwind (outer localCleanups : List LoopCoreStmt) :
+    LoopSurfStmt → LoopCoreStmt × List LoopCoreStmt
+  | .skip => (.skip, localCleanups)
+  | .builtinPrint v => (.builtinPrint v, localCleanups)
+  | .call fnId => (.call fnId, localCleanups)
+  | .seq s1 s2 =>
+      let (c1, local1) := buggyLowerLoopStmtNoExitUnwind outer localCleanups s1
+      let (c2, local2) := buggyLowerLoopStmtNoExitUnwind outer local1 s2
+      (.seq c1 c2, local2)
+  | .block body =>
+      let (cBody, bodyCleanups) := buggyLowerLoopStmtNoExitUnwind (localCleanups ++ outer) [] body
+      (.seq cBody (unwindLoopCore bodyCleanups), localCleanups)
+  | .ifThenElse cond tBranch fBranch =>
+      let (cThen, tCleanups) := buggyLowerLoopStmtNoExitUnwind (localCleanups ++ outer) [] tBranch
+      let (cElse, fCleanups) := buggyLowerLoopStmtNoExitUnwind (localCleanups ++ outer) [] fBranch
+      (.ifThenElse cond
+        (.seq cThen (unwindLoopCore tCleanups))
+        (.seq cElse (unwindLoopCore fCleanups)),
+       localCleanups)
+  | .defer body =>
+      let (cBody, bodyCleanups) := buggyLowerLoopStmtNoExitUnwind [] [] body
+      let loweredBody := LoopCoreStmt.seq cBody (unwindLoopCore bodyCleanups)
+      (.skip, loweredBody :: localCleanups)
+  | .cont => (.cont, localCleanups)
+  | .brk => (.brk, localCleanups)
+
+/-- Buggy loop-iteration lowering that omits loop-local `defer` unwinding on `continue`/`break`. -/
+def buggyLowerLoopIterNoExitUnwind (s : LoopSurfStmt) : LoopCoreStmt :=
+  let (cBody, localCleanups) := buggyLowerLoopStmtNoExitUnwind [] [] s
+  .seq cBody (unwindLoopCore localCleanups)
+
+/-- Counterexample Witness (`fermix#112`): skipping innermost-loop `defer` unwinding on `continue`
+or `break` drops the deferred cleanup events and breaks trace equivalence. -/
+theorem buggy_skip_loop_defer_on_continue_break_unsound_witness :
+    let contIter : LoopSurfStmt := .seq (.defer (.builtinPrint 10)) .cont
+    let brkIter : LoopSurfStmt := .seq (.defer (.builtinPrint 20)) .brk
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind contIter) = (.cont, []) ∧
+    evalLoopIterSurf contIter = (.cont, [.evPrint 10]) ∧
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind contIter) ≠ evalLoopIterSurf contIter ∧
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind brkIter) = (.brk, []) ∧
+    evalLoopIterSurf brkIter = (.brk, [.evPrint 20]) ∧
+    evalLoopCore (buggyLowerLoopIterNoExitUnwind brkIter) ≠ evalLoopIterSurf brkIter := by
+  decide
+
 end FermixFormal.VerifiedLowering

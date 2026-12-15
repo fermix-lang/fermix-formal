@@ -61,6 +61,12 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("pos_v2_bce_guarded_loop_in_bounds", proc.stdout)
         self.assertIn("neg_v2_bce_unguarded_oob_loop", proc.stdout)
         self.assertIn("neg_v2_bce_elided_guard_oob_loop", proc.stdout)
+        # v2 cursor-bce cases
+        self.assertIn("pos_v2_cursor_bce_all_intrinsics", proc.stdout)
+        self.assertIn("pos_v2_cursor_bce_non_elided_safe", proc.stdout)
+        self.assertIn("neg_v2_cursor_bce_oob_load_u64_le", proc.stdout)
+        self.assertIn("neg_v2_cursor_bce_violated_guard", proc.stdout)
+        self.assertIn("neg_v2_cursor_bce_width_mismatch", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -399,6 +405,117 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertEqual(v4["status"], "FAIL")
             self.assertEqual(v4["expected"]["trace"], [])
             self.assertEqual(len(v4["actual"]["trace"]), 4)
+
+    def test_check_v2_cursor_bce_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: all 6 cursor-bce intrinsics elided safely within guard
+            pos_cursor = {
+                "schema": "fmx-tv-v2",
+                "kind": "cursor-bce",
+                "name": "cursor_bce_all_intrinsics",
+                "guard": {"pos": 0, "margin": 16, "len": 64},
+                "accesses": [
+                    {"op": "idx", "offset": 0, "width": 1, "elided": True},
+                    {"op": "load_u16_le", "offset": 2, "width": 2, "elided": True},
+                    {"op": "load_u32_le", "offset": 4, "width": 4, "elided": True},
+                    {"op": "load_u64_le", "offset": 8, "width": 8, "elided": True},
+                    {"op": "copy_8", "offset": 0, "width": 8, "elided": True},
+                    {"op": "copy_16", "offset": 0, "width": 16, "elided": True},
+                ],
+            }
+            p1 = write_witness(tmp, "pos_v2_cursor_bce.json", pos_cursor)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v2")
+            self.assertEqual(v1["kind"], "cursor-bce")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["accessCount"], 6)
+
+            # Positive: non-elided access retains runtime bounds check even when guard violated
+            pos_non_elided = {
+                "schema": "fmx-tv-v2",
+                "kind": "cursor-bce",
+                "name": "cursor_bce_non_elided_safe",
+                "guard": {"pos": 60, "margin": 16, "len": 64},
+                "accesses": [
+                    {"op": "load_u64_le", "offset": 20, "width": 8, "elided": False},
+                ],
+            }
+            p2 = write_witness(tmp, "pos_v2_cursor_non_elided.json", pos_non_elided)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr)
+            v2 = json.loads(proc2.stdout)
+            self.assertEqual(v2["status"], "PASS")
+
+            # Negative: elided OOB load_u64_le (offset 10 + width 8 > margin 16)
+            neg_oob = {
+                "schema": "fmx-tv-v2",
+                "kind": "cursor-bce",
+                "name": "cursor_bce_oob_u64",
+                "guard": {"pos": 0, "margin": 16, "len": 64},
+                "accesses": [
+                    {"op": "load_u64_le", "offset": 10, "width": 8, "elided": True},
+                ],
+            }
+            p3 = write_witness(tmp, "neg_v2_cursor_oob.json", neg_oob)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            v3 = json.loads(proc3.stdout)
+            self.assertEqual(v3["schema"], "fmx-tv-v2")
+            self.assertEqual(v3["kind"], "cursor-bce")
+            self.assertEqual(v3["status"], "FAIL")
+            self.assertEqual(v3["failure"]["reason"], "offsetOutOfMargin")
+
+            # Negative: violated guard (pos 56 + margin 16 > len 64)
+            neg_guard = {
+                "schema": "fmx-tv-v2",
+                "kind": "cursor-bce",
+                "name": "cursor_bce_violated_guard",
+                "guard": {"pos": 56, "margin": 16, "len": 64},
+                "accesses": [
+                    {"op": "load_u64_le", "offset": 0, "width": 8, "elided": True},
+                ],
+            }
+            p4 = write_witness(tmp, "neg_v2_cursor_guard.json", neg_guard)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            v4 = json.loads(proc4.stdout)
+            self.assertEqual(v4["status"], "FAIL")
+            self.assertEqual(v4["failure"]["reason"], "guardViolated")
+
+            # Negative: width mismatch (load_u64_le with width 4)
+            neg_width = {
+                "schema": "fmx-tv-v2",
+                "kind": "cursor-bce",
+                "name": "cursor_bce_width_mismatch",
+                "guard": {"pos": 0, "margin": 16, "len": 64},
+                "accesses": [
+                    {"op": "load_u64_le", "offset": 0, "width": 4, "elided": True},
+                ],
+            }
+            p5 = write_witness(tmp, "neg_v2_cursor_width.json", neg_width)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 1)
+            v5 = json.loads(proc5.stdout)
+            self.assertEqual(v5["status"], "FAIL")
+            self.assertEqual(v5["failure"]["reason"], "widthMismatch")
+
+            # Decode error: unknown cursor-bce op -> exit code 2
+            bad_op = {
+                "schema": "fmx-tv-v2",
+                "kind": "cursor-bce",
+                "name": "cursor_bce_bad_op",
+                "guard": {"pos": 0, "margin": 16, "len": 64},
+                "accesses": [
+                    {"op": "load_u128_le", "offset": 0, "width": 16, "elided": True},
+                ],
+            }
+            p6 = write_witness(tmp, "bad_v2_cursor_op.json", bad_op)
+            proc6 = run_fmx_tv("--check", str(p6))
+            self.assertEqual(proc6.returncode, 2)
+            self.assertIn("unknown cursor-bce op", proc6.stderr)
 
     def test_check_rejects_defer_in_lowered_and_bad_schema(self) -> None:
         with tempfile.TemporaryDirectory() as td:

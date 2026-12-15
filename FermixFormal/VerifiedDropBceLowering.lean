@@ -722,4 +722,247 @@ theorem bce_unguarded_lowering_unsound_witness :
     evalCheckedLoop 4 3 ≠ evalUncheckedLoop 4 := by
   decide
 
+
+/-! ==========================================================================
+## Part C — Struct Field-Overwrite Drop-Before-Write (`fermix#112`)
+========================================================================== -/
+
+/-- Closed inductive Surface IR for struct initialization, `Drop`-owning field moves
+(`sink s.f`), `Drop`-owning field overwrites (`s.f = new_val`), conditional branches,
+and struct scope-exit destruction. -/
+inductive FieldDropSurfStmt where
+  | skip
+  | initStruct (fields : List LocalId)
+  | moveField (fieldId : LocalId)
+  | overwriteField (fieldId : LocalId)
+  | seq (s1 s2 : FieldDropSurfStmt)
+  | branch (cond : Bool) (thenS elseS : FieldDropSurfStmt)
+  deriving Repr, DecidableEq
+
+/-- Mark every `Drop`-owning field of a struct as `.live` and push it onto the scope's
+LIFO field-destruction stack. -/
+def initFieldsOwn :
+    List LocalId → (LocalId → OwnState) → List LocalId → (LocalId → OwnState) × List LocalId
+  | [], own, locals => (own, locals)
+  | f :: rest, own, locals =>
+      initFieldsOwn rest (updateState own f .live) (f :: locals)
+
+/-- Emit `flagSet` for every `Drop`-owning field of a struct and push it onto the
+compile-time LIFO field-destruction stack. -/
+def emitInitFieldsFlags : List LocalId → List LocalId → DropCoreStmt × List LocalId
+  | [], locals => (.skip, locals)
+  | f :: rest, locals =>
+      let (cRest, locals') := emitInitFieldsFlags rest (f :: locals)
+      (.seq (.flagSet f) cRest, locals')
+
+/-- Ownership-tracked surface evaluation for struct field operations.
+`overwriteField f` drops the old field value iff `own f == .live` before installing the
+new `.live` value. -/
+def evalFieldDropSurf :
+    FieldDropSurfStmt → (LocalId → OwnState) → List LocalId →
+      (LocalId → OwnState) × List LocalId × List DropEvent
+  | .skip, own, locals => (own, locals, [])
+  | .initStruct fields, own, locals =>
+      let (own', locals') := initFieldsOwn fields own locals
+      (own', locals', [])
+  | .moveField f, own, locals =>
+      (updateState own f .moved, locals, [])
+  | .overwriteField f, own, locals =>
+      if own f == .live then
+        (updateState own f .live, locals, [.evDrop f])
+      else
+        (updateState own f .live, locals, [])
+  | .seq s1 s2, own, locals =>
+      let (own1, locals1, tr1) := evalFieldDropSurf s1 own locals
+      let (own2, locals2, tr2) := evalFieldDropSurf s2 own1 locals1
+      (own2, locals2, tr1 ++ tr2)
+  | .branch cond thenS elseS, own, locals =>
+      let (own1, branchLocals, tr1) :=
+        if cond then evalFieldDropSurf thenS own [] else evalFieldDropSurf elseS own []
+      let (own2, tr2) := unwindOwn branchLocals own1
+      (own2, locals, tr1 ++ tr2)
+
+/-- Top-level surface evaluation for a struct field program with LIFO scope-exit unwinding. -/
+def evalFieldDropSurfProgram (s : FieldDropSurfStmt) : List DropEvent :=
+  let (own1, locals, tr1) := evalFieldDropSurf s (fun _ => .uninit) []
+  let (_, tr2) := unwindOwn locals own1
+  tr1 ++ tr2
+
+/-- Verified drop-before-write lowering for struct field operations into `DropCoreStmt`:
+`overwriteField f` emits `ifFlagDrop f` BEFORE `flagSet f`, guaranteeing zero leak on live
+overwrite and zero double-drop on post-move overwrite. -/
+def lowerFieldDropStmt : FieldDropSurfStmt → List LocalId → DropCoreStmt × List LocalId
+  | .skip, locals => (.skip, locals)
+  | .initStruct fields, locals => emitInitFieldsFlags fields locals
+  | .moveField f, locals => (.flagClear f, locals)
+  | .overwriteField f, locals => (.seq (.ifFlagDrop f) (.flagSet f), locals)
+  | .seq s1 s2, locals =>
+      let (c1, locals1) := lowerFieldDropStmt s1 locals
+      let (c2, locals2) := lowerFieldDropStmt s2 locals1
+      (.seq c1 c2, locals2)
+  | .branch cond thenS elseS, locals =>
+      let (cThen, thenLocals) := lowerFieldDropStmt thenS []
+      let (cElse, elseLocals) := lowerFieldDropStmt elseS []
+      (.branch cond (.seq cThen (emitUnwindFlags thenLocals))
+        (.seq cElse (emitUnwindFlags elseLocals)), locals)
+
+/-- Top-level verified lowering for struct field programs. -/
+def lowerFieldDropProgram (s : FieldDropSurfStmt) : DropCoreStmt :=
+  let (c, locals) := lowerFieldDropStmt s []
+  .seq c (emitUnwindFlags locals)
+
+/-- Helper: `emitInitFieldsFlags` simulates `initFieldsOwn` with zero drop events. -/
+theorem emitInitFieldsFlags_simulates (fields : List LocalId) :
+    ∀ (locals : List LocalId) (own : LocalId → OwnState) (flags : LocalId → Bool),
+      FlagMatchesOwn own flags →
+      let (own', localsS) := initFieldsOwn fields own locals
+      let (core, localsC) := emitInitFieldsFlags fields locals
+      let (flags', trC) := evalDropCoreFrom core flags
+      FlagMatchesOwn own' flags' ∧ localsC = localsS ∧ trC = [] := by
+  induction fields with
+  | nil =>
+      intro locals own flags hMatch
+      exact ⟨hMatch, rfl, rfl⟩
+  | cons f rest ih =>
+      intro locals own flags hMatch
+      simp only [initFieldsOwn, emitInitFieldsFlags, evalDropCoreFrom, List.nil_append]
+      exact ih (f :: locals) (updateState own f .live) (updateState flags f true)
+        (flagMatchesOwn_update_live hMatch f)
+
+/-- Structural simulation lemma: `lowerFieldDropStmt` preserves `FlagMatchesOwn`, the LIFO
+field-destruction stack, and the exact observable drop trace. -/
+theorem lowerFieldDropStmt_simulates (s : FieldDropSurfStmt) :
+    ∀ (locals : List LocalId) (own : LocalId → OwnState) (flags : LocalId → Bool),
+      FlagMatchesOwn own flags →
+      let (own', localsS, trS) := evalFieldDropSurf s own locals
+      let (core, localsC) := lowerFieldDropStmt s locals
+      let (flags', trC) := evalDropCoreFrom core flags
+      FlagMatchesOwn own' flags' ∧ localsC = localsS ∧ trC = trS := by
+  induction s with
+  | skip =>
+      intro locals own flags hMatch
+      exact ⟨hMatch, rfl, rfl⟩
+  | initStruct fields =>
+      intro locals own flags hMatch
+      simpa [evalFieldDropSurf, lowerFieldDropStmt] using
+        emitInitFieldsFlags_simulates fields locals own flags hMatch
+  | moveField f =>
+      intro locals own flags hMatch
+      exact ⟨flagMatchesOwn_update_moved hMatch f, rfl, rfl⟩
+  | overwriteField f =>
+      intro locals own flags hMatch
+      simp only [evalFieldDropSurf, lowerFieldDropStmt, evalDropCoreFrom]
+      have hId : flags f = (own f == .live) := hMatch f
+      rw [hId]
+      cases hLive : (own f == .live)
+      · simp only [Bool.false_eq_true, ↓reduceIte, List.append_nil]
+        exact ⟨flagMatchesOwn_update_live hMatch f, trivial, trivial⟩
+      · simp only [↓reduceIte, List.append_nil]
+        rw [updateState_overwrite_id]
+        exact ⟨flagMatchesOwn_update_live hMatch f, trivial, trivial⟩
+  | seq s1 s2 ih1 ih2 =>
+      intro locals own flags hMatch
+      simp only [evalFieldDropSurf, lowerFieldDropStmt, evalDropCoreFrom]
+      have h1 := ih1 locals own flags hMatch
+      rcases h1 with ⟨hMatch1, hLoc1, hTr1⟩
+      have h2 := ih2 (evalFieldDropSurf s1 own locals).2.1 (evalFieldDropSurf s1 own locals).1
+        (evalDropCoreFrom (lowerFieldDropStmt s1 locals).1 flags).1 hMatch1
+      rw [hLoc1]
+      rcases h2 with ⟨hMatch2, hLoc2, hTr2⟩
+      exact ⟨hMatch2, hLoc2, by rw [hTr1, hTr2]⟩
+  | branch cond thenS elseS ihThen ihElse =>
+      intro locals own flags hMatch
+      cases cond
+      · simp only [evalFieldDropSurf, lowerFieldDropStmt, evalDropCoreFrom, Bool.false_eq_true, ↓reduceIte]
+        have hB := ihElse [] own flags hMatch
+        rcases hB with ⟨hMatch1, hLoc1, hTr1⟩
+        have hU := unwindOwn_simulates (evalFieldDropSurf elseS own []).2.1
+          (evalFieldDropSurf elseS own []).1
+          (evalDropCoreFrom (lowerFieldDropStmt elseS []).1 flags).1 hMatch1
+        rw [hLoc1]
+        rcases hU with ⟨hMatch2, hTr2⟩
+        exact ⟨hMatch2, trivial, by rw [hTr1, hTr2]⟩
+      · simp only [evalFieldDropSurf, lowerFieldDropStmt, evalDropCoreFrom, ↓reduceIte]
+        have hB := ihThen [] own flags hMatch
+        rcases hB with ⟨hMatch1, hLoc1, hTr1⟩
+        have hU := unwindOwn_simulates (evalFieldDropSurf thenS own []).2.1
+          (evalFieldDropSurf thenS own []).1
+          (evalDropCoreFrom (lowerFieldDropStmt thenS []).1 flags).1 hMatch1
+        rw [hLoc1]
+        rcases hU with ⟨hMatch2, hTr2⟩
+        exact ⟨hMatch2, trivial, by rw [hTr1, hTr2]⟩
+
+/-- Theorem C.1 (Struct Field-Overwrite Drop-Before-Write Trace Preservation):
+Lowering any struct field program `s : FieldDropSurfStmt` into `DropCoreStmt` via
+`lowerFieldDropProgram` preserves the exact observable drop trace. -/
+theorem fieldDrop_lowering_preserves_trace (s : FieldDropSurfStmt) :
+    evalDropCore (lowerFieldDropProgram s) = evalFieldDropSurfProgram s := by
+  simp only [evalDropCore, lowerFieldDropProgram, evalFieldDropSurfProgram, evalDropCoreFrom]
+  have hInit : FlagMatchesOwn (fun _ => OwnState.uninit) (fun _ => false) := by
+    intro id
+    rfl
+  have h1 := lowerFieldDropStmt_simulates s [] (fun _ => .uninit) (fun _ => false) hInit
+  rcases h1 with ⟨hMatch1, hLoc1, hTr1⟩
+  have h2 := unwindOwn_simulates (evalFieldDropSurf s (fun _ => .uninit) []).2.1
+    (evalFieldDropSurf s (fun _ => .uninit) []).1
+    (evalDropCoreFrom (lowerFieldDropStmt s []).1 (fun _ => false)).1 hMatch1
+  rw [hLoc1]
+  rcases h2 with ⟨_, hTr2⟩
+  rw [hTr1, hTr2]
+
+/-- Theorem C.2 (Struct Field Overwrite Zero-Leak & Zero-Double-Drop):
+Overwriting a live `Drop`-owning field `f1` of a two-field struct `[f1, f2]` (`f1 ≠ f2`)
+emits `ifFlagDrop f1` before `flagSet f1`, dropping the old `f1` value at overwrite time
+and then dropping `f2` and the new `f1` in LIFO order at scope exit (zero leak, zero double-drop).
+If `f1` was moved out prior to overwrite, the moved-from slot is NOT dropped (zero double-drop). -/
+theorem struct_field_overwrite_drop_before_write_sound (f1 f2 : LocalId) (hne : f1 ≠ f2) :
+    let liveOverwrite : FieldDropSurfStmt :=
+      .seq (.initStruct [f1, f2]) (.overwriteField f1)
+    let movedOverwrite : FieldDropSurfStmt :=
+      .seq (.initStruct [f1, f2]) (.seq (.moveField f1) (.overwriteField f1))
+    evalDropCore (lowerFieldDropProgram liveOverwrite) = [.evDrop f1, .evDrop f2, .evDrop f1] ∧
+    evalFieldDropSurfProgram liveOverwrite = [.evDrop f1, .evDrop f2, .evDrop f1] ∧
+    evalDropCore (lowerFieldDropProgram movedOverwrite) = [.evDrop f2, .evDrop f1] ∧
+    evalFieldDropSurfProgram movedOverwrite = [.evDrop f2, .evDrop f1] := by
+  have hneBeq12 : (f1 == f2) = false := beq_false_of_ne hne
+  have hneBeq21 : (f2 == f1) = false := beq_false_of_ne (Ne.symm hne)
+  simp [lowerFieldDropProgram, lowerFieldDropStmt, emitInitFieldsFlags, emitUnwindFlags,
+    evalDropCore, evalDropCoreFrom, evalFieldDropSurfProgram, evalFieldDropSurf,
+    initFieldsOwn, unwindOwn, updateState, hneBeq12, hneBeq21]
+
+/-- Model of the historical Stage-1 bug (`fermix#112`) that directly overwrites a `Drop`-owning
+struct field (`flagSet f`) without emitting `ifFlagDrop f` first. -/
+def buggyLowerFieldDropStmtDirectOverwrite : FieldDropSurfStmt → List LocalId → DropCoreStmt × List LocalId
+  | .skip, locals => (.skip, locals)
+  | .initStruct fields, locals => emitInitFieldsFlags fields locals
+  | .moveField f, locals => (.flagClear f, locals)
+  | .overwriteField f, locals => (.flagSet f, locals)
+  | .seq s1 s2, locals =>
+      let (c1, locals1) := buggyLowerFieldDropStmtDirectOverwrite s1 locals
+      let (c2, locals2) := buggyLowerFieldDropStmtDirectOverwrite s2 locals1
+      (.seq c1 c2, locals2)
+  | .branch cond thenS elseS, locals =>
+      let (cThen, thenLocals) := buggyLowerFieldDropStmtDirectOverwrite thenS []
+      let (cElse, elseLocals) := buggyLowerFieldDropStmtDirectOverwrite elseS []
+      (.branch cond (.seq cThen (emitUnwindFlags thenLocals))
+        (.seq cElse (emitUnwindFlags elseLocals)), locals)
+
+/-- Buggy top-level struct field lowering that omits drop-before-write. -/
+def buggyLowerFieldDropProgramDirectOverwrite (s : FieldDropSurfStmt) : DropCoreStmt :=
+  let (c, locals) := buggyLowerFieldDropStmtDirectOverwrite s []
+  .seq c (emitUnwindFlags locals)
+
+/-- Theorem C.3 (Counterexample Witness — Direct Struct Field Overwrite Leaks Old Value):
+Directly overwriting live field `0` of struct `[0, 1]` without `ifFlagDrop 0` drops field `0`
+only once at scope exit instead of twice, leaking the overwritten value and violating trace
+equivalence. -/
+theorem buggy_direct_field_overwrite_leaks_old_value_witness :
+    let prog : FieldDropSurfStmt := .seq (.initStruct [0, 1]) (.overwriteField 0)
+    evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog) = [.evDrop 1, .evDrop 0] ∧
+    evalFieldDropSurfProgram prog = [.evDrop 0, .evDrop 1, .evDrop 0] ∧
+    (evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog)).count (.evDrop 0) = 1 ∧
+    (evalFieldDropSurfProgram prog).count (.evDrop 0) = 2 ∧
+    evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog) ≠ evalFieldDropSurfProgram prog := by
+  decide
+
 end FermixFormal.VerifiedDropBceLowering
