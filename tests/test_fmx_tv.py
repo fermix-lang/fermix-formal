@@ -88,6 +88,15 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("neg_v3_borrow_slice_inout_inout_alias", proc.stdout)
         self.assertIn("neg_v3_borrow_slice_escaping_slice", proc.stdout)
         self.assertIn("neg_v3_borrow_slice_flatten_large_byval", proc.stdout)
+        # v3 source cross-check cases
+        self.assertIn("pos_v3_crosscheck_dynamic_subslice_clean", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_tampered_c_idx_check", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_c_define_evasion", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_c_indirect_fp_call", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_omitted_flatten_fn", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_downgraded_inout_to_in", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_c_inline_asm_or_goto", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_dropped_c_guard_skeleton", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1282,6 +1291,153 @@ class FmxTvCliTests(unittest.TestCase):
             proc7 = run_fmx_tv("--check", str(p7))
             self.assertEqual(proc7.returncode, 2)
             self.assertIn("invalid borrow-slice param mode", proc7.stderr)
+
+
+    def test_check_v3_source_cross_check_cli(self) -> None:
+        help_proc = run_fmx_tv("--help")
+        self.assertEqual(help_proc.returncode, 0, msg=help_proc.stderr)
+        self.assertIn("--source", help_proc.stdout)
+        self.assertIn("--c-out", help_proc.stdout)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            clean_fmx = (
+                "// fmx_idx_check in comment must be ignored\n"
+                "@flatten\n"
+                "fn parse_wire(in wire: Slice<u8>, inout out: Slice<u8>, ct_end: usize) -> i64 {\n"
+                "    let note = \"fermix_trap in string\";\n"
+                "    if 17 <= ct_end && ct_end <= wire.len {\n"
+                "        let ct = wire[17..ct_end];\n"
+                "        return ct.len;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n"
+                "@flatten\n"
+                "fn parse_dns_tail(in pkt: Slice<u8>, q_next: usize) -> i64 {\n"
+                "    if q_next <= pkt.len {\n"
+                "        let tail = pkt[q_next..pkt.len];\n"
+                "        return tail.len;\n"
+                "    }\n"
+                "    return -1;\n"
+                "}\n"
+            )
+            clean_c = (
+                "/* fmx_idx_check abort (*fp)() inside C comment */\n"
+                "#include <stdint.h>\n"
+                "#include <string.h>\n"
+                "int64_t parse_wire(const uint8_t * restrict wire, uint8_t * restrict out, size_t ct_end, size_t wire_len) {\n"
+                "    const char *tag = \"fmx_idx_check fermix_trap\";\n"
+                "    if (17 <= ct_end && ct_end <= wire_len) {\n"
+                "        size_t n = ct_end - 17;\n"
+                "        memcpy(out, wire + 17, n);\n"
+                "        return (int64_t)n;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n"
+                "int64_t parse_dns_tail(const uint8_t * restrict pkt, size_t q_next, size_t pkt_len) {\n"
+                "    if (q_next <= pkt_len) {\n"
+                "        return (int64_t)(pkt_len - q_next);\n"
+                "    }\n"
+                "    return -1;\n"
+                "}\n"
+            )
+            clean_witness = {
+                "schema": "fmx-tv-v3",
+                "kind": "borrow-slice",
+                "source": "subslice_ok.fmx",
+                "functions": [
+                    {
+                        "name": "parse_wire",
+                        "flattenAnnotated": True,
+                        "params": [
+                            {"name": "wire", "mode": "in", "sizeBytes": 16, "mutated": False},
+                            {"name": "out", "mode": "inout", "sizeBytes": 16, "mutated": True},
+                            {"name": "ct_end", "mode": "byVal", "sizeBytes": 8, "mutated": False},
+                        ],
+                        "callSites": [],
+                        "slices": [
+                            {"name": "ct", "root": 0, "kind": "readSlice", "escapesScope": False}
+                        ],
+                        "guardCount": 1,
+                        "deferCount": 0,
+                        "returnCount": 2,
+                    },
+                    {
+                        "name": "parse_dns_tail",
+                        "flattenAnnotated": True,
+                        "params": [
+                            {"name": "pkt", "mode": "in", "sizeBytes": 16, "mutated": False},
+                            {"name": "q_next", "mode": "byVal", "sizeBytes": 8, "mutated": False},
+                        ],
+                        "callSites": [],
+                        "slices": [
+                            {"name": "tail", "root": 0, "kind": "readSlice", "escapesScope": False}
+                        ],
+                        "guardCount": 1,
+                        "deferCount": 0,
+                        "returnCount": 2,
+                    },
+                ],
+            }
+
+            fmx_p = tmp / "ok.fmx"
+            c_p = tmp / "ok.c"
+            fmx_p.write_text(clean_fmx, encoding="utf-8")
+            c_p.write_text(clean_c, encoding="utf-8")
+            w_p = write_witness(tmp, "ok.json", clean_witness)
+
+            # Backward-compatible positional witness invocation
+            proc_pos = run_fmx_tv(str(w_p))
+            self.assertEqual(proc_pos.returncode, 0, msg=proc_pos.stderr)
+            self.assertEqual(json.loads(proc_pos.stdout)["status"], "PASS")
+
+            # Clean --source + --c-out + witness -> PASS
+            proc_ok = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(w_p))
+            self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stderr)
+            v_ok = json.loads(proc_ok.stdout)
+            self.assertEqual(v_ok["kind"], "source-cross-check")
+            self.assertEqual(v_ok["status"], "PASS")
+
+            # Negative 1: tampered C containing fmx_idx_check -> FAIL
+            bad_c_idx = tmp / "bad_idx.c"
+            bad_c_idx.write_text(clean_c.replace("size_t n = ct_end - 17;", "size_t n = fmx_idx_check(17, wire_len);"), encoding="utf-8")
+            proc_idx = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_idx), str(w_p))
+            self.assertEqual(proc_idx.returncode, 1)
+            self.assertEqual(json.loads(proc_idx.stdout)["failure"]["reason"], "forbiddenTrapInCBody")
+
+            # Negative 2: #define evasion in C -> FAIL
+            bad_c_def = tmp / "bad_def.c"
+            bad_c_def.write_text("#define sneaky fmx_idx_check\n" + clean_c, encoding="utf-8")
+            proc_def = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_def), str(w_p))
+            self.assertEqual(proc_def.returncode, 1)
+            self.assertEqual(json.loads(proc_def.stdout)["failure"]["reason"], "forbiddenCDefineAlias")
+
+            # Negative 3: indirect (*fp)() call in C -> FAIL
+            bad_c_fp = tmp / "bad_fp.c"
+            bad_c_fp.write_text(clean_c.replace("memcpy(out, wire + 17, n);", "(*fp)(out, wire, n);"), encoding="utf-8")
+            proc_fp = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_fp), str(w_p))
+            self.assertEqual(proc_fp.returncode, 1)
+            self.assertEqual(json.loads(proc_fp.stdout)["failure"]["reason"], "indirectFnPtrCall")
+
+            # Negative 4: omitted @flatten function in .fmx -> FAIL
+            bad_fmx_omit = tmp / "omit.fmx"
+            bad_fmx_omit.write_text(clean_fmx + "@flatten\nfn secret_hot(in x: Slice<u8>) -> i64 { return 0; }\n", encoding="utf-8")
+            proc_omit = run_fmx_tv("--source", str(bad_fmx_omit), "--c-out", str(c_p), str(w_p))
+            self.assertEqual(proc_omit.returncode, 1)
+            self.assertEqual(json.loads(proc_omit.stdout)["failure"]["reason"], "omittedFlattenFnInWitness")
+
+            # Negative 5: inout downgraded to in in witness -> FAIL
+            downgraded = json.loads(json.dumps(clean_witness))
+            downgraded["functions"][0]["params"][1]["mode"] = "in"
+            downgraded["functions"][0]["params"][1]["mutated"] = False
+            w_down = write_witness(tmp, "downgraded.json", downgraded)
+            proc_down = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(w_down))
+            self.assertEqual(proc_down.returncode, 1)
+            self.assertEqual(json.loads(proc_down.stdout)["failure"]["reason"], "paramModeMismatch")
+
+            # Missing --c-out -> exit code 2
+            proc_missing = run_fmx_tv("--source", str(fmx_p), str(w_p))
+            self.assertEqual(proc_missing.returncode, 2)
 
 if __name__ == "__main__":
     unittest.main()

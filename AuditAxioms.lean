@@ -372,3 +372,26 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.BorrowSlice.validateBorrowSliceWitness_rejects_inout_inout_alias
 #print axioms FermixFormal.BorrowSlice.validateBorrowSliceWitness_rejects_escaping_slice
 #print axioms FermixFormal.BorrowSlice.validateBorrowSliceWitness_rejects_flatten_large_byval
+
+-- FermixFormal.BorrowSlice (Wave 11 dynamic lower-bound sub-slice)
+#print axioms FermixFormal.BorrowSlice.subslice_bounds_no_underflow
+#print axioms FermixFormal.BorrowSlice.subslice_offset_in_bounds
+#print axioms FermixFormal.BorrowSlice.subslice_empty_one_past_end_safe
+#print axioms FermixFormal.BorrowSlice.subslice_view_sound
+#print axioms FermixFormal.BorrowSlice.subslice_wire_17_ct_end_sound
+#print axioms FermixFormal.BorrowSlice.subslice_pkt_q_next_len_sound
+
+-- FermixFormal.FlattenAudit (Wave 11 dynamic lower-bound sub-slice flatten safety)
+#print axioms FermixFormal.FlattenAudit.subslice_preserves_flatten_safety
+
+-- FermixFormal.SourceCrossCheck (Wave 11 independent .fmx/.c source cross-checker)
+#print axioms FermixFormal.SourceCrossCheck.flatten_set_bijection_sound
+#print axioms FermixFormal.SourceCrossCheck.c_body_trap_free_sound
+#print axioms FermixFormal.SourceCrossCheck.checkSkeletonAlignment_sound
+#print axioms FermixFormal.SourceCrossCheck.source_cross_check_sound
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_clean_dynamic_subslice
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_tampered_c_idx_check
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_c_define_evasion
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_c_indirect_fp_call
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_omitted_flatten_fn
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_downgraded_inout_to_in

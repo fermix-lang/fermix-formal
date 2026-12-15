@@ -1,0 +1,1011 @@
+import FermixFormal.BorrowSlice
+
+/-!
+# `FermixFormal.SourceCrossCheck` — Independent `.fmx`/`.c` Source Cross-Checker
+
+Pure-kernel Lean 4 independent validator that kicks `emit_tv.fmx` out of the Trusted Computing
+Base (TCB) by directly cross-checking raw `.fmx` source text, emitted `.c` source text, and
+the `fmx-tv-v3` JSON witness together:
+
+1. **Comment- & String-Stripping Token Lexer (`lexSource`, `Tok`)**:
+   - Strips `// ...` line comments, `/* ... */` block comments, `"..."` string literals
+     (respecting `\"`/`\\` escapes), and `'...'` char literals without merging adjacent tokens.
+   - Preserves newline tokens for C preprocessor `#define` line boundaries while handling
+     backslash line continuations (`\\\n`).
+2. **`.fmx` Top-Level `@flatten` Signature Bijection (`checkFlattenBijection`,
+   `flatten_set_bijection_sound`)**:
+   - Extracts every top-level `@flatten`-annotated `fn` declaration (name, `in`/`inout`/`byVal`
+     parameter modifiers, and guard/`defer`/`return` skeleton counts).
+   - Enforces exact bidirectional set equality with the witness's `@flatten` function list
+     (catching omitted `@flatten` functions, phantom witness entries, and downgraded
+     `inout` → `in` parameter modifiers).
+3. **`.c` Restricted C23 Sub-Lexer & Body Audit (`auditCDefines`, `auditCBody`,
+   `c_body_trap_free_sound`)**:
+   - Rejects `#define` macro redefinitions or aliasing of `fmx_idx_check`, `fermix_trap`,
+     `abort`, `__builtin_trap`, `exit`, `_Exit`, `asm`, `goto`, or audited `@flatten` names.
+   - Rejects inline `asm`/`__asm`/`__asm__`, `goto`, indirect function pointer calls
+     `(*...)(...)`, `fmx_idx_check`, `fermix_trap`, `abort`, `__builtin_trap`, and undeclared
+     raw/FFI calls inside every audited `@flatten` C function body.
+4. **Control-Flow Guard & `defer` Skeleton Alignment (`checkSkeletonAlignment`,
+   `source_cross_check_sound`)**:
+   - Verifies that control-flow guard counts (`if`/`while`/`for`/`match`), `defer`/`errdefer`
+     counts, and return-path counts align between `.fmx`, `.c`, and the witness.
+
+Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
+-/
+
+namespace FermixFormal.SourceCrossCheck
+
+open FermixFormal.BorrowSlice
+
+/-! ## 1. Comment- and String-Stripping Token Lexer -/
+
+/-- Token produced by the comment- and string-stripping lexer for `.fmx` and `.c`. -/
+inductive Tok where
+  | ident (s : String)
+  | num (s : String)
+  | sym (c : Char)
+  | strLit
+  | charLit
+  | newline
+  deriving DecidableEq, Repr, BEq
+
+def isIdentStart (c : Char) : Bool :=
+  c.isAlpha || c == '_'
+
+def isIdentCont (c : Char) : Bool :=
+  c.isAlphanum || c == '_'
+
+/-- Skip characters until `\n` (leaving `\n` in the remaining list so line boundaries stay intact). -/
+def skipLineComment : List Char → List Char
+  | [] => []
+  | '\n' :: rest => '\n' :: rest
+  | _ :: rest => skipLineComment rest
+
+/-- Skip characters inside `/* ... */` until the closing `*/`. -/
+def skipBlockComment : List Char → List Char
+  | [] => []
+  | '*' :: '/' :: rest => rest
+  | _ :: rest => skipBlockComment rest
+
+/-- Skip characters inside a quoted string or char literal (handling `\` escapes). -/
+def skipQuoted (quote : Char) : List Char → List Char
+  | [] => []
+  | '\\' :: _ :: rest => skipQuoted quote rest
+  | c :: rest => if c == quote then rest else skipQuoted quote rest
+
+/-- Collect contiguous identifier characters. -/
+def takeIdentAux (acc : List Char) : List Char → List Char × List Char
+  | [] => (acc.reverse, [])
+  | c :: rest =>
+      if isIdentCont c then
+        takeIdentAux (c :: acc) rest
+      else
+        (acc.reverse, c :: rest)
+
+/-- Collect contiguous numeric literal characters. -/
+def takeNumAux (acc : List Char) : List Char → List Char × List Char
+  | [] => (acc.reverse, [])
+  | c :: rest =>
+      if c.isAlphanum || c == '_' then
+        takeNumAux (c :: acc) rest
+      else
+        (acc.reverse, c :: rest)
+
+/-- Fuel-bounded total lexer stripping `//`, `/* ... */`, `"..."`, and `'...'`. -/
+def lexLoop : Nat → List Char → List Tok → List Tok
+  | 0, _, acc => acc.reverse
+  | _, [], acc => acc.reverse
+  | fuel + 1, '/' :: '/' :: rest, acc =>
+      lexLoop fuel (skipLineComment rest) acc
+  | fuel + 1, '/' :: '*' :: rest, acc =>
+      lexLoop fuel (skipBlockComment rest) acc
+  | fuel + 1, '"' :: rest, acc =>
+      lexLoop fuel (skipQuoted '"' rest) (.strLit :: acc)
+  | fuel + 1, '\'' :: rest, acc =>
+      lexLoop fuel (skipQuoted '\'' rest) (.charLit :: acc)
+  | fuel + 1, '\\' :: '\n' :: rest, acc =>
+      lexLoop fuel rest acc
+  | fuel + 1, '\\' :: '\r' :: '\n' :: rest, acc =>
+      lexLoop fuel rest acc
+  | fuel + 1, '\n' :: rest, acc =>
+      lexLoop fuel rest (.newline :: acc)
+  | fuel + 1, c :: rest, acc =>
+      if c == ' ' || c == '\t' || c == '\r' then
+        lexLoop fuel rest acc
+      else if isIdentStart c then
+        let (chars, rem) := takeIdentAux [c] rest
+        lexLoop fuel rem (.ident (String.ofList chars) :: acc)
+      else if c.isDigit then
+        let (chars, rem) := takeNumAux [c] rest
+        lexLoop fuel rem (.num (String.ofList chars) :: acc)
+      else
+        lexLoop fuel rest (.sym c :: acc)
+
+/-- Lex raw `.fmx` or `.c` source text into tokens with comments and string contents stripped. -/
+def lexSource (src : String) : List Tok :=
+  let cs := src.toList
+  lexLoop (cs.length + 1) cs []
+
+/-- Remove `.newline` tokens for free-form syntax scanning. -/
+def dropNewlines (toks : List Tok) : List Tok :=
+  toks.filter (fun t => t != .newline)
+
+/-! ## 2. Balanced Delimiter & Skeleton Counting Helpers -/
+
+/-- Consume tokens inside a balanced delimiter pair (`openC` / `closeC`) after the opening
+delimiter has already been consumed. Returns `(innerTokens, remainingTokensAfterClose)`. -/
+def takeBalanced (openC closeC : Char) : Nat → Nat → List Tok → List Tok → List Tok × List Tok
+  | 0, _, _, acc => (acc.reverse, [])
+  | _, _, [], acc => (acc.reverse, [])
+  | fuel + 1, depth, t :: rest, acc =>
+      if t == .sym openC then
+        takeBalanced openC closeC fuel (depth + 1) rest (t :: acc)
+      else if t == .sym closeC then
+        if depth == 0 then
+          (acc.reverse, rest)
+        else
+          takeBalanced openC closeC fuel (depth - 1) rest (t :: acc)
+      else
+        takeBalanced openC closeC fuel depth rest (t :: acc)
+
+/-- Split a parameter-list token stream by top-level `,` (respecting nested `()`, `<>`, `[]`, `{}`). -/
+def splitTopLevelCommas : Nat → Nat → List Tok → List Tok → List (List Tok) → List (List Tok)
+  | 0, _, _, cur, acc =>
+      let acc' := if cur.isEmpty then acc else cur.reverse :: acc
+      acc'.reverse
+  | _, _, [], cur, acc =>
+      let acc' := if cur.isEmpty then acc else cur.reverse :: acc
+      acc'.reverse
+  | fuel + 1, depth, t :: rest, cur, acc =>
+      if t == .sym '(' || t == .sym '<' || t == .sym '[' || t == .sym '{' then
+        splitTopLevelCommas fuel (depth + 1) rest (t :: cur) acc
+      else if t == .sym ')' || t == .sym '>' || t == .sym ']' || t == .sym '}' then
+        splitTopLevelCommas fuel (depth - 1) rest (t :: cur) acc
+      else if t == .sym ',' && depth == 0 then
+        splitTopLevelCommas fuel 0 rest [] (cur.reverse :: acc)
+      else
+        splitTopLevelCommas fuel depth rest (t :: cur) acc
+
+/-- Extract the `ParamMode` of a single `.fmx` parameter token slice. -/
+def parseFmxParamMode (paramToks : List Tok) : ParamMode :=
+  match paramToks with
+  | .ident "inout" :: _ => .inoutBorrow
+  | .ident "in" :: _ => .inBorrow
+  | _ =>
+      if paramToks.any (fun t => t == .ident "inout") then .inoutBorrow
+      else if paramToks.any (fun t => t == .ident "in") then .inBorrow
+      else .byVal
+
+/-- Parse all parameter modes from the tokens inside a `.fmx` `fn name(...)` parameter list. -/
+def parseFmxParamModes (paramListToks : List Tok) : List ParamMode :=
+  if paramListToks.isEmpty then []
+  else
+    let segments := splitTopLevelCommas (paramListToks.length + 1) 0 paramListToks [] []
+    segments.filter (fun seg => !seg.isEmpty) |>.map parseFmxParamMode
+
+/-- Count how many tokens in `toks` are identifiers belonging to `keywords`. -/
+def countIdentsIn (keywords : List String) (toks : List Tok) : Nat :=
+  toks.foldl (fun acc t =>
+    match t with
+    | .ident s => if keywords.contains s then acc + 1 else acc
+    | _ => acc) 0
+
+def fmxGuardKeywords : List String := ["if", "while", "for", "match"]
+def fmxDeferKeywords : List String := ["defer", "errdefer"]
+def cGuardKeywords : List String := ["if", "while", "for", "switch"]
+
+/-! ## 3. `.fmx` Top-Level `@flatten` Signature Extractor -/
+
+/-- Extracted top-level `.fmx` function signature and control-flow skeleton. -/
+structure FmxFnSig where
+  name : String
+  flattenAnnotated : Bool
+  paramModes : List ParamMode
+  guardCount : Nat
+  deferCount : Nat
+  returnCount : Nat
+  deriving DecidableEq, Repr, BEq
+
+/-- Skip tokens between `fn name(...)` and its opening `{` (or `;` for an extern prototype). -/
+def skipToBodyOrSemi : Nat → List Tok → Option (List Tok)
+  | 0, _ => none
+  | _, [] => none
+  | _ + 1, .sym '{' :: rest => some rest
+  | _, .sym ';' :: _ => none
+  | fuel + 1, .sym '(' :: rest =>
+      let (_, after) := takeBalanced '(' ')' (rest.length + 1) 0 rest []
+      skipToBodyOrSemi fuel after
+  | fuel + 1, _ :: rest => skipToBodyOrSemi fuel rest
+
+/-- Scan top-level `.fmx` tokens (newlines stripped) to extract all `fn` declarations,
+tracking whether each was preceded by `@flatten`. -/
+def extractFmxFnsLoop : Nat → Bool → List Tok → List FmxFnSig → List FmxFnSig
+  | 0, _, _, acc => acc.reverse
+  | _, _, [], acc => acc.reverse
+  | fuel + 1, pendingFlatten, .sym '@' :: .ident attr :: rest, acc =>
+      let pf := pendingFlatten || (attr == "flatten")
+      match rest with
+      | .sym '(' :: rest2 =>
+          let (_, after) := takeBalanced '(' ')' (rest2.length + 1) 0 rest2 []
+          extractFmxFnsLoop fuel pf after acc
+      | _ =>
+          extractFmxFnsLoop fuel pf rest acc
+  | fuel + 1, pendingFlatten, .ident "pub" :: rest, acc =>
+      extractFmxFnsLoop fuel pendingFlatten rest acc
+  | fuel + 1, pendingFlatten, .ident "export" :: rest, acc =>
+      extractFmxFnsLoop fuel pendingFlatten rest acc
+  | fuel + 1, pendingFlatten, .ident "inline" :: rest, acc =>
+      extractFmxFnsLoop fuel pendingFlatten rest acc
+  | fuel + 1, pendingFlatten, .ident "fn" :: .ident fnName :: rest, acc =>
+      let restAfterGen :=
+        match rest with
+        | .sym '<' :: r => (takeBalanced '<' '>' (r.length + 1) 0 r []).2
+        | _ => rest
+      match restAfterGen with
+      | .sym '(' :: restParams =>
+          let (paramToks, afterParams) := takeBalanced '(' ')' (restParams.length + 1) 0 restParams []
+          match skipToBodyOrSemi (afterParams.length + 1) afterParams with
+          | none =>
+              extractFmxFnsLoop fuel false afterParams acc
+          | some bodyStart =>
+              let (bodyToks, afterBody) := takeBalanced '{' '}' (bodyStart.length + 1) 0 bodyStart []
+              let sig : FmxFnSig := {
+                name := fnName
+                flattenAnnotated := pendingFlatten
+                paramModes := parseFmxParamModes paramToks
+                guardCount := countIdentsIn fmxGuardKeywords bodyToks
+                deferCount := countIdentsIn fmxDeferKeywords bodyToks
+                returnCount := countIdentsIn ["return"] bodyToks
+              }
+              extractFmxFnsLoop fuel false afterBody (sig :: acc)
+      | _ =>
+          extractFmxFnsLoop fuel false restAfterGen acc
+  | fuel + 1, _, .sym '{' :: rest, acc =>
+      let (_, after) := takeBalanced '{' '}' (rest.length + 1) 0 rest []
+      extractFmxFnsLoop fuel false after acc
+  | fuel + 1, pendingFlatten, .ident kw :: rest, acc =>
+      let pf :=
+        if kw == "struct" || kw == "enum" || kw == "const" || kw == "let" || kw == "type" || kw == "extern" then
+          false
+        else
+          pendingFlatten
+      extractFmxFnsLoop fuel pf rest acc
+  | fuel + 1, pendingFlatten, _ :: rest, acc =>
+      extractFmxFnsLoop fuel pendingFlatten rest acc
+
+/-- Extract all top-level `fn` definitions from a lexed `.fmx` token stream. -/
+def extractFmxFns (toks : List Tok) : List FmxFnSig :=
+  let clean := dropNewlines toks
+  extractFmxFnsLoop (clean.length + 1) false clean []
+
+/-- Extract only top-level `@flatten`-annotated `fn` definitions from a lexed `.fmx` token stream. -/
+def extractFmxFlattenFns (toks : List Tok) : List FmxFnSig :=
+  (extractFmxFns toks).filter (fun f => f.flattenAnnotated)
+
+/-! ## 4. Witness Summary, Failure Diagnostics & `@flatten` Bijection -/
+
+/-- Function-level summary extracted from an `fmx-tv-v3` JSON witness for source cross-checking. -/
+structure WitnessFnSpec where
+  name : String
+  flattenAnnotated : Bool
+  paramModes : Option (List ParamMode) := none
+  expectedGuardCount : Option Nat := none
+  expectedDeferCount : Option Nat := none
+  expectedReturnCount : Option Nat := none
+  deriving DecidableEq, Repr, BEq
+
+/-- Top-level witness summary fed into `crossCheckSourceAndC`. -/
+structure CrossCheckWitness where
+  source : String
+  functions : List WitnessFnSpec
+  allowedCallees : List String := []
+  deriving DecidableEq, Repr, BEq
+
+/-- Extract `@flatten`-annotated function entries from a `CrossCheckWitness`. -/
+def witnessFlattenFns (w : CrossCheckWitness) : List WitnessFnSpec :=
+  w.functions.filter (fun f => f.flattenAnnotated)
+
+/-- Structured failure diagnostics emitted by `crossCheckSourceAndC`. -/
+inductive CrossCheckFailure where
+  | noFlattenFunctionsInWitness
+  | omittedFlattenFnInWitness (fnName : String)
+  | phantomFlattenFnInWitness (fnName : String)
+  | paramModeMismatch (fnName : String) (fmxModes : List ParamMode) (witnessModes : List ParamMode)
+  | forbiddenCDefine (macroName : String)
+  | forbiddenCDefineAlias (macroName : String) (targetIdent : String)
+  | missingCFunction (fnName : String)
+  | forbiddenTrapInCBody (fnName : String) (ident : String)
+  | forbiddenAsmInCBody (fnName : String) (ident : String)
+  | forbiddenGotoInCBody (fnName : String)
+  | indirectFnPtrCall (fnName : String)
+  | undeclaredRawFfiCall (fnName : String) (callee : String)
+  | guardSkeletonMismatch (fnName : String) (fmxGuards : Nat) (cGuards : Nat)
+  | deferSkeletonMismatch (fnName : String) (fmxDefers : Nat) (expectedDefers : Nat)
+  | returnSkeletonMismatch (fnName : String) (fmxReturns : Nat) (cReturns : Nat)
+  deriving DecidableEq, Repr, BEq
+
+/-- Result of running the independent source cross-checker. -/
+inductive CrossCheckResult where
+  | ok
+  | invalid (failure : CrossCheckFailure)
+  deriving DecidableEq, Repr, BEq
+
+def CrossCheckResult.isOk : CrossCheckResult → Bool
+  | .ok => true
+  | .invalid _ => false
+
+/-- Check forward inclusion: every `.fmx` `@flatten` function appears in the witness
+with matching parameter modifiers (whenever the witness specifies `paramModes`). -/
+def checkFmxInWitness : List FmxFnSig → List WitnessFnSpec → CrossCheckResult
+  | [], _ => .ok
+  | f :: rest, witFns =>
+      match witFns.find? (fun w => w.name == f.name) with
+      | none => .invalid (.omittedFlattenFnInWitness f.name)
+      | some w =>
+          match w.paramModes with
+          | none => checkFmxInWitness rest witFns
+          | some modes =>
+              if decide (f.paramModes = modes) then
+                checkFmxInWitness rest witFns
+              else
+                .invalid (.paramModeMismatch f.name f.paramModes modes)
+
+/-- Check reverse inclusion: every witness `@flatten` function appears in `.fmx`. -/
+def checkWitnessInFmx : List WitnessFnSpec → List FmxFnSig → CrossCheckResult
+  | [], _ => .ok
+  | w :: rest, fmxFns =>
+      match fmxFns.find? (fun f => f.name == w.name) with
+      | none => .invalid (.phantomFlattenFnInWitness w.name)
+      | some _ => checkWitnessInFmx rest fmxFns
+
+/-- Exact bidirectional `@flatten` set equality + parameter modifier agreement check. -/
+def checkFlattenBijection (fmxFns : List FmxFnSig) (witFns : List WitnessFnSpec) :
+    CrossCheckResult :=
+  match checkFmxInWitness fmxFns witFns with
+  | .invalid f => .invalid f
+  | .ok => checkWitnessInFmx witFns fmxFns
+
+private theorem checkFmxInWitness_sound :
+    ∀ (fmxFns : List FmxFnSig) (witFns : List WitnessFnSpec),
+      checkFmxInWitness fmxFns witFns = .ok →
+      ∀ f ∈ fmxFns, ∃ w ∈ witFns, w.name = f.name ∧
+        (∀ modes, w.paramModes = some modes → f.paramModes = modes)
+  | [], _, _, f, hf => by cases hf
+  | hd :: tl, witFns, h, f, hf => by
+      simp only [checkFmxInWitness] at h
+      cases hFind : witFns.find? (fun w => w.name == hd.name) with
+      | none => simp [hFind] at h
+      | some w =>
+          simp only [hFind] at h
+          have hwMem : w ∈ witFns := List.mem_of_find?_eq_some hFind
+          have hwName : w.name = hd.name := by
+            have hp := List.find?_some hFind
+            simpa [beq_iff_eq] using hp
+          cases hModes : w.paramModes with
+          | none =>
+              simp only [hModes] at h
+              cases hf with
+              | head =>
+                  exact ⟨w, hwMem, hwName, fun modes hEq => by simp [hModes] at hEq⟩
+              | tail _ hmem =>
+                  exact checkFmxInWitness_sound tl witFns h f hmem
+          | some modes =>
+              simp only [hModes] at h
+              by_cases hEq : hd.paramModes = modes
+              · simp only [hEq, decide_true, ↓reduceIte] at h
+                cases hf with
+                | head =>
+                    refine ⟨w, hwMem, hwName, fun m hm => ?_⟩
+                    have hmeq : modes = m := by simpa [hModes] using hm
+                    subst hmeq
+                    exact hEq
+                | tail _ hmem =>
+                    exact checkFmxInWitness_sound tl witFns h f hmem
+              · simp [hEq] at h
+
+private theorem checkWitnessInFmx_sound :
+    ∀ (witFns : List WitnessFnSpec) (fmxFns : List FmxFnSig),
+      checkWitnessInFmx witFns fmxFns = .ok →
+      ∀ w ∈ witFns, ∃ f ∈ fmxFns, f.name = w.name
+  | [], _, _, w, hw => by cases hw
+  | hd :: tl, fmxFns, h, w, hw => by
+      simp only [checkWitnessInFmx] at h
+      cases hFind : fmxFns.find? (fun f => f.name == hd.name) with
+      | none => simp [hFind] at h
+      | some f =>
+          simp only [hFind] at h
+          cases hw with
+          | head =>
+              exact ⟨f, List.mem_of_find?_eq_some hFind, by
+                have hp := List.find?_some hFind
+                simpa [beq_iff_eq] using hp⟩
+          | tail _ hmem =>
+              exact checkWitnessInFmx_sound tl fmxFns h w hmem
+
+/-- Soundness Theorem 1 (`flatten_set_bijection_sound`):
+If `checkFlattenBijection fmxFns witFns = .ok`, then `.fmx` `@flatten` functions and witness
+`@flatten` entries are in exact bidirectional name bijection, and every witness-specified
+parameter modifier list (`in` / `inout` / `byVal`) matches `.fmx` verbatim. -/
+theorem flatten_set_bijection_sound (fmxFns : List FmxFnSig) (witFns : List WitnessFnSpec)
+    (h : checkFlattenBijection fmxFns witFns = .ok) :
+    (∀ f ∈ fmxFns, ∃ w ∈ witFns, w.name = f.name ∧
+      (∀ modes, w.paramModes = some modes → f.paramModes = modes)) ∧
+    (∀ w ∈ witFns, ∃ f ∈ fmxFns, f.name = w.name) := by
+  unfold checkFlattenBijection at h
+  cases hFwd : checkFmxInWitness fmxFns witFns with
+  | invalid err => simp [hFwd] at h
+  | ok =>
+      simp only [hFwd] at h
+      exact ⟨checkFmxInWitness_sound fmxFns witFns hFwd,
+             checkWitnessInFmx_sound witFns fmxFns h⟩
+
+/-! ## 5. Restricted C23 Sub-Lexer, `#define` Hygiene Audit & Body Audit -/
+
+/-- Trap/abort identifiers strictly prohibited inside audited `@flatten` C bodies. -/
+def forbiddenTrapIdents : List String :=
+  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap"]
+
+/-- Macro names that `#define` is strictly prohibited from redefining. -/
+def forbiddenDefineNames : List String :=
+  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap", "exit", "_Exit"]
+
+/-- Identifiers strictly prohibited on the right-hand side of any `#define` macro in emitted C. -/
+def forbiddenDefineRhsIdents : List String :=
+  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap", "asm", "__asm", "__asm__", "goto"]
+
+/-- Inline assembly keywords strictly prohibited inside audited `@flatten` C bodies. -/
+def forbiddenAsmIdents : List String :=
+  ["asm", "__asm", "__asm__"]
+
+/-- Pure C23 builtin/primitive callees allowed inside audited `@flatten` C bodies. -/
+def safeCBuiltinCallees : List String :=
+  ["memcpy", "memmove", "memset", "sizeof", "alignof", "_Alignof", "typeof",
+   "__builtin_expect", "__builtin_assume", "FMX_LIKELY", "FMX_UNLIKELY"]
+
+/-- C control-flow keywords that may precede `(` without representing a function call. -/
+def cControlKeywords : List String :=
+  ["if", "while", "for", "switch", "return", "sizeof", "alignof", "_Alignof", "typeof"]
+
+/-- Split a token list into lines delimited by `.newline`. -/
+def splitLinesAux (cur : List Tok) (acc : List (List Tok)) : List Tok → List (List Tok)
+  | [] => (cur.reverse :: acc).reverse
+  | .newline :: rest => splitLinesAux [] (cur.reverse :: acc) rest
+  | t :: rest => splitLinesAux (t :: cur) acc rest
+
+/-- Extract `(macroName, rhsTokens)` pairs from all `#define` preprocessor lines in C tokens. -/
+def extractCDefines (toks : List Tok) : List (String × List Tok) :=
+  let lines := splitLinesAux [] [] toks
+  lines.filterMap (fun line =>
+    match line with
+    | .sym '#' :: .ident "define" :: .ident macroName :: rhs => some (macroName, rhs)
+    | _ => none)
+
+/-- Find the first forbidden identifier in a `#define` right-hand side token list. -/
+def findForbiddenRhsIdent : List Tok → Option String
+  | [] => none
+  | .ident s :: rest =>
+      if forbiddenDefineRhsIdents.contains s then some s else findForbiddenRhsIdent rest
+  | _ :: rest => findForbiddenRhsIdent rest
+
+/-- Audit all `#define` directives in a C file against forbidden trap/evasion macros and
+audited `@flatten` function names. -/
+def auditCDefineList (auditedNames : List String) :
+    List (String × List Tok) → CrossCheckResult
+  | [] => .ok
+  | (macroName, rhs) :: rest =>
+      if forbiddenDefineNames.contains macroName ||
+         auditedNames.contains macroName ||
+         auditedNames.any (fun n => "fmx_" ++ n == macroName) then
+        .invalid (.forbiddenCDefine macroName)
+      else
+        match findForbiddenRhsIdent rhs with
+        | some target => .invalid (.forbiddenCDefineAlias macroName target)
+        | none => auditCDefineList auditedNames rest
+
+/-- File-wide C `#define` macro hygiene audit. -/
+def auditCDefines (auditedNames : List String) (cToks : List Tok) : CrossCheckResult :=
+  auditCDefineList auditedNames (extractCDefines cToks)
+
+/-- Parsed top-level C function definition. -/
+structure CFnDef where
+  name : String
+  body : List Tok
+  guardCount : Nat
+  returnCount : Nat
+  deriving DecidableEq, Repr, BEq
+
+/-- Whether a C function name matches a `.fmx` function name (exact or `fmx_`-prefixed). -/
+def cFnMatchesName (fmxName cName : String) : Bool :=
+  cName == fmxName || cName == "fmx_" ++ fmxName
+
+/-- Scan top-level C tokens (newlines stripped) to extract function definitions `name(...) { body }`. -/
+def extractCFnsLoop : Nat → List Tok → List CFnDef → List CFnDef
+  | 0, _, acc => acc.reverse
+  | _, [], acc => acc.reverse
+  | fuel + 1, .ident fnName :: .sym '(' :: rest, acc =>
+      let (_, afterParams) := takeBalanced '(' ')' (rest.length + 1) 0 rest []
+      match afterParams with
+      | .sym '{' :: bodyStart =>
+          let (bodyToks, afterBody) := takeBalanced '{' '}' (bodyStart.length + 1) 0 bodyStart []
+          let defn : CFnDef := {
+            name := fnName
+            body := bodyToks
+            guardCount := countIdentsIn cGuardKeywords bodyToks
+            returnCount := countIdentsIn ["return"] bodyToks
+          }
+          extractCFnsLoop fuel afterBody (defn :: acc)
+      | _ =>
+          extractCFnsLoop fuel afterParams acc
+  | fuel + 1, .sym '{' :: rest, acc =>
+      let (_, after) := takeBalanced '{' '}' (rest.length + 1) 0 rest []
+      extractCFnsLoop fuel after acc
+  | fuel + 1, _ :: rest, acc =>
+      extractCFnsLoop fuel rest acc
+
+/-- Extract all top-level C function definitions from a lexed C token stream. -/
+def extractCFns (cToks : List Tok) : List CFnDef :=
+  let clean := dropNewlines cToks
+  extractCFnsLoop (clean.length + 1) clean []
+
+/-- Detect indirect function pointer calls `(*...)(...)` in a C function body token stream. -/
+def hasIndirectFnPtrCall : List Tok → Bool
+  | [] => false
+  | .sym '(' :: .sym '*' :: rest =>
+      let (_, afterClose) := takeBalanced '(' ')' (rest.length + 1) 0 rest []
+      match afterClose with
+      | .sym '(' :: _ => true
+      | _ => hasIndirectFnPtrCall rest
+  | _ :: rest => hasIndirectFnPtrCall rest
+
+/-- Find the first undeclared raw/FFI call `ident(...)` in a C function body token stream. -/
+def findUndeclaredCall (allowedCallees : List String) : List Tok → Option String
+  | [] => none
+  | .ident callee :: .sym '(' :: rest =>
+      if cControlKeywords.contains callee ||
+         safeCBuiltinCallees.contains callee ||
+         allowedCallees.contains callee then
+        findUndeclaredCall allowedCallees rest
+      else
+        some callee
+  | _ :: rest => findUndeclaredCall allowedCallees rest
+
+/-- Check that every token in a C body is free of forbidden trap calls, inline assembly, and `goto`. -/
+def checkBodyNoForbiddenToks (fnName : String) : List Tok → CrossCheckResult
+  | [] => .ok
+  | .ident s :: rest =>
+      if forbiddenTrapIdents.contains s then
+        .invalid (.forbiddenTrapInCBody fnName s)
+      else if forbiddenAsmIdents.contains s then
+        .invalid (.forbiddenAsmInCBody fnName s)
+      else if s == "goto" then
+        .invalid (.forbiddenGotoInCBody fnName)
+      else
+        checkBodyNoForbiddenToks fnName rest
+  | _ :: rest => checkBodyNoForbiddenToks fnName rest
+
+/-- Full C body audit for an audited `@flatten` function:
+1. Zero `fmx_idx_check`, `fermix_trap`, `abort`, `__builtin_trap`, `asm`/`__asm__`, `goto`;
+2. Zero indirect function pointer calls `(*...)(...)`;
+3. Zero undeclared raw/FFI calls. -/
+def auditCBody (fnName : String) (allowedCallees : List String) (body : List Tok) :
+    CrossCheckResult :=
+  match checkBodyNoForbiddenToks fnName body with
+  | .invalid f => .invalid f
+  | .ok =>
+      if hasIndirectFnPtrCall body then
+        .invalid (.indirectFnPtrCall fnName)
+      else
+        match findUndeclaredCall allowedCallees body with
+        | some callee => .invalid (.undeclaredRawFfiCall fnName callee)
+        | none => .ok
+
+/-- Declarative trap-free & evasion-free C body predicate. -/
+def CBodyTrapFreeAndClean (allowedCallees : List String) (body : List Tok) : Prop :=
+  (∀ t ∈ body,
+    (∀ id ∈ forbiddenTrapIdents, t ≠ .ident id) ∧
+    (∀ id ∈ forbiddenAsmIdents, t ≠ .ident id) ∧
+    t ≠ .ident "goto") ∧
+  hasIndirectFnPtrCall body = false ∧
+  findUndeclaredCall allowedCallees body = none
+
+private theorem checkBodyNoForbiddenToks_sound (fnName : String) :
+    ∀ (body : List Tok),
+      checkBodyNoForbiddenToks fnName body = .ok →
+      ∀ t ∈ body,
+        (∀ id ∈ forbiddenTrapIdents, t ≠ .ident id) ∧
+        (∀ id ∈ forbiddenAsmIdents, t ≠ .ident id) ∧
+        t ≠ .ident "goto"
+  | [], _, t, ht => by cases ht
+  | hd :: tl, h, t, ht => by
+      cases hd with
+      | ident s =>
+          simp only [checkBodyNoForbiddenToks] at h
+          split at h
+          · cases h
+          · rename_i hTrap
+            split at h
+            · cases h
+            · rename_i hAsm
+              split at h
+              · cases h
+              · rename_i hGoto
+                cases ht with
+                | head =>
+                    refine ⟨?_, ?_, ?_⟩
+                    · intro id hid hEq
+                      cases hEq
+                      exact hTrap (List.contains_iff_mem.2 hid)
+                    · intro id hid hEq
+                      cases hEq
+                      exact hAsm (List.contains_iff_mem.2 hid)
+                    · intro hEq
+                      cases hEq
+                      exact hGoto (by decide)
+                | tail _ hmem =>
+                    exact checkBodyNoForbiddenToks_sound fnName tl h t hmem
+      | num _ | sym _ | strLit | charLit | newline =>
+          simp only [checkBodyNoForbiddenToks] at h
+          cases ht with
+          | head =>
+              refine ⟨?_, ?_, ?_⟩
+              · intro _ _ hEq; cases hEq
+              · intro _ _ hEq; cases hEq
+              · intro hEq; cases hEq
+          | tail _ hmem =>
+              exact checkBodyNoForbiddenToks_sound fnName tl h t hmem
+
+/-- Soundness Theorem 2 (`c_body_trap_free_sound`):
+If `auditCBody fnName allowedCallees body = .ok`, then `body` contains zero forbidden trap/abort
+identifiers (`fmx_idx_check`, `fermix_trap`, `abort`, `__builtin_trap`), zero inline assembly,
+zero `goto`, zero indirect function pointer calls `(*...)(...)`, and zero undeclared raw/FFI calls. -/
+theorem c_body_trap_free_sound (fnName : String) (allowedCallees : List String) (body : List Tok)
+    (h : auditCBody fnName allowedCallees body = .ok) :
+    CBodyTrapFreeAndClean allowedCallees body := by
+  unfold auditCBody at h
+  cases hToks : checkBodyNoForbiddenToks fnName body with
+  | invalid f => simp [hToks] at h
+  | ok =>
+      simp only [hToks] at h
+      by_cases hInd : hasIndirectFnPtrCall body = true
+      · simp [hInd] at h
+      · simp only [hInd, Bool.false_eq_true, ↓reduceIte] at h
+        cases hCall : findUndeclaredCall allowedCallees body with
+        | some callee => simp [hCall] at h
+        | none =>
+            exact ⟨checkBodyNoForbiddenToks_sound fnName body hToks,
+                   by cases hI : hasIndirectFnPtrCall body <;> simp_all,
+                   hCall⟩
+
+/-! ## 6. Control-Flow Guard & `defer` Skeleton Alignment & Full Cross-Checker -/
+
+/-- Declarative skeleton alignment invariant between `.fmx`, `.c`, and the witness. -/
+def SkeletonAligned (fmxFn : FmxFnSig) (cFn : CFnDef) (wFn : WitnessFnSpec) : Prop :=
+  fmxFn.guardCount ≤ cFn.guardCount ∧
+  fmxFn.returnCount ≤ cFn.returnCount ∧
+  (fmxFn.deferCount > 0 → 1 ≤ cFn.returnCount) ∧
+  (∀ g, wFn.expectedGuardCount = some g → fmxFn.guardCount = g ∧ g ≤ cFn.guardCount) ∧
+  (∀ d, wFn.expectedDeferCount = some d → fmxFn.deferCount = d) ∧
+  (∀ r, wFn.expectedReturnCount = some r → fmxFn.returnCount = r ∧ r ≤ cFn.returnCount)
+
+/-- Check optional expected guard count against `.fmx` and `.c` guard counts. -/
+def checkExpectedGuard (fnName : String) (fmxG cG : Nat) : Option Nat → CrossCheckResult
+  | none => .ok
+  | some g =>
+      if fmxG == g && decide (g ≤ cG) then .ok
+      else .invalid (.guardSkeletonMismatch fnName fmxG cG)
+
+/-- Check optional expected `defer` count against `.fmx` `defer`/`errdefer` count. -/
+def checkExpectedDefer (fnName : String) (fmxD : Nat) : Option Nat → CrossCheckResult
+  | none => .ok
+  | some d =>
+      if fmxD == d then .ok
+      else .invalid (.deferSkeletonMismatch fnName fmxD d)
+
+/-- Check optional expected return count against `.fmx` and `.c` return counts. -/
+def checkExpectedReturn (fnName : String) (fmxR cR : Nat) : Option Nat → CrossCheckResult
+  | none => .ok
+  | some r =>
+      if fmxR == r && decide (r ≤ cR) then .ok
+      else .invalid (.returnSkeletonMismatch fnName fmxR cR)
+
+/-- Check control-flow guard, `defer`, and return-path skeleton alignment for one `@flatten` fn. -/
+def checkSkeletonAlignment (fmxFn : FmxFnSig) (cFn : CFnDef) (wFn : WitnessFnSpec) :
+    CrossCheckResult :=
+  if cFn.guardCount < fmxFn.guardCount then
+    .invalid (.guardSkeletonMismatch wFn.name fmxFn.guardCount cFn.guardCount)
+  else if cFn.returnCount < fmxFn.returnCount then
+    .invalid (.returnSkeletonMismatch wFn.name fmxFn.returnCount cFn.returnCount)
+  else if fmxFn.deferCount > 0 && cFn.returnCount == 0 then
+    .invalid (.returnSkeletonMismatch wFn.name fmxFn.returnCount cFn.returnCount)
+  else
+    match checkExpectedGuard wFn.name fmxFn.guardCount cFn.guardCount wFn.expectedGuardCount with
+    | .invalid f => .invalid f
+    | .ok =>
+        match checkExpectedDefer wFn.name fmxFn.deferCount wFn.expectedDeferCount with
+        | .invalid f => .invalid f
+        | .ok => checkExpectedReturn wFn.name fmxFn.returnCount cFn.returnCount wFn.expectedReturnCount
+
+private theorem checkExpectedGuard_sound (fnName : String) (fmxG cG : Nat) (opt : Option Nat)
+    (h : checkExpectedGuard fnName fmxG cG opt = .ok) :
+    ∀ g, opt = some g → fmxG = g ∧ g ≤ cG := by
+  intro g hg
+  subst hg
+  unfold checkExpectedGuard at h
+  by_cases hOk : ((fmxG == g) && decide (g ≤ cG)) = true
+  · simpa [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using hOk
+  · simp [hOk] at h
+
+private theorem checkExpectedDefer_sound (fnName : String) (fmxD : Nat) (opt : Option Nat)
+    (h : checkExpectedDefer fnName fmxD opt = .ok) :
+    ∀ d, opt = some d → fmxD = d := by
+  intro d hd
+  subst hd
+  unfold checkExpectedDefer at h
+  by_cases hOk : (fmxD == d) = true
+  · simpa [beq_iff_eq] using hOk
+  · simp [hOk] at h
+
+private theorem checkExpectedReturn_sound (fnName : String) (fmxR cR : Nat) (opt : Option Nat)
+    (h : checkExpectedReturn fnName fmxR cR opt = .ok) :
+    ∀ r, opt = some r → fmxR = r ∧ r ≤ cR := by
+  intro r hr
+  subst hr
+  unfold checkExpectedReturn at h
+  by_cases hOk : ((fmxR == r) && decide (r ≤ cR)) = true
+  · simpa [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using hOk
+  · simp [hOk] at h
+
+theorem checkSkeletonAlignment_sound (fmxFn : FmxFnSig) (cFn : CFnDef) (wFn : WitnessFnSpec)
+    (h : checkSkeletonAlignment fmxFn cFn wFn = .ok) :
+    SkeletonAligned fmxFn cFn wFn := by
+  unfold checkSkeletonAlignment at h
+  by_cases hG : cFn.guardCount < fmxFn.guardCount
+  · simp [hG] at h
+  · simp only [hG, ↓reduceIte] at h
+    by_cases hR : cFn.returnCount < fmxFn.returnCount
+    · simp [hR] at h
+    · simp only [hR, ↓reduceIte] at h
+      by_cases hD0 : (decide (fmxFn.deferCount > 0) && (cFn.returnCount == 0)) = true
+      · simp [hD0] at h
+      · simp only [hD0, Bool.false_eq_true, ↓reduceIte] at h
+        cases hEG : checkExpectedGuard wFn.name fmxFn.guardCount cFn.guardCount wFn.expectedGuardCount with
+        | invalid f => simp [hEG] at h
+        | ok =>
+            simp only [hEG] at h
+            cases hED : checkExpectedDefer wFn.name fmxFn.deferCount wFn.expectedDeferCount with
+            | invalid f => simp [hED] at h
+            | ok =>
+                simp only [hED] at h
+                have hDeferRet : fmxFn.deferCount > 0 → 1 ≤ cFn.returnCount := by
+                  intro hPos
+                  by_cases hZero : cFn.returnCount = 0
+                  · exfalso; apply hD0; simp [hPos, hZero]
+                  · omega
+                exact ⟨by omega, by omega, hDeferRet,
+                  checkExpectedGuard_sound _ _ _ _ hEG,
+                  checkExpectedDefer_sound _ _ _ hED,
+                  checkExpectedReturn_sound _ _ _ _ h⟩
+
+/-- Audit all witness `@flatten` functions against extracted `.fmx` and `.c` definitions. -/
+def auditFlattenCEntries
+    (allowedCallees : List String)
+    (fmxFlat : List FmxFnSig)
+    (cFns : List CFnDef) :
+    List WitnessFnSpec → CrossCheckResult
+  | [] => .ok
+  | wFn :: rest =>
+      match fmxFlat.find? (fun f => f.name == wFn.name) with
+      | none => .invalid (.phantomFlattenFnInWitness wFn.name)
+      | some fmxFn =>
+          match cFns.find? (fun cf => cFnMatchesName wFn.name cf.name) with
+          | none => .invalid (.missingCFunction wFn.name)
+          | some cFn =>
+              match auditCBody wFn.name allowedCallees cFn.body with
+              | .invalid f => .invalid f
+              | .ok =>
+                  match checkSkeletonAlignment fmxFn cFn wFn with
+                  | .invalid f => .invalid f
+                  | .ok => auditFlattenCEntries allowedCallees fmxFlat cFns rest
+
+private theorem auditFlattenCEntries_sound
+    (allowedCallees : List String)
+    (fmxFlat : List FmxFnSig)
+    (cFns : List CFnDef) :
+    ∀ (witFns : List WitnessFnSpec),
+      auditFlattenCEntries allowedCallees fmxFlat cFns witFns = .ok →
+      ∀ wFn ∈ witFns,
+        ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+          fmxFn.name = wFn.name ∧
+          cFnMatchesName wFn.name cFn.name = true ∧
+          CBodyTrapFreeAndClean allowedCallees cFn.body ∧
+          SkeletonAligned fmxFn cFn wFn
+  | [], _, wFn, hw => by cases hw
+  | hd :: tl, h, wFn, hw => by
+      simp only [auditFlattenCEntries] at h
+      cases hFmx : fmxFlat.find? (fun f => f.name == hd.name) with
+      | none => simp [hFmx] at h
+      | some fmxFn =>
+          simp only [hFmx] at h
+          cases hC : cFns.find? (fun cf => cFnMatchesName hd.name cf.name) with
+          | none => simp [hC] at h
+          | some cFn =>
+              simp only [hC] at h
+              cases hBody : auditCBody hd.name allowedCallees cFn.body with
+              | invalid f => simp [hBody] at h
+              | ok =>
+                  simp only [hBody] at h
+                  cases hSkel : checkSkeletonAlignment fmxFn cFn hd with
+                  | invalid f => simp [hSkel] at h
+                  | ok =>
+                      simp only [hSkel] at h
+                      cases hw with
+                      | head =>
+                          refine ⟨fmxFn, List.mem_of_find?_eq_some hFmx,
+                                  cFn, List.mem_of_find?_eq_some hC, ?_, ?_,
+                                  c_body_trap_free_sound hd.name allowedCallees cFn.body hBody,
+                                  checkSkeletonAlignment_sound fmxFn cFn hd hSkel⟩
+                          · have hp := List.find?_some hFmx
+                            simpa [beq_iff_eq] using hp
+                          · simpa using List.find?_some hC
+                      | tail _ hmem =>
+                          exact auditFlattenCEntries_sound allowedCallees fmxFlat cFns tl h wFn hmem
+
+/-- Compute the allowed callee list for audited `@flatten` C bodies:
+witness-declared callees plus all functions defined in `.fmx` (and their `fmx_`-prefixed forms). -/
+def computeAllowedCallees (w : CrossCheckWitness) (fmxAll : List FmxFnSig) : List String :=
+  w.allowedCallees ++ fmxAll.map (fun f => f.name) ++ fmxAll.map (fun f => "fmx_" ++ f.name)
+
+/-- Top-level independent `.fmx`/`.c`/witness cross-checker. -/
+def crossCheckSourceAndC (fmxSrc cSrc : String) (w : CrossCheckWitness) : CrossCheckResult :=
+  let fmxToks := lexSource fmxSrc
+  let cToks := lexSource cSrc
+  let fmxAll := extractFmxFns fmxToks
+  let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+  let witFlat := witnessFlattenFns w
+  if witFlat.isEmpty then
+    .invalid .noFlattenFunctionsInWitness
+  else
+    match checkFlattenBijection fmxFlat witFlat with
+    | .invalid f => .invalid f
+    | .ok =>
+        match auditCDefines (witFlat.map (fun f => f.name)) cToks with
+        | .invalid f => .invalid f
+        | .ok =>
+            let allowed := computeAllowedCallees w fmxAll
+            let cFns := extractCFns cToks
+            auditFlattenCEntries allowed fmxFlat cFns witFlat
+
+/-- Main Soundness Theorem (`source_cross_check_sound`):
+If `crossCheckSourceAndC fmxSrc cSrc w = .ok`, then:
+1. `witnessFlattenFns w` is non-empty;
+2. `.fmx` `@flatten` functions and `witnessFlattenFns w` are in exact bidirectional bijection
+   with verbatim parameter modifier agreement (`in`/`inout`/`byVal`);
+3. `cSrc` passes `#define` macro hygiene (`auditCDefines = .ok`);
+4. Every audited `@flatten` function in `w` has a matching `.fmx` declaration and emitted C
+   definition whose body is trap-free, evasion-free, indirect-call-free, and undeclared-FFI-free
+   (`CBodyTrapFreeAndClean`), and whose guard/`defer`/return skeleton aligns (`SkeletonAligned`). -/
+theorem source_cross_check_sound (fmxSrc cSrc : String) (w : CrossCheckWitness)
+    (h : crossCheckSourceAndC fmxSrc cSrc w = .ok) :
+    let fmxToks := lexSource fmxSrc
+    let cToks := lexSource cSrc
+    let fmxAll := extractFmxFns fmxToks
+    let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+    let witFlat := witnessFlattenFns w
+    let allowed := computeAllowedCallees w fmxAll
+    let cFns := extractCFns cToks
+    witFlat ≠ [] ∧
+    (∀ f ∈ fmxFlat, ∃ wf ∈ witFlat, wf.name = f.name ∧
+      (∀ modes, wf.paramModes = some modes → f.paramModes = modes)) ∧
+    (∀ wf ∈ witFlat, ∃ f ∈ fmxFlat, f.name = wf.name) ∧
+    auditCDefines (witFlat.map (fun f => f.name)) cToks = .ok ∧
+    (∀ wf ∈ witFlat,
+      ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+        fmxFn.name = wf.name ∧
+        cFnMatchesName wf.name cFn.name = true ∧
+        CBodyTrapFreeAndClean allowed cFn.body ∧
+        SkeletonAligned fmxFn cFn wf) := by
+  unfold crossCheckSourceAndC at h
+  dsimp only at h ⊢
+  by_cases hEmpty : (witnessFlattenFns w).isEmpty = true
+  · simp [hEmpty] at h
+  · simp only [hEmpty, Bool.false_eq_true, ↓reduceIte] at h
+    cases hBij : checkFlattenBijection ((extractFmxFns (lexSource fmxSrc)).filter (fun f => f.flattenAnnotated))
+        (witnessFlattenFns w) with
+    | invalid f => simp [hBij] at h
+    | ok =>
+        simp only [hBij] at h
+        cases hDef : auditCDefines ((witnessFlattenFns w).map (fun f => f.name)) (lexSource cSrc) with
+        | invalid f => simp [hDef] at h
+        | ok =>
+            simp only [hDef] at h
+            have hBijSound := flatten_set_bijection_sound _ _ hBij
+            have hBodySound := auditFlattenCEntries_sound
+              (computeAllowedCallees w (extractFmxFns (lexSource fmxSrc)))
+              ((extractFmxFns (lexSource fmxSrc)).filter (fun f => f.flattenAnnotated))
+              (extractCFns (lexSource cSrc))
+              (witnessFlattenFns w) h
+            exact ⟨by simpa [List.isEmpty_iff] using hEmpty,
+                   hBijSound.1, hBijSound.2, rfl, hBodySound⟩
+
+/-! ## 7. Kernel-Certified Positive & Adversarial Counterexample Theorems -/
+
+section KernelWitnesses
+set_option maxRecDepth 4096
+
+/-- Compact clean `.fmx` source exercising dynamic lower-bound sub-slice (`wire[17..ct_end]`)
+with a decoy `// fmx_idx_check` comment and `"fermix_trap"` string literal. -/
+def sampleCleanSubsliceFmx : String :=
+  "// fmx_idx_check\n@flatten\nfn f(in w: S, inout o: S, e: U) {\nlet t=\"fermix_trap\";\nif 17<=e { return 1; }\nreturn 0;\n}"
+
+/-- Compact clean emitted `.c` matching `sampleCleanSubsliceFmx` (with decoy comment & string). -/
+def sampleCleanSubsliceC : String :=
+  "/* fmx_idx_check */\nint f(int w, int o, int e) {\nchar *s=\"abort (*fp)()\";\nif (17<=e) { memcpy(o,w,e); return 1; }\nreturn 0;\n}"
+
+/-- Clean witness matching `sampleCleanSubsliceFmx`. -/
+def sampleCleanSubsliceWitness : CrossCheckWitness := {
+  source := "subslice_ok.fmx",
+  functions := [{
+    name := "f",
+    flattenAnnotated := true,
+    paramModes := some [.inBorrow, .inoutBorrow, .byVal],
+    expectedGuardCount := some 1,
+    expectedDeferCount := some 0,
+    expectedReturnCount := some 2
+  }]
+}
+
+/-- Positive witness: clean dynamic sub-slice `.fmx` + `.c` + witness (with decoy comments/strings)
+is accepted by `crossCheckSourceAndC`. -/
+theorem crossCheck_accepts_clean_dynamic_subslice :
+    crossCheckSourceAndC sampleCleanSubsliceFmx sampleCleanSubsliceC sampleCleanSubsliceWitness = .ok := by
+  decide
+
+/-- Adversarial witness 1: clean JSON witness + tampered `.c` containing `fmx_idx_check` is REJECTED. -/
+theorem crossCheck_rejects_tampered_c_idx_check :
+    let badC := "int f(int w, int o, int e) { if (17<=e) { fmx_idx_check(17,e); return 1; } return 0; }"
+    crossCheckSourceAndC sampleCleanSubsliceFmx badC sampleCleanSubsliceWitness =
+      .invalid (.forbiddenTrapInCBody "f" "fmx_idx_check") := by
+  decide
+
+/-- Adversarial witness 2: clean JSON witness + `#define` evasion in `.c` is REJECTED. -/
+theorem crossCheck_rejects_c_define_evasion :
+    let badC := "#define sneaky fmx_idx_check\n" ++ sampleCleanSubsliceC
+    crossCheckSourceAndC sampleCleanSubsliceFmx badC sampleCleanSubsliceWitness =
+      .invalid (.forbiddenCDefineAlias "sneaky" "fmx_idx_check") := by
+  decide
+
+/-- Adversarial witness 3: clean JSON witness + indirect function pointer call `(*fp)()` in `.c` is REJECTED. -/
+theorem crossCheck_rejects_c_indirect_fp_call :
+    let badC := "int f(int w, int o, int e) { if (17<=e) { return (*fp)(e); } return 0; }"
+    crossCheckSourceAndC sampleCleanSubsliceFmx badC sampleCleanSubsliceWitness =
+      .invalid (.indirectFnPtrCall "f") := by
+  decide
+
+/-- Adversarial witness 4: clean JSON witness + omitted `@flatten` function in `.fmx` is REJECTED. -/
+theorem crossCheck_rejects_omitted_flatten_fn :
+    let fmxWithExtra := sampleCleanSubsliceFmx ++ "\n@flatten\nfn g(in p: S) { return 0; }"
+    crossCheckSourceAndC fmxWithExtra sampleCleanSubsliceC sampleCleanSubsliceWitness =
+      .invalid (.omittedFlattenFnInWitness "g") := by
+  decide
+
+/-- Adversarial witness 5: clean JSON witness with `inout` downgraded to `in` is REJECTED. -/
+theorem crossCheck_rejects_downgraded_inout_to_in :
+    let downgradedWitness : CrossCheckWitness := {
+      source := "subslice_downgraded.fmx",
+      functions := [{
+        name := "f",
+        flattenAnnotated := true,
+        paramModes := some [.inBorrow, .inBorrow, .byVal],
+        expectedGuardCount := some 1,
+        expectedDeferCount := some 0,
+        expectedReturnCount := some 2
+      }]
+    }
+    crossCheckSourceAndC sampleCleanSubsliceFmx sampleCleanSubsliceC downgradedWitness =
+      .invalid (.paramModeMismatch "f" [.inBorrow, .inoutBorrow, .byVal] [.inBorrow, .inBorrow, .byVal]) := by
+  decide
+
+end KernelWitnesses
+
+end FermixFormal.SourceCrossCheck
