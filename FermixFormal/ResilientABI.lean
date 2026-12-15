@@ -445,4 +445,173 @@ theorem thick_closure_pair_non_escaping (c : FmxClosure) (t : Nat)
   · intro hesc ⟨_, hlo, hhi⟩
     rcases hesc with hlt | hge <;> omega
 
+
+/-! ### B26 `.fmxi` Stable Module Interface Compatibility (Wave 14) -/
+
+/-- Canonical `.fmxi` module interface ABI version string (`"FMX1"`, B26). -/
+def FMXI_ABI_VERSION : String := "FMX1"
+
+/-- Linkage visibility of a symbol inside a compiled Fermix module. -/
+inductive SymbolVisibility where
+  | pubExport
+  | internalHidden
+  | monomorphizedInternal
+  deriving DecidableEq, Repr
+
+/-- An exported symbol entry in a `.fmxi` stable module interface (B26). -/
+structure FmxiSymbol where
+  name : String
+  signature : String
+  visibility : SymbolVisibility
+  deriving DecidableEq, Repr
+
+/-- A public type entry in a `.fmxi` module interface's `TypeEvolutionKind` table. -/
+structure FmxiTypeEntry where
+  typeName : String
+  evolutionKind : TypeEvolutionKind
+  deriving DecidableEq, Repr
+
+/-- B26 `.fmxi` stable module interface descriptor: ABI version (`"FMX1"`),
+exported symbol table, and public `TypeEvolutionKind` table. -/
+structure FmxiExport where
+  abiVersion : String
+  symbols : List FmxiSymbol
+  typeTable : List FmxiTypeEntry
+  deriving DecidableEq, Repr
+
+/-- Well-formedness of a `.fmxi` export: ABI version equals `"FMX1"` and every exported
+symbol has `.pubExport` visibility (never leaking internal hidden or monomorphized symbols). -/
+def FmxiExport.valid (iface : FmxiExport) : Bool :=
+  (iface.abiVersion == FMXI_ABI_VERSION) &&
+  iface.symbols.all (fun s => s.visibility == .pubExport)
+
+/-- B26 `.fmxi` ABI-compatibility predicate for module evolution `oldIface → newIface`:
+1. Both interfaces are valid (`abiVersion = "FMX1"`, no leaked internal/monomorphized symbols).
+2. Every exported symbol in `oldIface` is preserved in `newIface` with exact matching name,
+   signature, and `.pubExport` visibility.
+3. Every public type in `oldIface.typeTable` is preserved in `newIface.typeTable` with a
+   compatible `TypeEvolutionKind` (enforcing "Born Frozen" immutability). -/
+def fmxiExportCompatible (oldIface newIface : FmxiExport) : Bool :=
+  oldIface.valid &&
+  newIface.valid &&
+  oldIface.symbols.all (fun s =>
+    newIface.symbols.any (fun s' =>
+      (s'.name == s.name) && (s'.signature == s.signature) && (s'.visibility == .pubExport))) &&
+  oldIface.typeTable.all (fun t =>
+    newIface.typeTable.any (fun t' =>
+      (t'.typeName == t.typeName) && evolutionCompatible t.evolutionKind t'.evolutionKind))
+
+/-- Main Theorem (`fmxi_export_compat_preserves_abi`, B26):
+Any compatible `.fmxi` evolution `oldIface → newIface` preserves `"FMX1"` ABI versioning,
+preserves every exported symbol signature and `.pubExport` visibility, preserves every
+`Born Frozen` / `resilient` `TypeEvolutionKind` entry identically, and guarantees that
+`newIface` never leaks `.internalHidden` or `.monomorphizedInternal` symbols. -/
+theorem fmxi_export_compat_preserves_abi
+    (oldIface newIface : FmxiExport)
+    (hCompat : fmxiExportCompatible oldIface newIface = true) :
+    oldIface.abiVersion = FMXI_ABI_VERSION ∧
+    newIface.abiVersion = FMXI_ABI_VERSION ∧
+    (∀ s ∈ oldIface.symbols,
+      s.visibility = .pubExport ∧
+      ∃ s' ∈ newIface.symbols,
+        s'.name = s.name ∧ s'.signature = s.signature ∧ s'.visibility = .pubExport) ∧
+    (∀ t ∈ oldIface.typeTable,
+      ∃ t' ∈ newIface.typeTable,
+        t'.typeName = t.typeName ∧ t'.evolutionKind = t.evolutionKind) ∧
+    (∀ s ∈ newIface.symbols,
+      s.visibility = .pubExport ∧
+      s.visibility ≠ .internalHidden ∧
+      s.visibility ≠ .monomorphizedInternal) := by
+  unfold fmxiExportCompatible at hCompat
+  simp only [Bool.and_eq_true, FmxiExport.valid, List.all_eq_true, List.any_eq_true,
+    beq_iff_eq] at hCompat
+  rcases hCompat with ⟨⟨⟨⟨hOldVer, hOldVis⟩, ⟨hNewVer, hNewVis⟩⟩, hSyms⟩, hTypes⟩
+  refine ⟨hOldVer, hNewVer, ?_, ?_, ?_⟩
+  · intro s hs
+    have hOldPub : s.visibility = .pubExport := hOldVis s hs
+    rcases hSyms s hs with ⟨s', hs'Mem, ⟨hName, hSig⟩, hVis⟩
+    exact ⟨hOldPub, s', hs'Mem, hName, hSig, hVis⟩
+  · intro t ht
+    rcases hTypes t ht with ⟨t', ht'Mem, hTName, hEvo⟩
+    have hKindEq : t.evolutionKind = t'.evolutionKind :=
+      (born_frozen_immutable t.evolutionKind t'.evolutionKind).mp hEvo
+    exact ⟨t', ht'Mem, hTName, hKindEq.symm⟩
+  · intro s hs
+    have hPub : s.visibility = .pubExport := hNewVis s hs
+    refine ⟨hPub, ?_, ?_⟩
+    · rw [hPub]; intro h; cases h
+    · rw [hPub]; intro h; cases h
+
+/-- Concrete positive witness: additive `.fmxi` evolution (adding a new public symbol and
+a new resilient public type) preserves `"FMX1"` ABI compatibility. -/
+theorem fmxi_export_additive_evolution_compat :
+    let v1 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let v2 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [
+        { name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport },
+        { name := "fmx_sub", signature := "(i64,i64)->i64", visibility := .pubExport }
+      ]
+      typeTable := [
+        { typeName := "Point", evolutionKind := .frozen },
+        { typeName := "Config", evolutionKind := .resilient }
+      ]
+    }
+    fmxiExportCompatible v1 v2 = true := by
+  decide
+
+/-- Concrete negative witness: leaking `.internalHidden` or `.monomorphizedInternal` symbols
+into a `.fmxi` interface is deterministically rejected. -/
+theorem fmxi_export_rejects_leaked_internal_and_monomorph_symbols :
+    let v1 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let leakedHidden : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [
+        { name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport },
+        { name := "_fmx_helper", signature := "()->void", visibility := .internalHidden }
+      ]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let leakedMono : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [
+        { name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport },
+        { name := "fmx_vec_push$i64", signature := "(ptr,i64)->void", visibility := .monomorphizedInternal }
+      ]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    fmxiExportCompatible v1 leakedHidden = false ∧
+    fmxiExportCompatible v1 leakedMono = false := by
+  decide
+
+/-- Concrete negative witness: mutating an exported symbol signature or flipping a
+`Born Frozen` type to `.resilient` is deterministically rejected. -/
+theorem fmxi_export_rejects_born_frozen_flip_and_sig_break :
+    let v1 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let brokenSig : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i32,i32)->i32", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let flippedFrozen : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .resilient }]
+    }
+    fmxiExportCompatible v1 brokenSig = false ∧
+    fmxiExportCompatible v1 flippedFrozen = false := by
+  decide
+
 end FermixFormal.ResilientABI

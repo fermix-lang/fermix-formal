@@ -351,6 +351,91 @@ example (c : FmxClosure) (t : Nat) (hStd : c.fnPtrBytes = 8 ∧ c.ctxPtrBytes = 
     (closureEscapesAt c t → ¬ closureValidAt c t) :=
   FermixFormal.ResilientABI.thick_closure_pair_non_escaping c t hStd
 
+example : FMXI_ABI_VERSION = "FMX1" := rfl
+
+example (oldIface newIface : FmxiExport)
+    (hCompat : fmxiExportCompatible oldIface newIface = true) :
+    oldIface.abiVersion = FMXI_ABI_VERSION ∧
+    newIface.abiVersion = FMXI_ABI_VERSION ∧
+    (∀ s ∈ oldIface.symbols,
+      s.visibility = .pubExport ∧
+      ∃ s' ∈ newIface.symbols,
+        s'.name = s.name ∧ s'.signature = s.signature ∧ s'.visibility = .pubExport) ∧
+    (∀ t ∈ oldIface.typeTable,
+      ∃ t' ∈ newIface.typeTable,
+        t'.typeName = t.typeName ∧ t'.evolutionKind = t.evolutionKind) ∧
+    (∀ s ∈ newIface.symbols,
+      s.visibility = .pubExport ∧
+      s.visibility ≠ .internalHidden ∧
+      s.visibility ≠ .monomorphizedInternal) :=
+  FermixFormal.ResilientABI.fmxi_export_compat_preserves_abi oldIface newIface hCompat
+
+example :
+    let v1 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let v2 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [
+        { name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport },
+        { name := "fmx_sub", signature := "(i64,i64)->i64", visibility := .pubExport }
+      ]
+      typeTable := [
+        { typeName := "Point", evolutionKind := .frozen },
+        { typeName := "Config", evolutionKind := .resilient }
+      ]
+    }
+    fmxiExportCompatible v1 v2 = true :=
+  FermixFormal.ResilientABI.fmxi_export_additive_evolution_compat
+
+example :
+    let v1 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let leakedHidden : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [
+        { name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport },
+        { name := "_fmx_helper", signature := "()->void", visibility := .internalHidden }
+      ]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let leakedMono : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [
+        { name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport },
+        { name := "fmx_vec_push$i64", signature := "(ptr,i64)->void", visibility := .monomorphizedInternal }
+      ]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    fmxiExportCompatible v1 leakedHidden = false ∧
+    fmxiExportCompatible v1 leakedMono = false :=
+  FermixFormal.ResilientABI.fmxi_export_rejects_leaked_internal_and_monomorph_symbols
+
+example :
+    let v1 : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let brokenSig : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i32,i32)->i32", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .frozen }]
+    }
+    let flippedFrozen : FmxiExport := {
+      abiVersion := FMXI_ABI_VERSION
+      symbols := [{ name := "fmx_add", signature := "(i64,i64)->i64", visibility := .pubExport }]
+      typeTable := [{ typeName := "Point", evolutionKind := .resilient }]
+    }
+    fmxiExportCompatible v1 brokenSig = false ∧
+    fmxiExportCompatible v1 flippedFrozen = false :=
+  FermixFormal.ResilientABI.fmxi_export_rejects_born_frozen_flip_and_sig_break
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/
@@ -718,6 +803,106 @@ example :
     evalLoopIterSurf brkIter = (.brk, [.evPrint 20]) ∧
     evalLoopCore (buggyLowerLoopIterNoExitUnwind brkIter) ≠ evalLoopIterSurf brkIter :=
   FermixFormal.VerifiedLowering.buggy_skip_loop_defer_on_continue_break_unsound_witness
+
+example {T : Type} (r : FallibleVal T) :
+    (∀ v, r = .ok v → evalTryUnwrap r = .payload v) ∧
+    (∀ e, r = .err e → evalTryUnwrap r = .propagateErr e) ∧
+    (∀ raw, evalTryUnwrap r ≠ .leakedResult raw) :=
+  FermixFormal.VerifiedLowering.try_unwrap_no_leaked_result_wrapper r
+
+example (s : TrySurfStmt) : (lowerTryProgram s).isDeferFree = true :=
+  FermixFormal.VerifiedLowering.lowerTryProgram_is_defer_free s
+
+example (s : TrySurfStmt) :
+    evalCore (lowerTryProgram s) = evalTrySurfProgram s :=
+  FermixFormal.VerifiedLowering.lowerTryProgram_preserves_semantics s
+
+example (v errCode d e : Int) :
+    let okProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e)) (.retTry (.ok v)))
+    let errProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e)) (.retTry (.err errCode)))
+    evalCore (lowerTryProgram okProg) = (.retOk v, [.evPrint d]) ∧
+    evalTrySurfProgram okProg = (.retOk v, [.evPrint d]) ∧
+    evalCore (lowerTryProgram errProg) = (.retErr errCode, [.evPrint e, .evPrint d]) ∧
+    evalTrySurfProgram errProg = (.retErr errCode, [.evPrint e, .evPrint d]) :=
+  FermixFormal.VerifiedLowering.try_return_unwrap_semantics v errCode d e
+
+example (errCode d e retVal : Int) :
+    let okTrueProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e))
+        (.seq (.assertTry (.ok true)) (.retOk retVal)))
+    let okFalseProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e))
+        (.seq (.assertTry (.ok false)) (.retOk retVal)))
+    let errProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e))
+        (.seq (.assertTry (.err errCode)) (.retOk retVal)))
+    evalCore (lowerTryProgram okTrueProg) = (.retOk retVal, [.evAssert true, .evPrint d]) ∧
+    evalCore (lowerTryProgram okFalseProg) = (.panicked (-1), [.evAssert false, .evPanic (-1)]) ∧
+    evalCore (lowerTryProgram errProg) = (.retErr errCode, [.evPrint e, .evPrint d]) :=
+  FermixFormal.VerifiedLowering.try_assert_unwrap_semantics errCode d e retVal
+
+example :
+    buggyEvalTryUnwrapLeak (.ok (42 : Int)) = .leakedResult (.ok 42) ∧
+    evalTryUnwrap (.ok (42 : Int)) = .payload 42 ∧
+    buggyEvalTryUnwrapLeak (.ok (42 : Int)) ≠ evalTryUnwrap (.ok (42 : Int)) ∧
+    buggyEvalTryUnwrapLeak (.err (7 : Int) : FallibleVal Int) = .leakedResult (.err 7) ∧
+    evalTryUnwrap (.err (7 : Int) : FallibleVal Int) = .propagateErr 7 ∧
+    buggyEvalTryUnwrapLeak (.err (7 : Int) : FallibleVal Int) ≠
+      evalTryUnwrap (.err (7 : Int) : FallibleVal Int) :=
+  FermixFormal.VerifiedLowering.buggy_try_unwrap_leak_unsound_witness
+
+example (s : MatchSurfStmt) : (lowerMatchProgram s).isDeferFree = true :=
+  FermixFormal.VerifiedLowering.lowerMatchProgram_is_defer_free s
+
+example (s : MatchSurfStmt) :
+    evalCore (lowerMatchProgram s) = evalMatchSurfProgram s :=
+  FermixFormal.VerifiedLowering.lowerMatchProgram_preserves_semantics s
+
+example (outerD armD1 armD2 afterMatch retVal : Int) :
+    let armBody : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint armD1)) (.defer (.builtinPrint armD2))
+    let prog : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint outerD)) (
+        .seq (.matchStmt 1 (.cons 1 armBody (.fallback .skip))) (
+          .seq (.builtinPrint afterMatch) (.retOk retVal)))
+    (lowerMatchProgram prog).isDeferFree = true ∧
+    evalCore (lowerMatchProgram prog) =
+      (.retOk retVal, [.evPrint armD2, .evPrint armD1, .evPrint afterMatch, .evPrint outerD]) ∧
+    evalMatchSurfProgram prog =
+      (.retOk retVal, [.evPrint armD2, .evPrint armD1, .evPrint afterMatch, .evPrint outerD]) :=
+  FermixFormal.VerifiedLowering.match_arm_defer_lifo_normal_exit outerD armD1 armD2 afterMatch retVal
+
+example (outerD outerE armD armE retVal errCode : Int) :
+    let okArm : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint armD)) (.seq (.errdefer (.builtinPrint armE)) (.retOk retVal))
+    let errArm : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint armD)) (.seq (.errdefer (.builtinPrint armE)) (.retErr errCode))
+    let okProg : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint outerD)) (.seq (.errdefer (.builtinPrint outerE)) (
+        .seq (.matchStmt 1 (.cons 1 okArm (.fallback .skip))) (.builtinPrint 999)))
+    let errProg : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint outerD)) (.seq (.errdefer (.builtinPrint outerE)) (
+        .seq (.matchStmt 1 (.cons 1 errArm (.fallback .skip))) (.builtinPrint 999)))
+    evalCore (lowerMatchProgram okProg) = (.retOk retVal, [.evPrint armD, .evPrint outerD]) ∧
+    evalMatchSurfProgram okProg = (.retOk retVal, [.evPrint armD, .evPrint outerD]) ∧
+    evalCore (lowerMatchProgram errProg) =
+      (.retErr errCode, [.evPrint armE, .evPrint armD, .evPrint outerE, .evPrint outerD]) ∧
+    evalMatchSurfProgram errProg =
+      (.retErr errCode, [.evPrint armE, .evPrint armD, .evPrint outerE, .evPrint outerD]) :=
+  FermixFormal.VerifiedLowering.match_arm_defer_lifo_early_return outerD outerE armD armE retVal errCode
+
+example :
+    let prog : MatchSurfStmt :=
+      .seq (.matchStmt 1 (.cons 1 (.seq (.defer (.builtinPrint 77)) (.retOk 0)) (.fallback .skip)))
+        (.retOk 1)
+    let buggyCore : CoreStmt :=
+      .seq (.ifThenElse true (.retOk 0) .skip) (.retOk 1)
+    evalCore buggyCore = (.retOk 0, []) ∧
+    evalMatchSurfProgram prog = (.retOk 0, [.evPrint 77]) ∧
+    evalCore buggyCore ≠ evalMatchSurfProgram prog :=
+  FermixFormal.VerifiedLowering.buggy_skip_match_arm_defer_unsound_witness
 
 end SpecCheck.VerifiedLowering
 
