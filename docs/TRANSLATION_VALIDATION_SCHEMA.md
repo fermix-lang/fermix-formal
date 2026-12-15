@@ -1,4 +1,4 @@
-# Fermix Translation Validation JSON Witness Schema (`fmx-tv-v1` & `fmx-tv-v2`)
+# Fermix Translation Validation JSON Witness Schema (`fmx-tv-v1`, `fmx-tv-v2` & `fmx-tv-v3`)
 
 This document specifies the deterministic JSON witness formats consumed by the executable Lean 4 translation validator CLI (`lake exe fmx-tv`, implemented in `TvCli.lean` on top of the pure-kernel soundness core in `FermixFormal/TranslationValidator.lean`).
 
@@ -315,3 +315,25 @@ Produces exit code `1`:
   }
 }
 ```
+
+---
+
+## `fmx-tv-v3` — CFG Abstract Interpretation (`kind: "cfg"`) & Whole-Function Core-IR (`kind: "core-ir"`) (`fermix#113`)
+
+### `kind: "cfg"` — Basic-Block CFG Dataflow Witness (`FermixFormal/CfgDataflow.lean`)
+
+Validates basic-block move (`MoveLat`: `0=Unreached`, `1=Owned`, `2=Moved`, `3=MaybeMoved`, join = bitwise OR) and uninitialized-buffer (`InitLat`: `0=Unreached`, `1=Uninit`, `2=MaybeInit`, `3=Init`) post-fixpoint invariants:
+- Non-empty `functions` and `blocks`; `entry` block exists and `reachable == true`.
+- Reachability closure along live edges (`terminator` not `"return"` or `"unreachable"`).
+- `moveIn`/`moveOut`/`initIn`/`initOut` lengths match `symbols.length`.
+- Local transfer soundness on every reachable block (`decl`, `move`, `assign`, `use`, `buf_fill`, `buf_read`) producing `(moveOut', initOut') ⊑ (moveOut, initOut)`.
+- Fixpoint edge soundness (`moveOut[u] ⊑ moveIn[v]`, `initOut[u] ⊑ initIn[v]`) on every live edge `u → v`.
+
+### `kind: "core-ir"` — Whole-Function Surface HIR → Core-IR Witness (`FermixFormal/CoreIrLowering.lean`)
+
+Validates whole-function lowering passes (`match_enum`, `try_catch`, `closure_env`, `monomorph`):
+- Non-empty `functions`, non-empty `name` and `mangledName`, and `surfaceOpCount > 0 → coreOpCount > 0`.
+- `match_enum`: `variantCount > 0`, `exhaustive == true`, and (`coveredVariants >= variantCount` or `hasWildcard == true`).
+- `try_catch`: `errDefersRunBeforeReturn == true` and `fallibleCalls <= catchHandlers + errPropagations`.
+- `closure_env`: `escaping == false`, non-empty `closureName`, and `envStructFields == capturedSyms.length`.
+- `monomorph`: non-empty `templateName`/`typeArgs`/`instanceName`, non-decreasing `topoOrderIndex`, and no conflicting duplicate `instanceName` with different `(templateName, typeArgs)`.

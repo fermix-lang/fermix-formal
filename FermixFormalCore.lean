@@ -16,6 +16,8 @@ import FermixFormal.VerifiedLowering
 import FermixFormal.TranslationValidator
 import FermixFormal.VerifiedDropBceLowering
 import FermixFormal.DynamicCursorBce
+import FermixFormal.CfgDataflow
+import FermixFormal.CoreIrLowering
 import FermixFormal.Basic
 
 /-!

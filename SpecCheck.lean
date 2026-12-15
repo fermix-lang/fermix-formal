@@ -1147,3 +1147,71 @@ example :
   decide
 
 end SpecCheck.DynamicCursorBce
+
+/-! ## `FermixFormal.CfgDataflow` -/
+
+namespace SpecCheck.CfgDataflow
+
+open FermixFormal.CfgDataflow
+
+example (a b : MoveLat) : a.le b = (a.join b == b) := rfl
+example (a b : InitLat) : a.le b = (a.join b == b) := rfl
+example (a b : MoveLat) : (a.join b).toNat = (a.toNat ||| b.toNat) :=
+  MoveLat.join_toNat_eq_or a b
+example (a b : MoveLat) : a.join b = b.join a := MoveLat.join_comm a b
+example (a b c : MoveLat) : (a.join b).join c = a.join (b.join c) := MoveLat.join_assoc a b c
+example (a : MoveLat) : a.join a = a := MoveLat.join_idem a
+example (a b : InitLat) : a.join b = b.join a := InitLat.join_comm a b
+example (a b c : InitLat) : (a.join b).join c = a.join (b.join c) := InitLat.join_assoc a b c
+example (a : InitLat) : a.join a = a := InitLat.join_idem a
+example (fn : CfgFunction) (hVal : validateCfgFunction fn = .ok) :
+    ∃ eb, findBlock fn.blocks fn.entry = some eb ∧ eb.reachable = true :=
+  cfg_entry_reachable fn hVal
+example (w : CfgWitness) (h : validateCfgWitness w = .ok) :
+    w.functions ≠ [] ∧ ∀ fn ∈ w.functions, validateCfgFunction fn = .ok :=
+  validateCfgWitness_sound w h
+example : MoveLat.owned.join MoveLat.moved = MoveLat.maybeMoved := by decide
+example : InitLat.init.join InitLat.uninit = InitLat.uninit := by decide
+
+end SpecCheck.CfgDataflow
+
+/-! ## `FermixFormal.CoreIrLowering` -/
+
+namespace SpecCheck.CoreIrLowering
+
+open FermixFormal.CoreIrLowering
+
+example (variantCount coveredVariants : Nat) (hasWildcard : Bool)
+    (hPos : variantCount > 0)
+    (hExh : coveredVariants ≥ variantCount ∨ hasWildcard = true) :
+    ∀ tag < variantCount,
+      evalMatchDecisionTree coveredVariants hasWildcard tag ≠ .stuckMissingVariant tag :=
+  match_enum_lowering_no_stuck variantCount coveredVariants hasWildcard hPos hExh
+
+example (fallibleCalls catchHandlers errPropagations : Nat)
+    (errDefersRunBeforeReturn : Bool) (errDefers : List Nat)
+    (hDefer : errDefersRunBeforeReturn = true)
+    (hCover : fallibleCalls ≤ catchHandlers + errPropagations) :
+    (evalTryCatchErrorExit errDefers errDefersRunBeforeReturn).errdeferCleanupOrder =
+      errDefers.reverse ∧
+    (evalTryCatchErrorExit errDefers errDefersRunBeforeReturn).returnedErr = true ∧
+    fallibleCalls ≤ catchHandlers + errPropagations :=
+  try_catch_errdefer_lifo_sound fallibleCalls catchHandlers errPropagations
+    errDefersRunBeforeReturn errDefers hDefer hCover
+
+example (closureName : String) (capturedSyms : List String)
+    (escaping : Bool) (envStructFields : Nat)
+    (hNonEsc : escaping = false) (hName : closureName ≠ "")
+    (hFields : envStructFields = capturedSyms.length) :
+    escaping = false ∧ closureName ≠ "" ∧
+    (∀ i < capturedSyms.length, i < envStructFields) :=
+  closure_env_capture_sound closureName capturedSyms escaping envStructFields hNonEsc hName hFields
+
+example (w : CoreIrWitness) (h : validateCoreIrWitness w = .ok) :
+    w.functions ≠ [] ∧ ∀ fn ∈ w.functions, coreIrFunctionValid fn :=
+  validateCoreIrWitness_sound w h
+
+example : evalMatchDecisionTree 2 false 1 = .matchedBranch 1 := by decide
+example : evalTryCatchErrorExit [1, 2] true = { errdeferCleanupOrder := [2, 1], returnedErr := true } := by decide
+
+end SpecCheck.CoreIrLowering

@@ -67,6 +67,13 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("neg_v2_cursor_bce_oob_load_u64_le", proc.stdout)
         self.assertIn("neg_v2_cursor_bce_violated_guard", proc.stdout)
         self.assertIn("neg_v2_cursor_bce_width_mismatch", proc.stdout)
+        # v3 cfg & core-ir cases
+        self.assertIn("pos_v3_cfg_branch_join_and_buf_fill", proc.stdout)
+        self.assertIn("neg_v3_cfg_use_after_move", proc.stdout)
+        self.assertIn("neg_v3_cfg_uninit_buf_read", proc.stdout)
+        self.assertIn("pos_v3_core_ir_all_four_passes", proc.stdout)
+        self.assertIn("neg_v3_core_ir_non_exhaustive_match", proc.stdout)
+        self.assertIn("neg_v3_core_ir_escaping_closure", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -574,6 +581,356 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertEqual(proc5.returncode, 2)
             self.assertIn("disallowed core-only op", proc5.stderr)
 
+
+
+    def test_check_v3_cfg_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: diamond branch join + buf_fill + dead-edge pruning after return
+            pos_cfg = {
+                "schema": "fmx-tv-v3",
+                "kind": "cfg",
+                "source": "examples/cfg_ok.fmx",
+                "functions": [
+                    {
+                        "name": "cfg_diamond",
+                        "entry": 0,
+                        "symbols": [
+                            {"id": 0, "name": "x", "isDrop": True, "isUninitBuf": False, "bufLen": 0},
+                            {"id": 1, "name": "buf", "isDrop": False, "isUninitBuf": True, "bufLen": 16},
+                        ],
+                        "blocks": [
+                            {
+                                "id": 0, "reachable": True, "terminator": "branch", "succs": [1, 2],
+                                "moveIn": [0, 0], "moveOut": [1, 1],
+                                "initIn": [0, 0], "initOut": [3, 1],
+                                "ops": [{"op": "decl", "sym": 0}, {"op": "decl", "sym": 1}],
+                            },
+                            {
+                                "id": 1, "reachable": True, "terminator": "jump", "succs": [3],
+                                "moveIn": [1, 1], "moveOut": [2, 1],
+                                "initIn": [3, 1], "initOut": [3, 3],
+                                "ops": [{"op": "move", "sym": 0}, {"op": "buf_fill", "sym": 1}, {"op": "buf_read", "sym": 1}],
+                            },
+                            {
+                                "id": 2, "reachable": True, "terminator": "jump", "succs": [3],
+                                "moveIn": [1, 1], "moveOut": [1, 1],
+                                "initIn": [3, 1], "initOut": [3, 3],
+                                "ops": [{"op": "use", "sym": 0}, {"op": "buf_fill", "sym": 1}],
+                            },
+                            {
+                                "id": 3, "reachable": True, "terminator": "return", "succs": [99],
+                                "moveIn": [3, 1], "moveOut": [1, 1],
+                                "initIn": [3, 3], "initOut": [3, 3],
+                                "ops": [{"op": "assign", "sym": 0}, {"op": "use", "sym": 0}, {"op": "buf_read", "sym": 1}],
+                            },
+                        ],
+                    }
+                ],
+            }
+            p1 = write_witness(tmp, "pos_v3_cfg.json", pos_cfg)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v3")
+            self.assertEqual(v1["kind"], "cfg")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["functionCount"], 1)
+
+            # Negative 1: use-after-move (E1002)
+            neg_uam = {
+                "schema": "fmx-tv-v3",
+                "kind": "cfg",
+                "source": "examples/cfg_uam.fmx",
+                "functions": [
+                    {
+                        "name": "uam",
+                        "entry": 0,
+                        "symbols": [{"id": 0, "name": "x", "isDrop": True, "isUninitBuf": False, "bufLen": 0}],
+                        "blocks": [
+                            {
+                                "id": 0, "reachable": True, "terminator": "return", "succs": [],
+                                "moveIn": [0], "moveOut": [2],
+                                "initIn": [0], "initOut": [3],
+                                "ops": [{"op": "decl", "sym": 0}, {"op": "move", "sym": 0}, {"op": "use", "sym": 0}],
+                            }
+                        ],
+                    }
+                ],
+            }
+            p2 = write_witness(tmp, "neg_v3_cfg_uam.json", neg_uam)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 1)
+            v2 = json.loads(proc2.stdout)
+            self.assertEqual(v2["status"], "FAIL")
+            self.assertEqual(v2["failure"]["reason"], "useAfterMove")
+
+            # Negative 2: uninit buffer read (E3001/E3002)
+            neg_ubuf = {
+                "schema": "fmx-tv-v3",
+                "kind": "cfg",
+                "source": "examples/cfg_ubuf.fmx",
+                "functions": [
+                    {
+                        "name": "ubuf",
+                        "entry": 0,
+                        "symbols": [{"id": 0, "name": "b", "isDrop": False, "isUninitBuf": True, "bufLen": 32}],
+                        "blocks": [
+                            {
+                                "id": 0, "reachable": True, "terminator": "return", "succs": [],
+                                "moveIn": [0], "moveOut": [1],
+                                "initIn": [0], "initOut": [1],
+                                "ops": [{"op": "decl", "sym": 0}, {"op": "buf_read", "sym": 0}],
+                            }
+                        ],
+                    }
+                ],
+            }
+            p3 = write_witness(tmp, "neg_v3_cfg_ubuf.json", neg_ubuf)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            v3 = json.loads(proc3.stdout)
+            self.assertEqual(v3["status"], "FAIL")
+            self.assertEqual(v3["failure"]["reason"], "uninitBufRead")
+
+            # Negative 3: unsound edge join (moveOut=[2] not <= moveIn=[1])
+            neg_edge = {
+                "schema": "fmx-tv-v3",
+                "kind": "cfg",
+                "source": "examples/cfg_edge.fmx",
+                "functions": [
+                    {
+                        "name": "bad_edge",
+                        "entry": 0,
+                        "symbols": [{"id": 0, "name": "x", "isDrop": True, "isUninitBuf": False, "bufLen": 0}],
+                        "blocks": [
+                            {
+                                "id": 0, "reachable": True, "terminator": "jump", "succs": [1],
+                                "moveIn": [0], "moveOut": [2],
+                                "initIn": [0], "initOut": [3],
+                                "ops": [{"op": "decl", "sym": 0}, {"op": "move", "sym": 0}],
+                            },
+                            {
+                                "id": 1, "reachable": True, "terminator": "return", "succs": [],
+                                "moveIn": [1], "moveOut": [1],
+                                "initIn": [3], "initOut": [3],
+                                "ops": [{"op": "use", "sym": 0}],
+                            },
+                        ],
+                    }
+                ],
+            }
+            p4 = write_witness(tmp, "neg_v3_cfg_edge.json", neg_edge)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            v4 = json.loads(proc4.stdout)
+            self.assertEqual(v4["status"], "FAIL")
+            self.assertEqual(v4["failure"]["reason"], "edgeMoveNotLe")
+
+            # Decode error: invalid lattice code 9 -> exit code 2
+            bad_lat = {
+                "schema": "fmx-tv-v3",
+                "kind": "cfg",
+                "source": "examples/cfg_bad_lat.fmx",
+                "functions": [
+                    {
+                        "name": "bad_lat",
+                        "entry": 0,
+                        "symbols": [{"id": 0, "name": "x", "isDrop": True, "isUninitBuf": False, "bufLen": 0}],
+                        "blocks": [
+                            {
+                                "id": 0, "reachable": True, "terminator": "return", "succs": [],
+                                "moveIn": [9], "moveOut": [1],
+                                "initIn": [0], "initOut": [3],
+                                "ops": [],
+                            }
+                        ],
+                    }
+                ],
+            }
+            p5 = write_witness(tmp, "bad_v3_cfg_lat.json", bad_lat)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 2)
+            self.assertIn("invalid MoveLat code", proc5.stderr)
+
+    def test_check_v3_core_ir_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: all 4 lowering passes valid
+            pos_core = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/core_ok.fmx",
+                "functions": [
+                    {
+                        "name": "main",
+                        "isGenericInstance": False,
+                        "mangledName": "main",
+                        "loweringSteps": [
+                            {
+                                "pass": "match_enum",
+                                "enumName": "Opt",
+                                "variantCount": 2,
+                                "coveredVariants": 2,
+                                "hasWildcard": False,
+                                "exhaustive": True,
+                            },
+                            {
+                                "pass": "try_catch",
+                                "fallibleCalls": 1,
+                                "catchHandlers": 1,
+                                "errPropagations": 1,
+                                "errDefersRunBeforeReturn": True,
+                            },
+                            {
+                                "pass": "closure_env",
+                                "closureName": "__closure_0",
+                                "capturedSyms": ["x"],
+                                "escaping": False,
+                                "envStructFields": 1,
+                            },
+                            {
+                                "pass": "monomorph",
+                                "templateName": "id",
+                                "typeArgs": ["i64"],
+                                "instanceName": "id__i64",
+                                "topoOrderIndex": 0,
+                            },
+                            {
+                                "pass": "monomorph",
+                                "templateName": "id",
+                                "typeArgs": ["u64"],
+                                "instanceName": "id__u64",
+                                "topoOrderIndex": 1,
+                            },
+                        ],
+                        "surfaceOpCount": 5,
+                        "coreOpCount": 5,
+                    }
+                ],
+            }
+            p1 = write_witness(tmp, "pos_v3_core_ir.json", pos_core)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v3")
+            self.assertEqual(v1["kind"], "core-ir")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["functionCount"], 1)
+
+            # Negative 1: non-exhaustive match_enum
+            neg_match = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/bad_match.fmx",
+                "functions": [
+                    {
+                        "name": "f", "isGenericInstance": False, "mangledName": "f",
+                        "loweringSteps": [
+                            {
+                                "pass": "match_enum", "enumName": "Color",
+                                "variantCount": 3, "coveredVariants": 2,
+                                "hasWildcard": False, "exhaustive": True,
+                            }
+                        ],
+                        "surfaceOpCount": 2, "coreOpCount": 2,
+                    }
+                ],
+            }
+            p2 = write_witness(tmp, "neg_v3_core_match.json", neg_match)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 1)
+            self.assertEqual(json.loads(proc2.stdout)["failure"]["reason"], "invalidMatchEnum")
+
+            # Negative 2: try_catch missing errdefer
+            neg_try = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/bad_try.fmx",
+                "functions": [
+                    {
+                        "name": "g", "isGenericInstance": False, "mangledName": "g",
+                        "loweringSteps": [
+                            {
+                                "pass": "try_catch", "fallibleCalls": 1,
+                                "catchHandlers": 1, "errPropagations": 0,
+                                "errDefersRunBeforeReturn": False,
+                            }
+                        ],
+                        "surfaceOpCount": 2, "coreOpCount": 2,
+                    }
+                ],
+            }
+            p3 = write_witness(tmp, "neg_v3_core_try.json", neg_try)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            self.assertEqual(json.loads(proc3.stdout)["failure"]["reason"], "invalidTryCatch")
+
+            # Negative 3: conflicting monomorph instance
+            neg_mono = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/bad_mono.fmx",
+                "functions": [
+                    {
+                        "name": "m", "isGenericInstance": True, "mangledName": "id__i64",
+                        "loweringSteps": [
+                            {
+                                "pass": "monomorph", "templateName": "id",
+                                "typeArgs": ["i64"], "instanceName": "id__i64", "topoOrderIndex": 0,
+                            },
+                            {
+                                "pass": "monomorph", "templateName": "id",
+                                "typeArgs": ["u64"], "instanceName": "id__i64", "topoOrderIndex": 1,
+                            },
+                        ],
+                        "surfaceOpCount": 2, "coreOpCount": 2,
+                    }
+                ],
+            }
+            p4 = write_witness(tmp, "neg_v3_core_mono.json", neg_mono)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            self.assertEqual(json.loads(proc4.stdout)["failure"]["reason"], "conflictingMonomorphInstance")
+
+            # Negative 4: non-monotone topoOrderIndex
+            neg_topo = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/bad_topo.fmx",
+                "functions": [
+                    {
+                        "name": "m2", "isGenericInstance": True, "mangledName": "id__i64",
+                        "loweringSteps": [
+                            {
+                                "pass": "monomorph", "templateName": "id",
+                                "typeArgs": ["i64"], "instanceName": "id__i64", "topoOrderIndex": 2,
+                            },
+                            {
+                                "pass": "monomorph", "templateName": "id",
+                                "typeArgs": ["u64"], "instanceName": "id__u64", "topoOrderIndex": 1,
+                            },
+                        ],
+                        "surfaceOpCount": 2, "coreOpCount": 2,
+                    }
+                ],
+            }
+            p5 = write_witness(tmp, "neg_v3_core_topo.json", neg_topo)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 1)
+            self.assertEqual(json.loads(proc5.stdout)["failure"]["reason"], "nonMonotoneTopoOrder")
+
+            # Decode error: unknown v3 kind -> exit code 2
+            bad_v3_kind = {
+                "schema": "fmx-tv-v3",
+                "kind": "bogus",
+                "source": "examples/bad.fmx",
+                "functions": [],
+            }
+            p6 = write_witness(tmp, "bad_v3_kind.json", bad_v3_kind)
+            proc6 = run_fmx_tv("--check", str(p6))
+            self.assertEqual(proc6.returncode, 2)
+            self.assertIn("unsupported fmx-tv-v3 kind", proc6.stderr)
 
 if __name__ == "__main__":
     unittest.main()

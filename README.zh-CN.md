@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（19 个核心模块，`Lean v4.36.0`，零 `sorry`）
+## 已验证的核心形式化模块（21 个核心模块，`Lean v4.36.0`，零 `sorry`）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -57,6 +57,8 @@
 | [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | 第二阶段 / 第三阶段（Phase 3b）可执行翻译校验器（`fmx-tv`、`fmx-tv-v1` + `fmx-tv-v2` `drop`/`bce`/`cursor-bce`，`fermix#106`、`fermix#102`） | `validateWitness_*`（`fmx-tv-v1`）、`validateDropWitness_*`（`drop`）、`validateBceWitness_*`（`bce`）、`validateCursorBceWitness_sound`、`validateCursorBceWitness_complete`、`validateCursorBceWitness_rejects_elided_oob_load_u64_le`、`validateCursorBceWitness_rejects_violated_guard`（可执行 CLI `lake exe fmx-tv` 位于 [TvCli.lean](TvCli.lean)，JSON 见证规范见 [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)） |
 | [FermixFormal/VerifiedDropBceLowering.lean](FermixFormal/VerifiedDropBceLowering.lean) | 第三阶段（Phase 3a）自动 `Drop` 标志（`_fmx_drop_<x>`）、结构体字段覆写先析构后写入与区间支配守卫 BCE 验证降级（`fermix#106`、`fermix#112`） | 15 条定理：`dropFlag_lowering_preserves_trace`、`dropFlag_unwind_cleared_zero`、`dropFlag_unwind_at_most_once`、`dropFlag_no_double_drop`、`dropFlag_overwrite_drops_old_once`、`dropFlag_cond_move_then_overwrite`、`dropFlag_lifo_order`、`bce_checked_loop_eq_unchecked_of_le`、`bce_unchecked_loop_zero_traps_zero_oob`、`bce_guarded_loop_preserves_semantics`、`lowerBce_preserves_semantics`、`fieldDrop_lowering_preserves_trace`、`struct_field_overwrite_drop_before_write_sound`、反例 `bce_unguarded_lowering_unsound_witness` 与 `buggy_direct_field_overwrite_leaks_old_value_witness` |
 | [FermixFormal/DynamicCursorBce.lean](FermixFormal/DynamicCursorBce.lean) | 动态游标守卫 BCE 传播与定宽小端加载/野拷贝内建（`@load_u16_le`、`@load_u32_le`、`@load_u64_le`、`@copy_8`、`@copy_16`，`fermix#102`） | `cursor_guard_offset_in_bounds`、`cursor_guard_bce_read_equiv`、`cursor_guard_advance_preserves`、`load_u16_le_sound`、`load_u32_le_sound`、`load_u64_le_sound`、`copy_8_sound`、`copy_16_sound`、`lz4_hot_loop_discharges_all_intrinsics` 及 4 条越界反例见证（`cursor_guard_violated_oob_witness`、`cursor_offset_exceeds_margin_oob_witness`、`load_le_violated_guard_oob_witness`、`wildcopy_violated_guard_oob_witness`） |
+| [FermixFormal/CfgDataflow.lean](FermixFormal/CfgDataflow.lean) | 第五波 CFG 基本块抽象解释健全性（`fmx-tv-v3` `kind: "cfg"`，`fermix#113` F3） | `MoveLat`（2 位按位或）与 `InitLat`（`UninitBuf`）半格定律、`stepOpAbs_sound`、`stepOpsAbs_sound`、`cfg_block_sound`、`cfg_postfixpoint_sound`、`cfg_dead_edge_pruned`、`validateCfgWitness_sound` 及 `E1002`/`E3001`/非法边反例 |
+| [FermixFormal/CoreIrLowering.lean](FermixFormal/CoreIrLowering.lean) | 第五波全函数 Surface HIR → Core-IR 降级健全性（`fmx-tv-v3` `kind: "core-ir"`，`fermix#113` F1） | `match_enum_lowering_no_stuck`、`try_catch_errdefer_lifo_sound`、`closure_env_capture_sound`、`monomorph_topo_acyclic`、`monomorph_instance_unique`、`validateCoreIrWitness_sound` 及 5 条反例见证 |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---

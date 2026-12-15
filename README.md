@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (19 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (21 core modules, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -64,6 +64,8 @@ Verification layers in CI:
 | [FermixFormal/TranslationValidator.lean](FermixFormal/TranslationValidator.lean) | Phase 2 & 3b Executable Translation Validator (`fmx-tv`, `fmx-tv-v1` + `fmx-tv-v2` `drop`/`bce`/`cursor-bce`, `fermix#106`, `fermix#102`) | `validateWitness_*` (`fmx-tv-v1`), `validateDropWitness_*` (`drop`), `validateBceWitness_*` (`bce`), `validateCursorBceWitness_sound`, `validateCursorBceWitness_complete`, `validateCursorBceWitness_rejects_elided_oob_load_u64_le`, `validateCursorBceWitness_rejects_violated_guard` (CLI `lake exe fmx-tv` in [TvCli.lean](TvCli.lean), schema [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)) |
 | [FermixFormal/VerifiedDropBceLowering.lean](FermixFormal/VerifiedDropBceLowering.lean) | Phase 3a Verified Automatic `Drop`-Flag (`_fmx_drop_<x>`), Struct Field-Overwrite Drop-Before-Write & Interval-Guarded BCE Lowering (`fermix#106`, `fermix#112`) | 15 theorems: `dropFlag_lowering_preserves_trace`, `dropFlag_unwind_cleared_zero`, `dropFlag_unwind_at_most_once`, `dropFlag_no_double_drop`, `dropFlag_overwrite_drops_old_once`, `dropFlag_cond_move_then_overwrite`, `dropFlag_lifo_order`, `bce_checked_loop_eq_unchecked_of_le`, `bce_unchecked_loop_zero_traps_zero_oob`, `bce_guarded_loop_preserves_semantics`, `lowerBce_preserves_semantics`, `fieldDrop_lowering_preserves_trace`, `struct_field_overwrite_drop_before_write_sound`, counterexamples `bce_unguarded_lowering_unsound_witness` & `buggy_direct_field_overwrite_leaks_old_value_witness` |
 | [FermixFormal/DynamicCursorBce.lean](FermixFormal/DynamicCursorBce.lean) | Dynamic Cursor-Guard BCE Propagation & Fixed-Width LE/Wildcopy Intrinsics (`@load_u16_le`, `@load_u32_le`, `@load_u64_le`, `@copy_8`, `@copy_16`, `fermix#102`) | `cursor_guard_offset_in_bounds`, `cursor_guard_bce_read_equiv`, `cursor_guard_advance_preserves`, `load_u16_le_sound`, `load_u32_le_sound`, `load_u64_le_sound`, `copy_8_sound`, `copy_16_sound`, `lz4_hot_loop_discharges_all_intrinsics`, plus 4 OOB counterexample witnesses (`cursor_guard_violated_oob_witness`, `cursor_offset_exceeds_margin_oob_witness`, `load_le_violated_guard_oob_witness`, `wildcopy_violated_guard_oob_witness`) |
+| [FermixFormal/CfgDataflow.lean](FermixFormal/CfgDataflow.lean) | Wave 5 CFG Basic-Block Abstract Interpretation Soundness (`fmx-tv-v3` `kind: "cfg"`, `fermix#113` F3) | Join-semilattice laws for `MoveLat` (2-bit OR) & `InitLat` (`UninitBuf`), `stepOpAbs_sound`, `stepOpsAbs_sound`, `cfg_block_sound`, `cfg_postfixpoint_sound`, `cfg_dead_edge_pruned`, `validateCfgWitness_sound`, plus `E1002` / `E3001` / unsound-edge counterexamples |
+| [FermixFormal/CoreIrLowering.lean](FermixFormal/CoreIrLowering.lean) | Wave 5 Whole-Function Surface HIR → Core-IR Lowering Soundness (`fmx-tv-v3` `kind: "core-ir"`, `fermix#113` F1) | `match_enum_lowering_no_stuck`, `try_catch_errdefer_lifo_sound`, `closure_env_capture_sound`, `monomorph_topo_acyclic`, `monomorph_instance_unique`, `validateCoreIrWitness_sound`, plus 5 bug-catching counterexamples |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---
@@ -95,7 +97,7 @@ lake exe fmx-tv --self-test
 
 - **Memory Safety Audit & Compiler Hardening Roadmap**: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/ROADMAP.zh-CN.md](docs/ROADMAP.zh-CN.md)
 - **`fermix1 emit-lean` Export Contract (`fmx-lean-v1`)**: [docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md)
-- **Translation Validation Witness Schema (`fmx-tv-v1` & `fmx-tv-v2`)**: [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)
+- **Translation Validation Witness Schema (`fmx-tv-v1`, `fmx-tv-v2` & `fmx-tv-v3`)**: [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)
 - **Architecture Decisions**: [docs/DECISIONS.md](docs/DECISIONS.md)
 - **Agent & Contributor Discipline**: [AGENTS.md](AGENTS.md) · [SECURITY.md](SECURITY.md)
 - **Citation**: [CITATION.cff](CITATION.cff) · [.zenodo.json](.zenodo.json)
