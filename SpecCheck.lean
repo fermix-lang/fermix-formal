@@ -709,3 +709,93 @@ example :
       (.seq (.builtinPrint 1) (.seq (.builtinPrint 42) (.retOk 0))) = .ok := by decide
 
 end SpecCheck.TranslationValidator
+
+/-! ## FermixFormal.VerifiedDropBceLowering -/
+namespace SpecCheck.VerifiedDropBceLowering
+
+open FermixFormal.VerifiedDropBceLowering
+
+example (s : DropSurfStmt) :
+    evalDropCore (lowerDropProgram s) = evalDropSurfProgram s :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_lowering_preserves_trace s
+
+example (locals : List LocalId) (flags : LocalId → Bool) (x : LocalId)
+    (hClear : flags x = false) :
+    (evalDropCoreFrom (emitUnwindFlags locals) flags).2.count (.evDrop x) = 0 :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_unwind_cleared_zero locals flags x hClear
+
+example (locals : List LocalId) (flags : LocalId → Bool) (x : LocalId) :
+    (evalDropCoreFrom (emitUnwindFlags locals) flags).2.count (.evDrop x) ≤ 1 :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_unwind_at_most_once locals flags x
+
+example (x : LocalId) (cond : Bool) :
+    let prog : DropSurfStmt := .seq (.varDecl x) (.branch cond (.sinkMove x) .skip)
+    (evalDropCore (lowerDropProgram prog)).count (.evDrop x) ≤ 1 ∧
+    (cond = true → evalDropCore (lowerDropProgram prog) = []) ∧
+    (cond = false → evalDropCore (lowerDropProgram prog) = [.evDrop x]) :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_no_double_drop x cond
+
+example (x : LocalId) :
+    let liveOverwrite : DropSurfStmt := .seq (.varDecl x) (.overwrite x)
+    let movedOverwrite : DropSurfStmt :=
+      .seq (.varDecl x) (.seq (.sinkMove x) (.overwrite x))
+    evalDropCore (lowerDropProgram liveOverwrite) = [.evDrop x, .evDrop x] ∧
+    evalDropSurfProgram liveOverwrite = [.evDrop x, .evDrop x] ∧
+    evalDropCore (lowerDropProgram movedOverwrite) = [.evDrop x] ∧
+    evalDropSurfProgram movedOverwrite = [.evDrop x] :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_overwrite_drops_old_once x
+
+example (x : LocalId) (cond : Bool) :
+    let prog : DropSurfStmt :=
+      .seq (.varDecl x) (.seq (.branch cond (.sinkMove x) .skip) (.overwrite x))
+    (cond = true → evalDropCore (lowerDropProgram prog) = [.evDrop x]) ∧
+    (cond = false → evalDropCore (lowerDropProgram prog) = [.evDrop x, .evDrop x]) :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_cond_move_then_overwrite x cond
+
+example (x y : LocalId) (cond : Bool) (hxy : x ≠ y) :
+    let prog : DropSurfStmt :=
+      .seq (.varDecl x) (.seq (.varDecl y) (.branch cond (.sinkMove y) .skip))
+    (cond = false → evalDropCore (lowerDropProgram prog) = [.evDrop y, .evDrop x]) ∧
+    (cond = true → evalDropCore (lowerDropProgram prog) = [.evDrop x]) :=
+  FermixFormal.VerifiedDropBceLowering.dropFlag_lifo_order x y cond hxy
+
+example (bound len : Nat) (h : bound ≤ len) :
+    evalCheckedLoop bound len = evalUncheckedLoop bound :=
+  FermixFormal.VerifiedDropBceLowering.bce_checked_loop_eq_unchecked_of_le bound len h
+
+example (bound len : Nat) (h : bound ≤ len) :
+    (evalUncheckedLoop bound).1 = .ok ∧
+    ∀ ev ∈ (evalUncheckedLoop bound).2, ∃ i, ev = .evAccess i ∧ i < len :=
+  FermixFormal.VerifiedDropBceLowering.bce_unchecked_loop_zero_traps_zero_oob bound len h
+
+example (bound len : Nat) :
+    let surf : BceSurfStmt := .ifBoundLeLen bound len (.checkedLoop bound len)
+    let core : BceCoreStmt := lowerBceStmt surf
+    core = .ifBoundLeLen bound len (.uncheckedLoop bound) ∧
+    evalBceCore core = evalBceSurf surf ∧
+    (bound ≤ len →
+      evalBceCore core = evalUncheckedLoop bound ∧
+      (evalBceCore core).1 = .ok ∧
+      ∀ ev ∈ (evalBceCore core).2, ∃ i, ev = .evAccess i ∧ i < len) :=
+  FermixFormal.VerifiedDropBceLowering.bce_guarded_loop_preserves_semantics bound len
+
+example (s : BceSurfStmt) :
+    evalBceCore (lowerBceStmt s) = evalBceSurf s :=
+  FermixFormal.VerifiedDropBceLowering.lowerBce_preserves_semantics s
+
+example :
+    evalCheckedLoop 4 3 = (.oobTrap 3 3, [.evAccess 0, .evAccess 1, .evAccess 2]) ∧
+    evalUncheckedLoop 4 = (.ok, [.evAccess 0, .evAccess 1, .evAccess 2, .evAccess 3]) ∧
+    evalCheckedLoop 4 3 ≠ evalUncheckedLoop 4 :=
+  FermixFormal.VerifiedDropBceLowering.bce_unguarded_lowering_unsound_witness
+
+example :
+    evalDropCore (lowerDropProgram (.seq (.varDecl 0) (.branch true (.sinkMove 0) .skip))) = [] := by
+  decide
+
+example :
+    evalBceCore (lowerBceStmt (.ifBoundLeLen 3 4 (.checkedLoop 3 4))) =
+      (.ok, [.evAccess 0, .evAccess 1, .evAccess 2]) := by
+  decide
+
+end SpecCheck.VerifiedDropBceLowering
