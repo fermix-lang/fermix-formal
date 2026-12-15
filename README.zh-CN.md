@@ -61,6 +61,7 @@
 | [FermixFormal/CoreIrLowering.lean](FermixFormal/CoreIrLowering.lean) | 第五波全函数 Surface HIR → Core-IR 降级健全性（`fmx-tv-v3` `kind: "core-ir"`，`fermix#113` F1） | `match_enum_lowering_no_stuck`、`try_catch_errdefer_lifo_sound`、`closure_env_capture_sound`、`monomorph_topo_acyclic`、`monomorph_instance_unique`、`validateCoreIrWitness_sound` 及 5 条反例见证 |
 | [FermixFormal/C23Refinement.lean](FermixFormal/C23Refinement.lean) | 第六波 Core-IR → 受限 C23 子集操作语义、语义精化与无 UB 证明（`fmx-tv-v3` `kind: "c23-refinement"`，`fermix#113` F2） | `wrapv_add_refines_core_bv64`、`wrapv_sub_refines_core_bv64`、`wrapv_mul_refines_core_bv64`、`memcpy_fixed_alignment_free_ub_free`、`stack_frame_lifetime_ub_free`、`validateC23Function_sound`、`validateC23Witness_sound` 及 5 条 UB 反例见证 |
 | [FermixFormal/FlattenAudit.lean](FermixFormal/FlattenAudit.lean) | 第七波零成本抽象形式化审计（`fmx-tv-v3` `kind: "flatten-audit"`，`fermix#120` Z1） | `EscapeState` 半格定律、`no_escape_sroa_eligible`、`disjoint_aliasing_vectorizable`、`direct_calls_inlinable`、`no_top_interval_scev_bounded`、`pure_no_assert_reorderable`、`validateFlattenFn_sound`、`validateFlattenWitness_sound` 及 7 条阻断器反例见证 |
+| [FermixFormal/BorrowSlice.lean](FermixFormal/BorrowSlice.lean) | 第八波显式只读借用 `in` 与非逃逸 `Slice` MVS 语义（`fermix#124` A1/A2） | `in_borrow_shared_read_sound`、`in_borrow_zero_copy_no_escape`、`inout_in_alias_rejected`、`in_borrow_mutation_rejected`、`mut_slice_overlap_rejected`、`slice_escape_rejected`、`slice_inbounds_safe` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---

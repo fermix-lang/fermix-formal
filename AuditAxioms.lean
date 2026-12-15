@@ -335,3 +335,22 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_top_interval_blocker
 #print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_effect_barrier_blocker
 #print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_residual_assert_blocker
+
+-- FermixFormal.BorrowSlice
+#print axioms FermixFormal.BorrowSlice.inBorrow_cannot_mutate
+#print axioms FermixFormal.BorrowSlice.readSlice_cannot_mutate
+#print axioms FermixFormal.BorrowSlice.in_borrow_zero_copy_no_escape
+#print axioms FermixFormal.BorrowSlice.mvsPairCompatible_symm
+#print axioms FermixFormal.BorrowSlice.in_borrow_shared_read_sound
+#print axioms FermixFormal.BorrowSlice.mvsCallValid_disjoint_roots
+#print axioms FermixFormal.BorrowSlice.in_in_same_root_permitted
+#print axioms FermixFormal.BorrowSlice.in_and_read_slice_same_root_permitted
+#print axioms FermixFormal.BorrowSlice.inout_in_alias_rejected
+#print axioms FermixFormal.BorrowSlice.inout_inout_alias_rejected
+#print axioms FermixFormal.BorrowSlice.mut_slice_overlap_rejected
+#print axioms FermixFormal.BorrowSlice.readonly_mutation_rejected
+#print axioms FermixFormal.BorrowSlice.in_borrow_mutation_rejected
+#print axioms FermixFormal.BorrowSlice.read_slice_mutation_rejected
+#print axioms FermixFormal.BorrowSlice.slice_escape_rejected
+#print axioms FermixFormal.BorrowSlice.slice_inbounds_safe
+#print axioms FermixFormal.BorrowSlice.slice_oob_rejected
