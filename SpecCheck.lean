@@ -708,6 +708,85 @@ example :
       (.seq (.defer (.builtinPrint 42)) (.seq (.builtinPrint 1) (.retOk 0)))
       (.seq (.builtinPrint 1) (.seq (.builtinPrint 42) (.retOk 0))) = .ok := by decide
 
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : DropSurfStmt) (core : DropCoreStmt) :
+    validateDropWitness surf core = .ok ↔ evalDropCore core = evalDropSurfProgram surf :=
+  FermixFormal.TranslationValidator.validateDropWitness_iff surf core
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : DropSurfStmt) (core : DropCoreStmt)
+    (h : validateDropWitness surf core = .ok) :
+    evalDropCore core = evalDropSurfProgram surf :=
+  FermixFormal.TranslationValidator.validateDropWitness_sound surf core h
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : DropSurfStmt) :
+    validateDropWitness surf (lowerDropProgram surf) = .ok :=
+  FermixFormal.TranslationValidator.validateDropWitness_complete_for_ref surf
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : DropSurfStmt) (core : DropCoreStmt)
+    (exp act : List DropEvent)
+    (h : validateDropWitness surf core = .mismatch exp act) :
+    exp = evalDropSurfProgram surf ∧ act = evalDropCore core ∧ act ≠ exp :=
+  FermixFormal.TranslationValidator.validateDropWitness_mismatch_sound surf core exp act h
+
+open FermixFormal.VerifiedDropBceLowering in
+example :
+    let prog : DropSurfStmt := .seq (.varDecl 0) (.branch true (.sinkMove 0) .skip)
+    let buggyCore : DropCoreStmt :=
+      .seq (.flagSet 0) (.seq (.branch true .skip .skip) (.ifFlagDrop 0))
+    validateDropWitness prog buggyCore = .mismatch [] [.evDrop 0] :=
+  FermixFormal.TranslationValidator.validateDropWitness_rejects_double_drop
+
+open FermixFormal.VerifiedDropBceLowering in
+example :
+    let prog : DropSurfStmt := .seq (.varDecl 0) (.branch false (.sinkMove 0) .skip)
+    let buggyCore : DropCoreStmt :=
+      .seq (.flagSet 0) (.branch false (.flagClear 0) .skip)
+    validateDropWitness prog buggyCore = .mismatch [.evDrop 0] [] :=
+  FermixFormal.TranslationValidator.validateDropWitness_rejects_missed_drop
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : BceSurfStmt) (core : BceCoreStmt) :
+    validateBceWitness surf core = .ok ↔ evalBceCore core = evalBceSurf surf :=
+  FermixFormal.TranslationValidator.validateBceWitness_iff surf core
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : BceSurfStmt) (core : BceCoreStmt)
+    (h : validateBceWitness surf core = .ok) :
+    evalBceCore core = evalBceSurf surf :=
+  FermixFormal.TranslationValidator.validateBceWitness_sound surf core h
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : BceSurfStmt) :
+    validateBceWitness surf (lowerBceStmt surf) = .ok :=
+  FermixFormal.TranslationValidator.validateBceWitness_complete_for_ref surf
+
+open FermixFormal.VerifiedDropBceLowering in
+example (surf : BceSurfStmt) (core : BceCoreStmt)
+    (exp act : BceOutcome × List BceEvent)
+    (h : validateBceWitness surf core = .mismatch exp act) :
+    exp = evalBceSurf surf ∧ act = evalBceCore core ∧ act ≠ exp :=
+  FermixFormal.TranslationValidator.validateBceWitness_mismatch_sound surf core exp act h
+
+open FermixFormal.VerifiedDropBceLowering in
+example :
+    validateBceWitness (.checkedLoop 4 3) (.uncheckedLoop 4) =
+      .mismatch
+        (.oobTrap 3 3, [.evAccess 0, .evAccess 1, .evAccess 2])
+        (.ok, [.evAccess 0, .evAccess 1, .evAccess 2, .evAccess 3]) :=
+  FermixFormal.TranslationValidator.validateBceWitness_rejects_unguarded_oob_bce
+
+open FermixFormal.VerifiedDropBceLowering in
+example :
+    validateBceWitness (.ifBoundLeLen 4 3 (.checkedLoop 4 3)) (.uncheckedLoop 4) =
+      .mismatch
+        (.ok, [])
+        (.ok, [.evAccess 0, .evAccess 1, .evAccess 2, .evAccess 3]) :=
+  FermixFormal.TranslationValidator.validateBceWitness_rejects_elided_guard_oob_bce
+
 end SpecCheck.TranslationValidator
 
 /-! ## FermixFormal.VerifiedDropBceLowering -/

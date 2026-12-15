@@ -47,11 +47,20 @@ class FmxTvCliTests(unittest.TestCase):
         proc = run_fmx_tv("--self-test")
         self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         self.assertIn("fmx-tv --self-test:", proc.stdout)
+        # v1 cases
         self.assertIn("pos_inline_defer_print", proc.stdout)
         self.assertIn("neg_dropped_defer_print", proc.stdout)
         self.assertIn("neg_swapped_lifo_order", proc.stdout)
         self.assertIn("neg_errdefer_fires_on_retOk", proc.stdout)
         self.assertIn("neg_missing_sink_reinit", proc.stdout)
+        # v2 drop & bce cases
+        self.assertIn("pos_v2_drop_cond_move_taken", proc.stdout)
+        self.assertIn("pos_v2_drop_overwrite_live", proc.stdout)
+        self.assertIn("neg_v2_drop_double_drop_after_move", proc.stdout)
+        self.assertIn("neg_v2_drop_missed_scope_drop", proc.stdout)
+        self.assertIn("pos_v2_bce_guarded_loop_in_bounds", proc.stdout)
+        self.assertIn("neg_v2_bce_unguarded_oob_loop", proc.stdout)
+        self.assertIn("neg_v2_bce_elided_guard_oob_loop", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -197,6 +206,200 @@ class FmxTvCliTests(unittest.TestCase):
                 [{"event": "print", "val": 1}, {"event": "print", "val": 2}],
             )
 
+    def test_check_v2_drop_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: conditional move taken (var 0 moved, zero drops)
+            pos_drop_move = {
+                "schema": "fmx-tv-v2",
+                "kind": "drop",
+                "name": "drop_cond_move_taken",
+                "surface": {
+                    "op": "seq",
+                    "s1": {"op": "varDecl", "varId": 0},
+                    "s2": {
+                        "op": "branch",
+                        "cond": True,
+                        "t": {"op": "sinkMove", "varId": 0},
+                        "e": {"op": "nop"},
+                    },
+                },
+                "lowered": {
+                    "op": "seq",
+                    "s1": {
+                        "op": "seq",
+                        "s1": {"op": "flagSet", "varId": 0},
+                        "s2": {
+                            "op": "branch",
+                            "cond": True,
+                            "t": {"op": "flagClear", "varId": 0},
+                            "e": {"op": "nop"},
+                        },
+                    },
+                    "s2": {"op": "ifFlagDrop", "varId": 0},
+                },
+            }
+            p1 = write_witness(tmp, "pos_v2_drop_move.json", pos_drop_move)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v2")
+            self.assertEqual(v1["kind"], "drop")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["result"]["trace"], [])
+
+            # Positive: overwrite live variable drops old + new
+            pos_drop_overwrite = {
+                "schema": "fmx-tv-v2",
+                "kind": "drop",
+                "name": "drop_overwrite_live",
+                "surface": {
+                    "op": "seq",
+                    "s1": {"op": "varDecl", "varId": 1},
+                    "s2": {"op": "overwrite", "varId": 1},
+                },
+                "lowered": {
+                    "op": "seq",
+                    "s1": {"op": "flagSet", "varId": 1},
+                    "s2": {
+                        "op": "seq",
+                        "s1": {
+                            "op": "seq",
+                            "s1": {"op": "ifFlagDrop", "varId": 1},
+                            "s2": {"op": "flagSet", "varId": 1},
+                        },
+                        "s2": {"op": "ifFlagDrop", "varId": 1},
+                    },
+                },
+            }
+            p2 = write_witness(tmp, "pos_v2_drop_overwrite.json", pos_drop_overwrite)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr)
+            v2 = json.loads(proc2.stdout)
+            self.assertEqual(v2["status"], "PASS")
+            self.assertEqual(
+                v2["result"]["trace"],
+                [{"event": "drop", "varId": 1}, {"event": "drop", "varId": 1}],
+            )
+
+            # Negative: double-drop / drop-after-move (missing flagClear)
+            neg_double_drop = {
+                "schema": "fmx-tv-v2",
+                "kind": "drop",
+                "name": "drop_double_drop_bug",
+                "surface": pos_drop_move["surface"],
+                "lowered": {
+                    "op": "seq",
+                    "s1": {"op": "flagSet", "varId": 0},
+                    "s2": {
+                        "op": "seq",
+                        "s1": {
+                            "op": "branch",
+                            "cond": True,
+                            "t": {"op": "nop"},
+                            "e": {"op": "nop"},
+                        },
+                        "s2": {"op": "ifFlagDrop", "varId": 0},
+                    },
+                },
+            }
+            p3 = write_witness(tmp, "neg_v2_double_drop.json", neg_double_drop)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            v3 = json.loads(proc3.stdout)
+            self.assertEqual(v3["schema"], "fmx-tv-v2")
+            self.assertEqual(v3["kind"], "drop")
+            self.assertEqual(v3["status"], "FAIL")
+            self.assertEqual(v3["expected"]["trace"], [])
+            self.assertEqual(v3["actual"]["trace"], [{"event": "drop", "varId": 0}])
+
+    def test_check_v2_bce_positive_and_negative_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Positive: guarded loop in bounds (bound=3 <= len=4)
+            pos_bce_loop = {
+                "schema": "fmx-tv-v2",
+                "kind": "bce",
+                "name": "bce_guarded_loop_3_4",
+                "surface": {"op": "guardedLoop", "bound": 3, "len": 4},
+                "lowered": {"op": "guardedUncheckedLoop", "bound": 3, "len": 4},
+            }
+            p1 = write_witness(tmp, "pos_v2_bce_loop.json", pos_bce_loop)
+            proc1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            v1 = json.loads(proc1.stdout)
+            self.assertEqual(v1["schema"], "fmx-tv-v2")
+            self.assertEqual(v1["kind"], "bce")
+            self.assertEqual(v1["status"], "PASS")
+            self.assertEqual(v1["result"]["outcome"], {"kind": "ok"})
+            self.assertEqual(
+                v1["result"]["trace"],
+                [
+                    {"event": "access", "idx": 0},
+                    {"event": "access", "idx": 1},
+                    {"event": "access", "idx": 2},
+                ],
+            )
+
+            # Positive: seq with checkedIdx -> uncheckedIdx when in bounds
+            pos_bce_idx = {
+                "schema": "fmx-tv-v2",
+                "kind": "bce",
+                "name": "bce_checked_to_unchecked_idx",
+                "surface": {
+                    "op": "seq",
+                    "s1": {"op": "checkedIdx", "idx": 1, "len": 4},
+                    "s2": {"op": "nop"},
+                },
+                "lowered": {
+                    "op": "seq",
+                    "s1": {"op": "uncheckedIdx", "idx": 1},
+                    "s2": {"op": "nop"},
+                },
+            }
+            p2 = write_witness(tmp, "pos_v2_bce_idx.json", pos_bce_idx)
+            proc2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr)
+            v2 = json.loads(proc2.stdout)
+            self.assertEqual(v2["status"], "PASS")
+            self.assertEqual(v2["result"]["trace"], [{"event": "access", "idx": 1}])
+
+            # Negative: unguarded OOB BCE (bound=4, len=3)
+            neg_bce_oob = {
+                "schema": "fmx-tv-v2",
+                "kind": "bce",
+                "name": "bce_unguarded_oob_4_3",
+                "surface": {"op": "checkedLoop", "bound": 4, "len": 3},
+                "lowered": {"op": "uncheckedLoop", "bound": 4},
+            }
+            p3 = write_witness(tmp, "neg_v2_bce_oob.json", neg_bce_oob)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 1)
+            v3 = json.loads(proc3.stdout)
+            self.assertEqual(v3["schema"], "fmx-tv-v2")
+            self.assertEqual(v3["kind"], "bce")
+            self.assertEqual(v3["status"], "FAIL")
+            self.assertEqual(v3["expected"]["outcome"], {"kind": "oobTrap", "idx": 3, "len": 3})
+            self.assertEqual(v3["actual"]["outcome"], {"kind": "ok"})
+            self.assertEqual(len(v3["expected"]["trace"]), 3)
+            self.assertEqual(len(v3["actual"]["trace"]), 4)
+
+            # Negative: elided guard on guardedLoop(4, 3) -> uncheckedLoop(4)
+            neg_bce_elided = {
+                "schema": "fmx-tv-v2",
+                "kind": "bce",
+                "name": "bce_elided_guard_4_3",
+                "surface": {"op": "guardedLoop", "bound": 4, "len": 3},
+                "lowered": {"op": "uncheckedLoop", "bound": 4},
+            }
+            p4 = write_witness(tmp, "neg_v2_bce_elided.json", neg_bce_elided)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 1)
+            v4 = json.loads(proc4.stdout)
+            self.assertEqual(v4["status"], "FAIL")
+            self.assertEqual(v4["expected"]["trace"], [])
+            self.assertEqual(len(v4["actual"]["trace"]), 4)
+
     def test_check_rejects_defer_in_lowered_and_bad_schema(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -220,6 +423,39 @@ class FmxTvCliTests(unittest.TestCase):
             proc2 = run_fmx_tv("--check", str(p2))
             self.assertEqual(proc2.returncode, 2)
             self.assertIn("unsupported schema", proc2.stderr)
+
+            bad_v2_kind = {
+                "schema": "fmx-tv-v2",
+                "kind": "unknown",
+                "surface": {"op": "nop"},
+                "lowered": {"op": "nop"},
+            }
+            p3 = write_witness(tmp, "bad_kind.json", bad_v2_kind)
+            proc3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(proc3.returncode, 2)
+            self.assertIn("unsupported fmx-tv-v2 kind", proc3.stderr)
+
+            bad_v2_drop_core = {
+                "schema": "fmx-tv-v2",
+                "kind": "drop",
+                "surface": {"op": "nop"},
+                "lowered": {"op": "varDecl", "varId": 0},
+            }
+            p4 = write_witness(tmp, "bad_drop_core.json", bad_v2_drop_core)
+            proc4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(proc4.returncode, 2)
+            self.assertIn("disallowed surface-only op", proc4.stderr)
+
+            bad_v2_bce_surf = {
+                "schema": "fmx-tv-v2",
+                "kind": "bce",
+                "surface": {"op": "uncheckedLoop", "bound": 2},
+                "lowered": {"op": "nop"},
+            }
+            p5 = write_witness(tmp, "bad_bce_surf.json", bad_v2_bce_surf)
+            proc5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(proc5.returncode, 2)
+            self.assertIn("disallowed core-only op", proc5.stderr)
 
 
 if __name__ == "__main__":
