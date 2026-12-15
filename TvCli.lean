@@ -3,6 +3,7 @@ import FermixFormal.TranslationValidator
 import FermixFormal.CfgDataflow
 import FermixFormal.CoreIrLowering
 import FermixFormal.C23Refinement
+import FermixFormal.FlattenAudit
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -31,6 +32,7 @@ open FermixFormal.TranslationValidator
 open FermixFormal.CfgDataflow
 open FermixFormal.CoreIrLowering
 open FermixFormal.C23Refinement
+open FermixFormal.FlattenAudit
 
 /-- Schema identifiers enforced by `fmx-tv --check`. -/
 def schemaVersion : String := "fmx-tv-v1"
@@ -496,6 +498,48 @@ def decodeC23Witness (root : Json) : Except String C23Witness := do
     functions := functions ++ [← decodeC23Function item]
   pure { source, compilerFlags, functions }
 
+def decodeEscapeState (s : String) : Except String EscapeState :=
+  match EscapeState.ofString? s with
+  | some st => pure st
+  | none =>
+      throw s!"invalid flatten-audit escape state: '{s}' (expected 'NoEscape', 'ArgEscape', or 'GlobalEscape')"
+
+def decodeFlattenSymbol (j : Json) : Except String FlattenSymbol := do
+  let name ← getStrField j "name"
+  let escStr ← getStrField j "escape"
+  let escape ← decodeEscapeState escStr
+  pure { name, escape }
+
+def decodeFlattenFn (j : Json) : Except String FlattenFn := do
+  let name ← getStrField j "name"
+  let flattenAnnotated ← getBoolField j "flattenAnnotated"
+  let escMaxStr ← getStrField j "escapeMax"
+  let escapeMax ← decodeEscapeState escMaxStr
+  let aliasingDisjoint ← getBoolField j "aliasingDisjoint"
+  let indirectCallCount ← getNatField j "indirectCallCount"
+  let topIntervalCount ← getNatField j "topIntervalCount"
+  let residualAssertCount ← getNatField j "residualAssertCount"
+  let effectMask ← getNatField j "effectMask"
+  let symsArr ← (← getField j "symbols").getArr?
+  let mut symbols : List FlattenSymbol := []
+  for item in symsArr do
+    symbols := symbols ++ [← decodeFlattenSymbol item]
+  pure {
+    name, flattenAnnotated, escapeMax, aliasingDisjoint,
+    indirectCallCount, topIntervalCount, residualAssertCount, effectMask, symbols
+  }
+
+def decodeFlattenWitness (root : Json) : Except String FlattenWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List FlattenFn := []
+  for item in fnsArr do
+    functions := functions ++ [← decodeFlattenFn item]
+  pure { source, functions }
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
@@ -504,6 +548,7 @@ inductive WitnessFile where
   | v3Cfg (witness : CfgWitness)
   | v3CoreIr (witness : CoreIrWitness)
   | v3C23 (witness : C23Witness)
+  | v3FlattenAudit (witness : FlattenWitness)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -551,8 +596,11 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     | "c23-refinement" =>
         let w ← decodeC23Witness root
         pure (.v3C23 w)
+    | "flatten-audit" =>
+        let w ← decodeFlattenWitness root
+        pure (.v3FlattenAudit w)
     | other =>
-        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', or 'c23-refinement')"
+        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', 'c23-refinement', or 'flatten-audit')"
   else
     throw s!"unsupported schema '{schema}' (expected '{schemaVersion}', '{schemaVersionV2}', or '{schemaVersionV3}')"
 
@@ -885,6 +933,54 @@ def encodeC23Verdict (w : C23Witness) (res : C23ValidationResult) : Json :=
         ("failure", encodeC23Failure failure)
       ]
 
+def encodeFlattenFailure : FlattenFailure → Json
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .noFlattenAnnotatedFunction =>
+      Json.mkObj [("reason", Json.str "noFlattenAnnotatedFunction")]
+  | .emptyFunctionName =>
+      Json.mkObj [("reason", Json.str "emptyFunctionName")]
+  | .escapeBlocker fnName escMax =>
+      Json.mkObj [("reason", Json.str "escapeBlocker"), ("function", Json.str fnName),
+        ("escapeMax", Json.str escMax.toString)]
+  | .symbolEscapeBlocker fnName symName esc =>
+      Json.mkObj [("reason", Json.str "symbolEscapeBlocker"), ("function", Json.str fnName),
+        ("symbol", Json.str symName), ("escape", Json.str esc.toString)]
+  | .aliasingBlocker fnName =>
+      Json.mkObj [("reason", Json.str "aliasingBlocker"), ("function", Json.str fnName)]
+  | .indirectCallBlocker fnName count =>
+      Json.mkObj [("reason", Json.str "indirectCallBlocker"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+  | .topIntervalBlocker fnName count =>
+      Json.mkObj [("reason", Json.str "topIntervalBlocker"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+  | .effectBarrierBlocker fnName mask =>
+      Json.mkObj [("reason", Json.str "effectBarrierBlocker"), ("function", Json.str fnName),
+        ("effectMask", Json.num mask)]
+  | .residualAssertBlocker fnName count =>
+      Json.mkObj [("reason", Json.str "residualAssertBlocker"), ("function", Json.str fnName),
+        ("count", Json.num count)]
+
+def encodeFlattenVerdict (w : FlattenWitness) (res : FlattenValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "flatten-audit"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "flatten-audit"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeFlattenFailure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
@@ -895,6 +991,7 @@ inductive SelfTestPayload where
   | v3Cfg (witness : CfgWitness)
   | v3CoreIr (witness : CoreIrWitness)
   | v3C23 (witness : C23Witness)
+  | v3FlattenAudit (witness : FlattenWitness)
 
 structure SelfTestCase where
   name : String
@@ -910,6 +1007,7 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v3Cfg w => (validateCfgWitness w).isOk
   | .v3CoreIr w => (validateCoreIrWitness w).isOk
   | .v3C23 w => (validateC23Witness w).isOk
+  | .v3FlattenAudit w => (validateFlattenWitness w).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -1221,6 +1319,83 @@ def selfTestCases : List SelfTestCase :=
           rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
           uninitReadCount := 0, danglingEscapeCount := 0
         }]
+      } },
+    -- v3 Flatten-Audit Positive case: must PASS (includes non-annotated helper)
+    { name := "pos_v3_flatten_audit_clean_and_helper", expectPass := true,
+      payload := .v3FlattenAudit {
+        source := "self_test_flatten_ok.fmx",
+        functions := [
+          {
+            name := "hot_kernel", flattenAnnotated := true,
+            escapeMax := .noEscape, aliasingDisjoint := true,
+            indirectCallCount := 0, topIntervalCount := 0,
+            residualAssertCount := 0, effectMask := 0,
+            symbols := [{ name := "x", escape := .noEscape }, { name := "acc", escape := .noEscape }]
+          },
+          {
+            name := "cold_helper", flattenAnnotated := false,
+            escapeMax := .globalEscape, aliasingDisjoint := false,
+            indirectCallCount := 2, topIntervalCount := 1,
+            residualAssertCount := 1, effectMask := 3,
+            symbols := [{ name := "p", escape := .globalEscape }]
+          }
+        ]
+      } },
+    -- v3 Flatten-Audit Negative cases: must FAIL
+    { name := "neg_v3_flatten_audit_escape_blocker", expectPass := false,
+      payload := .v3FlattenAudit {
+        source := "self_test_flatten_esc.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := true,
+          escapeMax := .argEscape, aliasingDisjoint := true,
+          indirectCallCount := 0, topIntervalCount := 0,
+          residualAssertCount := 0, effectMask := 0,
+          symbols := [{ name := "x", escape := .noEscape }]
+        }]
+      } },
+    { name := "neg_v3_flatten_audit_aliasing_blocker", expectPass := false,
+      payload := .v3FlattenAudit {
+        source := "self_test_flatten_alias.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := true,
+          escapeMax := .noEscape, aliasingDisjoint := false,
+          indirectCallCount := 0, topIntervalCount := 0,
+          residualAssertCount := 0, effectMask := 0,
+          symbols := [{ name := "x", escape := .noEscape }]
+        }]
+      } },
+    { name := "neg_v3_flatten_audit_indirect_call_blocker", expectPass := false,
+      payload := .v3FlattenAudit {
+        source := "self_test_flatten_indirect.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := true,
+          escapeMax := .noEscape, aliasingDisjoint := true,
+          indirectCallCount := 1, topIntervalCount := 0,
+          residualAssertCount := 0, effectMask := 0,
+          symbols := [{ name := "x", escape := .noEscape }]
+        }]
+      } },
+    { name := "neg_v3_flatten_audit_top_interval_blocker", expectPass := false,
+      payload := .v3FlattenAudit {
+        source := "self_test_flatten_top.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := true,
+          escapeMax := .noEscape, aliasingDisjoint := true,
+          indirectCallCount := 0, topIntervalCount := 1,
+          residualAssertCount := 0, effectMask := 0,
+          symbols := [{ name := "i", escape := .noEscape }]
+        }]
+      } },
+    { name := "neg_v3_flatten_audit_effect_and_assert_blocker", expectPass := false,
+      payload := .v3FlattenAudit {
+        source := "self_test_flatten_eff.fmx",
+        functions := [{
+          name := "f", flattenAnnotated := true,
+          escapeMax := .noEscape, aliasingDisjoint := true,
+          indirectCallCount := 0, topIntervalCount := 0,
+          residualAssertCount := 1, effectMask := 2,
+          symbols := [{ name := "x", escape := .noEscape }]
+        }]
       } }
   ]
 
@@ -1311,13 +1486,20 @@ def runCheck (path : String) : IO UInt32 := do
       match res with
       | .ok => pure 0
       | .invalid _ => pure 1
+  | .ok (.v3FlattenAudit w) =>
+      let res := validateFlattenWitness w
+      let verdictJson := encodeFlattenVerdict w res
+      IO.println verdictJson.pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
 
 def printUsage : IO Unit := do
   IO.println "fmx-tv — Fermix Lean 4 Translation Validator (schemas: fmx-tv-v1, fmx-tv-v2, fmx-tv-v3)"
   IO.println ""
   IO.println "Usage:"
   IO.println "  lake exe fmx-tv --self-test             Run built-in positive & negative validation tests (v1 + v2 + v3)"
-  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir/c23-refinement) JSON witness file"
+  IO.println "  lake exe fmx-tv --check <witness.json>  Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 (cfg/core-ir/c23-refinement/flatten-audit) JSON witness file"
   IO.println "  lake exe fmx-tv --help                  Show this help message"
 
 end FermixFormal.TvCli

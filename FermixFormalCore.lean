@@ -19,6 +19,7 @@ import FermixFormal.DynamicCursorBce
 import FermixFormal.CfgDataflow
 import FermixFormal.CoreIrLowering
 import FermixFormal.C23Refinement
+import FermixFormal.FlattenAudit
 import FermixFormal.Basic
 
 /-!

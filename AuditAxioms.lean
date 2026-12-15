@@ -306,3 +306,32 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_unguarded_memcpy_fixed
 #print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_uninit_stack_read
 #print axioms FermixFormal.C23Refinement.validateC23Witness_rejects_escaping_stack_slot
+
+-- FermixFormal.FlattenAudit
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_comm
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_assoc
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_idem
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_bot_left
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_bot_right
+#print axioms FermixFormal.FlattenAudit.EscapeState.le_refl
+#print axioms FermixFormal.FlattenAudit.EscapeState.le_antisymm
+#print axioms FermixFormal.FlattenAudit.EscapeState.le_trans
+#print axioms FermixFormal.FlattenAudit.EscapeState.le_join_left
+#print axioms FermixFormal.FlattenAudit.EscapeState.le_join_right
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_mono
+#print axioms FermixFormal.FlattenAudit.EscapeState.join_eq_noEscape_iff
+#print axioms FermixFormal.FlattenAudit.maxEscape_eq_noEscape_iff
+#print axioms FermixFormal.FlattenAudit.no_escape_sroa_eligible
+#print axioms FermixFormal.FlattenAudit.disjoint_aliasing_vectorizable
+#print axioms FermixFormal.FlattenAudit.direct_calls_inlinable
+#print axioms FermixFormal.FlattenAudit.no_top_interval_scev_bounded
+#print axioms FermixFormal.FlattenAudit.pure_no_assert_reorderable
+#print axioms FermixFormal.FlattenAudit.validateFlattenFn_sound
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_sound
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_arg_escape
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_symbol_global_escape
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_aliasing_blocker
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_indirect_call_blocker
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_top_interval_blocker
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_effect_barrier_blocker
+#print axioms FermixFormal.FlattenAudit.validateFlattenWitness_rejects_residual_assert_blocker

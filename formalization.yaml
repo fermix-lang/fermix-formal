@@ -50,6 +50,7 @@ project:
     - "FermixFormal/CfgDataflow.lean"
     - "FermixFormal/CoreIrLowering.lean"
     - "FermixFormal/C23Refinement.lean"
+    - "FermixFormal/FlattenAudit.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
