@@ -81,6 +81,10 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.ResilientABI.zst_register_erasure_preserves_abi_slots
 #print axioms FermixFormal.ResilientABI.no_unwind_result_union_disjoint
 #print axioms FermixFormal.ResilientABI.thick_closure_pair_non_escaping
+#print axioms FermixFormal.ResilientABI.fmxi_export_compat_preserves_abi
+#print axioms FermixFormal.ResilientABI.fmxi_export_additive_evolution_compat
+#print axioms FermixFormal.ResilientABI.fmxi_export_rejects_leaked_internal_and_monomorph_symbols
+#print axioms FermixFormal.ResilientABI.fmxi_export_rejects_born_frozen_flip_and_sig_break
 
 -- FermixFormal.EmitLean
 #print axioms FermixFormal.EmitLean.emit_lean_discharge_sound
@@ -187,6 +191,20 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VerifiedLowering.lowerLoop_preserves_trace
 #print axioms FermixFormal.VerifiedLowering.loop_defer_lifo_on_continue_and_break
 #print axioms FermixFormal.VerifiedLowering.buggy_skip_loop_defer_on_continue_break_unsound_witness
+#print axioms FermixFormal.VerifiedLowering.try_unwrap_no_leaked_result_wrapper
+#print axioms FermixFormal.VerifiedLowering.lowerTryProgram_is_defer_free
+#print axioms FermixFormal.VerifiedLowering.lowerTryStmt_simulates
+#print axioms FermixFormal.VerifiedLowering.lowerTryProgram_preserves_semantics
+#print axioms FermixFormal.VerifiedLowering.try_return_unwrap_semantics
+#print axioms FermixFormal.VerifiedLowering.try_assert_unwrap_semantics
+#print axioms FermixFormal.VerifiedLowering.buggy_try_unwrap_leak_unsound_witness
+#print axioms FermixFormal.VerifiedLowering.lowerMatchProgram_is_defer_free
+#print axioms FermixFormal.VerifiedLowering.lowerMatchStmt_simulates
+#print axioms FermixFormal.VerifiedLowering.lowerMatchArms_simulates
+#print axioms FermixFormal.VerifiedLowering.lowerMatchProgram_preserves_semantics
+#print axioms FermixFormal.VerifiedLowering.match_arm_defer_lifo_normal_exit
+#print axioms FermixFormal.VerifiedLowering.match_arm_defer_lifo_early_return
+#print axioms FermixFormal.VerifiedLowering.buggy_skip_match_arm_defer_unsound_witness
 
 -- FermixFormal.TranslationValidator
 #print axioms FermixFormal.TranslationValidator.validateWitness_iff

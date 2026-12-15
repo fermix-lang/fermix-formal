@@ -1112,4 +1112,845 @@ theorem buggy_skip_loop_defer_on_continue_break_unsound_witness :
     evalLoopCore (buggyLowerLoopIterNoExitUnwind brkIter) ≠ evalLoopIterSurf brkIter := by
   decide
 
+
+/-! ## 8. Try-Unwrap (`?`) Semantics in `return expr?;` and `@assert(expr?);` (Wave 14) -/
+
+/-- Fallible `T ! E` value: `.ok payload` carries the inner `T` value, while `.err errCode`
+carries the `E` error code. -/
+inductive FallibleVal (T : Type) where
+  | ok (payload : T)
+  | err (errCode : Int)
+  deriving Repr, DecidableEq
+
+/-- Explicit outcome of evaluating the `?` try-unwrap operator on a `FallibleVal T`,
+distinguishing an unwrapped `T` payload from error propagation or a buggy leaked wrapper. -/
+inductive TryUnwrapResult (T : Type) where
+  | payload (val : T)
+  | propagateErr (errCode : Int)
+  | leakedResult (raw : FallibleVal T)
+  deriving Repr, DecidableEq
+
+/-- Reference `?` unwrap operator: extracts the inner `T` payload on `.ok` and signals
+error propagation on `.err`, never leaking an un-unwrapped `FallibleVal` wrapper. -/
+def evalTryUnwrap {T : Type} : FallibleVal T → TryUnwrapResult T
+  | .ok v => .payload v
+  | .err e => .propagateErr e
+
+/-- Theorem (`try_unwrap_no_leaked_result_wrapper`): for every `r : FallibleVal T`,
+`evalTryUnwrap` yields the inner `T` payload on `.ok`, propagates the `E` error code on `.err`,
+and never leaks an un-unwrapped `FallibleVal` wrapper into `.ok`. -/
+theorem try_unwrap_no_leaked_result_wrapper {T : Type} (r : FallibleVal T) :
+    (∀ v, r = .ok v → evalTryUnwrap r = .payload v) ∧
+    (∀ e, r = .err e → evalTryUnwrap r = .propagateErr e) ∧
+    (∀ raw, evalTryUnwrap r ≠ .leakedResult raw) := by
+  cases r with
+  | ok v =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro v' hv; cases hv; rfl
+      · intro e he; cases he
+      · intro raw h; cases h
+  | err e =>
+      refine ⟨?_, ?_, ?_⟩
+      · intro v hv; cases hv
+      · intro e' he; cases he; rfl
+      · intro raw h; cases h
+
+/-- Closed inductive Surface IR extending `defer`/`errdefer` with `return expr?;` (`retTry`)
+and `@assert(expr?);` (`assertTry`) fallible unwrap statements. -/
+inductive TrySurfStmt where
+  | skip
+  | builtinPrint (val : Int)
+  | builtinAssert (cond : Bool)
+  | builtinPanic (code : Int)
+  | call (fnId : Nat)
+  | seq (s1 s2 : TrySurfStmt)
+  | block (body : TrySurfStmt)
+  | ifThenElse (cond : Bool) (tBranch fBranch : TrySurfStmt)
+  | retOk (val : Int)
+  | retErr (errCode : Int)
+  | retTry (res : FallibleVal Int)
+  | assertTry (res : FallibleVal Bool)
+  | defer (body : TrySurfStmt)
+  | errdefer (body : TrySurfStmt)
+  deriving Repr, DecidableEq
+
+/-- Total reference lowering from `TrySurfStmt` to defer-free `CoreStmt`.
+- `retTry (.ok v)` unwraps `v`, runs pending `defer` cleanups in LIFO order, and returns `.retOk v`.
+- `retTry (.err e)` runs all pending `defer` and `errdefer` cleanups in LIFO order and returns `.retErr e`.
+- `assertTry (.ok cond)` unwraps `cond` and evaluates `.builtinAssert cond`.
+- `assertTry (.err e)` runs all pending `defer` and `errdefer` cleanups in LIFO order and returns `.retErr e`. -/
+def lowerTryStmt (outer localCleanups : List (CleanupKind × CoreStmt)) :
+    TrySurfStmt → CoreStmt × List (CleanupKind × CoreStmt)
+  | .skip => (.skip, localCleanups)
+  | .builtinPrint v => (.builtinPrint v, localCleanups)
+  | .builtinAssert cond => (.builtinAssert cond, localCleanups)
+  | .builtinPanic code => (.builtinPanic code, localCleanups)
+  | .call fnId => (.call fnId, localCleanups)
+  | .seq s1 s2 =>
+      let (c1, local1) := lowerTryStmt outer localCleanups s1
+      let (c2, local2) := lowerTryStmt outer local1 s2
+      (.seq c1 c2, local2)
+  | .block body =>
+      let (cBody, bodyCleanups) := lowerTryStmt (localCleanups ++ outer) [] body
+      (.seq cBody (unwindCore (filterAlways bodyCleanups)), localCleanups)
+  | .ifThenElse cond tBranch fBranch =>
+      let (cThen, tCleanups) := lowerTryStmt (localCleanups ++ outer) [] tBranch
+      let (cElse, fCleanups) := lowerTryStmt (localCleanups ++ outer) [] fBranch
+      (.ifThenElse cond
+        (.seq cThen (unwindCore (filterAlways tCleanups)))
+        (.seq cElse (unwindCore (filterAlways fCleanups))),
+       localCleanups)
+  | .retOk v =>
+      (.seq (unwindCore (filterAlways (localCleanups ++ outer))) (.retOk v), localCleanups)
+  | .retErr e =>
+      (.seq (unwindCore (allCleanups (localCleanups ++ outer))) (.retErr e), localCleanups)
+  | .retTry res =>
+      match res with
+      | .ok v =>
+          (.seq (unwindCore (filterAlways (localCleanups ++ outer))) (.retOk v), localCleanups)
+      | .err e =>
+          (.seq (unwindCore (allCleanups (localCleanups ++ outer))) (.retErr e), localCleanups)
+  | .assertTry res =>
+      match res with
+      | .ok cond => (.builtinAssert cond, localCleanups)
+      | .err e =>
+          (.seq (unwindCore (allCleanups (localCleanups ++ outer))) (.retErr e), localCleanups)
+  | .defer body =>
+      let (cBody, bodyCleanups) := lowerTryStmt [] [] body
+      let loweredBody := CoreStmt.seq cBody (unwindCore (filterAlways bodyCleanups))
+      (.skip, (.always, loweredBody) :: localCleanups)
+  | .errdefer body =>
+      let (cBody, bodyCleanups) := lowerTryStmt [] [] body
+      let loweredBody := CoreStmt.seq cBody (unwindCore (filterAlways bodyCleanups))
+      (.skip, (.onErr, loweredBody) :: localCleanups)
+
+/-- Lower a top-level `TrySurfStmt` program to defer-free `CoreStmt`. -/
+def lowerTryProgram (s : TrySurfStmt) : CoreStmt :=
+  let (cBody, localCleanups) := lowerTryStmt [] [] s
+  .seq cBody (unwindCore (filterAlways localCleanups))
+
+/-- Big-step surface trace evaluator for `TrySurfStmt`. -/
+def evalTrySurf (outer localCleanups : List (CleanupKind × (Outcome × List TraceEvent))) :
+    TrySurfStmt → Outcome × List TraceEvent × List (CleanupKind × (Outcome × List TraceEvent))
+  | .skip => (.normal, [], localCleanups)
+  | .builtinPrint v => (.normal, [.evPrint v], localCleanups)
+  | .builtinAssert cond =>
+      if cond then (.normal, [.evAssert true], localCleanups)
+      else (.panicked (-1), [.evAssert false, .evPanic (-1)], localCleanups)
+  | .builtinPanic code => (.panicked code, [.evPanic code], localCleanups)
+  | .call fnId => (.normal, [.evCall fnId], localCleanups)
+  | .seq s1 s2 =>
+      let (out1, tr1, local1) := evalTrySurf outer localCleanups s1
+      match out1 with
+      | .normal =>
+          let (out2, tr2, local2) := evalTrySurf outer local1 s2
+          (out2, tr1 ++ tr2, local2)
+      | _ => (out1, tr1, local1)
+  | .block body =>
+      let (outB, trB, bodyCleanups) := evalTrySurf (localCleanups ++ outer) [] body
+      match outB with
+      | .normal =>
+          let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+          (outU, trB ++ trU, localCleanups)
+      | _ => (outB, trB, localCleanups)
+  | .ifThenElse cond tBranch fBranch =>
+      if cond then
+        let (outB, trB, bodyCleanups) := evalTrySurf (localCleanups ++ outer) [] tBranch
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+            (outU, trB ++ trU, localCleanups)
+        | _ => (outB, trB, localCleanups)
+      else
+        let (outB, trB, bodyCleanups) := evalTrySurf (localCleanups ++ outer) [] fBranch
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+            (outU, trB ++ trU, localCleanups)
+        | _ => (outB, trB, localCleanups)
+  | .retOk v =>
+      let (outU, trU) := evalUnwindSurf (filterAlways (localCleanups ++ outer))
+      match outU with
+      | .normal => (.retOk v, trU, localCleanups)
+      | _ => (outU, trU, localCleanups)
+  | .retErr e =>
+      let (outU, trU) := evalUnwindSurf (allCleanups (localCleanups ++ outer))
+      match outU with
+      | .normal => (.retErr e, trU, localCleanups)
+      | _ => (outU, trU, localCleanups)
+  | .retTry res =>
+      match res with
+      | .ok v =>
+          let (outU, trU) := evalUnwindSurf (filterAlways (localCleanups ++ outer))
+          match outU with
+          | .normal => (.retOk v, trU, localCleanups)
+          | _ => (outU, trU, localCleanups)
+      | .err e =>
+          let (outU, trU) := evalUnwindSurf (allCleanups (localCleanups ++ outer))
+          match outU with
+          | .normal => (.retErr e, trU, localCleanups)
+          | _ => (outU, trU, localCleanups)
+  | .assertTry res =>
+      match res with
+      | .ok cond =>
+          if cond then (.normal, [.evAssert true], localCleanups)
+          else (.panicked (-1), [.evAssert false, .evPanic (-1)], localCleanups)
+      | .err e =>
+          let (outU, trU) := evalUnwindSurf (allCleanups (localCleanups ++ outer))
+          match outU with
+          | .normal => (.retErr e, trU, localCleanups)
+          | _ => (outU, trU, localCleanups)
+  | .defer body =>
+      let (outB, trB, bodyCleanups) := evalTrySurf [] [] body
+      let bodyRes :=
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+            (outU, trB ++ trU)
+        | _ => (outB, trB)
+      (.normal, [], (.always, bodyRes) :: localCleanups)
+  | .errdefer body =>
+      let (outB, trB, bodyCleanups) := evalTrySurf [] [] body
+      let bodyRes :=
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+            (outU, trB ++ trU)
+        | _ => (outB, trB)
+      (.normal, [], (.onErr, bodyRes) :: localCleanups)
+
+/-- Evaluate a top-level `TrySurfStmt` program under surface semantics. -/
+def evalTrySurfProgram (s : TrySurfStmt) : Outcome × List TraceEvent :=
+  let (out, tr, localCleanups) := evalTrySurf [] [] s
+  match out with
+  | .normal =>
+      let (outU, trU) := evalUnwindSurf (filterAlways localCleanups)
+      (outU, tr ++ trU)
+  | _ => (out, tr)
+
+/-- `lowerTryProgram` always produces a strictly defer-free `CoreStmt`. -/
+theorem lowerTryProgram_is_defer_free (s : TrySurfStmt) :
+    (lowerTryProgram s).isDeferFree = true :=
+  core_stmt_is_defer_free (lowerTryProgram s)
+
+/-- Generalized simulation invariant for `lowerTryStmt`. -/
+theorem lowerTryStmt_simulates (s : TrySurfStmt) :
+    ∀ {outerC localC : List (CleanupKind × CoreStmt)}
+      {outerS localS : List (CleanupKind × (Outcome × List TraceEvent))},
+      CleanupStackRel outerC outerS →
+      CleanupStackRel localC localS →
+      let (c, localC') := lowerTryStmt outerC localC s
+      let (out, tr, localS') := evalTrySurf outerS localS s
+      evalCore c = (out, tr) ∧
+      (out = .normal → CleanupStackRel localC' localS') := by
+  induction s with
+  | skip =>
+      intro outerC localC outerS localS _ hLocal
+      exact ⟨rfl, fun _ => hLocal⟩
+  | builtinPrint v =>
+      intro outerC localC outerS localS _ hLocal
+      exact ⟨rfl, fun _ => hLocal⟩
+  | builtinAssert cond =>
+      intro outerC localC outerS localS _ hLocal
+      cases cond <;> simp [lowerTryStmt, evalTrySurf, evalCore, hLocal]
+  | builtinPanic code =>
+      intro outerC localC outerS localS _ hLocal
+      simp [lowerTryStmt, evalTrySurf, evalCore]
+  | call fnId =>
+      intro outerC localC outerS localS _ hLocal
+      exact ⟨rfl, fun _ => hLocal⟩
+  | seq s1 s2 ih1 ih2 =>
+      intro outerC localC outerS localS hOuter hLocal
+      have h1 := ih1 hOuter hLocal
+      simp only [lowerTryStmt, evalTrySurf] at h1 ⊢
+      rcases h1 with ⟨hev1, hnorm1⟩
+      cases hOut1 : (evalTrySurf outerS localS s1).1 with
+      | normal =>
+          have hLocal1 := hnorm1 hOut1
+          have h2 := ih2 hOuter hLocal1
+          rcases h2 with ⟨hev2, hnorm2⟩
+          simp only [evalCore, hev1, hOut1, hev2]
+          exact ⟨trivial, hnorm2⟩
+      | retOk _ | retErr _ | panicked _ =>
+          simp only [evalCore, hev1, hOut1]
+          exact ⟨trivial, fun h => nomatch h⟩
+  | block body ih =>
+      intro outerC localC outerS localS hOuter hLocal
+      have hOuter' := cleanupStackRel_append hLocal hOuter
+      have hB := ih hOuter' (by trivial : CleanupStackRel [] [])
+      simp only [lowerTryStmt, evalTrySurf] at hB ⊢
+      rcases hB with ⟨hevB, hnormB⟩
+      cases hOutB : (evalTrySurf (localS ++ outerS) [] body).1 with
+      | normal =>
+          have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+          simp only [evalCore, hevB, hOutB, hUnw]
+          exact ⟨trivial, fun _ => hLocal⟩
+      | retOk _ | retErr _ | panicked _ =>
+          simp only [evalCore, hevB, hOutB]
+          exact ⟨trivial, fun h => nomatch h⟩
+  | ifThenElse cond tBranch fBranch iht ihf =>
+      intro outerC localC outerS localS hOuter hLocal
+      have hOuter' := cleanupStackRel_append hLocal hOuter
+      cases cond with
+      | true =>
+          have hB := iht hOuter' (by trivial : CleanupStackRel [] [])
+          simp only [lowerTryStmt, evalTrySurf] at hB ⊢
+          rcases hB with ⟨hevB, hnormB⟩
+          cases hOutB : (evalTrySurf (localS ++ outerS) [] tBranch).1 with
+          | normal =>
+              have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+              simp only [evalCore, hevB, hOutB, hUnw]
+              exact ⟨rfl, fun _ => hLocal⟩
+          | retOk _ | retErr _ | panicked _ =>
+              simp only [evalCore, hevB, hOutB]
+              exact ⟨rfl, fun h => nomatch h⟩
+      | false =>
+          have hB := ihf hOuter' (by trivial : CleanupStackRel [] [])
+          simp only [lowerTryStmt, evalTrySurf] at hB ⊢
+          rcases hB with ⟨hevB, hnormB⟩
+          cases hOutB : (evalTrySurf (localS ++ outerS) [] fBranch).1 with
+          | normal =>
+              have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+              simp only [evalCore, hevB, hOutB, hUnw]
+              exact ⟨rfl, fun _ => hLocal⟩
+          | retOk _ | retErr _ | panicked _ =>
+              simp only [evalCore, hevB, hOutB]
+              exact ⟨rfl, fun h => nomatch h⟩
+  | retOk v =>
+      intro outerC localC outerS localS hOuter hLocal
+      have hUnw := evalCore_unwind_filterAlways (cleanupStackRel_append hLocal hOuter)
+      simp only [lowerTryStmt, evalTrySurf, evalCore, hUnw]
+      cases hOutU : (evalUnwindSurf (filterAlways (localS ++ outerS))).1 with
+      | normal =>
+          simp only [List.append_nil]
+          exact ⟨trivial, fun h => nomatch h⟩
+      | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+  | retErr e =>
+      intro outerC localC outerS localS hOuter hLocal
+      have hUnw := evalCore_unwind_allCleanups (cleanupStackRel_append hLocal hOuter)
+      simp only [lowerTryStmt, evalTrySurf, evalCore, hUnw]
+      cases hOutU : (evalUnwindSurf (allCleanups (localS ++ outerS))).1 with
+      | normal =>
+          simp only [List.append_nil]
+          exact ⟨trivial, fun h => nomatch h⟩
+      | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+  | retTry res =>
+      intro outerC localC outerS localS hOuter hLocal
+      cases res with
+      | ok v =>
+          have hUnw := evalCore_unwind_filterAlways (cleanupStackRel_append hLocal hOuter)
+          simp only [lowerTryStmt, evalTrySurf, evalCore, hUnw]
+          cases hOutU : (evalUnwindSurf (filterAlways (localS ++ outerS))).1 with
+          | normal =>
+              simp only [List.append_nil]
+              exact ⟨trivial, fun h => nomatch h⟩
+          | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+      | err e =>
+          have hUnw := evalCore_unwind_allCleanups (cleanupStackRel_append hLocal hOuter)
+          simp only [lowerTryStmt, evalTrySurf, evalCore, hUnw]
+          cases hOutU : (evalUnwindSurf (allCleanups (localS ++ outerS))).1 with
+          | normal =>
+              simp only [List.append_nil]
+              exact ⟨trivial, fun h => nomatch h⟩
+          | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+  | assertTry res =>
+      intro outerC localC outerS localS hOuter hLocal
+      cases res with
+      | ok cond =>
+          cases cond <;> simp [lowerTryStmt, evalTrySurf, evalCore, hLocal]
+      | err e =>
+          have hUnw := evalCore_unwind_allCleanups (cleanupStackRel_append hLocal hOuter)
+          simp only [lowerTryStmt, evalTrySurf, evalCore, hUnw]
+          cases hOutU : (evalUnwindSurf (allCleanups (localS ++ outerS))).1 with
+          | normal =>
+              simp only [List.append_nil]
+              exact ⟨trivial, fun h => nomatch h⟩
+          | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+  | defer body ih =>
+      intro outerC localC outerS localS _ hLocal
+      have hB := ih (by trivial : CleanupStackRel [] []) (by trivial : CleanupStackRel [] [])
+      rcases hB with ⟨hevB, hnormB⟩
+      simp only [lowerTryStmt, evalTrySurf, evalCore]
+      refine ⟨trivial, fun _ => ?_⟩
+      refine ⟨rfl, ?_, hLocal⟩
+      cases hOutB : (evalTrySurf [] [] body).1 with
+      | normal =>
+          have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+          simp only [evalCore, hevB, hOutB, hUnw]
+      | retOk _ | retErr _ | panicked _ =>
+          simp only [evalCore, hevB, hOutB]
+  | errdefer body ih =>
+      intro outerC localC outerS localS _ hLocal
+      have hB := ih (by trivial : CleanupStackRel [] []) (by trivial : CleanupStackRel [] [])
+      rcases hB with ⟨hevB, hnormB⟩
+      simp only [lowerTryStmt, evalTrySurf, evalCore]
+      refine ⟨trivial, fun _ => ?_⟩
+      refine ⟨rfl, ?_, hLocal⟩
+      cases hOutB : (evalTrySurf [] [] body).1 with
+      | normal =>
+          have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+          simp only [evalCore, hevB, hOutB, hUnw]
+      | retOk _ | retErr _ | panicked _ =>
+          simp only [evalCore, hevB, hOutB]
+
+/-- Theorem (`lowerTryProgram_preserves_semantics`):
+Lowering any `TrySurfStmt` (including `return expr?;` and `@assert(expr?);` with `defer`/`errdefer`)
+produces defer-free `CoreStmt` with identical outcome and observable trace. -/
+theorem lowerTryProgram_preserves_semantics (s : TrySurfStmt) :
+    evalCore (lowerTryProgram s) = evalTrySurfProgram s := by
+  have h := lowerTryStmt_simulates s (by trivial : CleanupStackRel [] []) (by trivial : CleanupStackRel [] [])
+  rcases h with ⟨hev, hnorm⟩
+  simp only [lowerTryProgram, evalTrySurfProgram]
+  cases hOut : (evalTrySurf [] [] s).1 with
+  | normal =>
+      have hUnw := evalCore_unwind_filterAlways (hnorm hOut)
+      simp only [evalCore, hev, hOut, hUnw]
+  | retOk _ | retErr _ | panicked _ =>
+      simp only [evalCore, hev, hOut]
+
+/-- Parametric soundness for `return expr?;`:
+- On `.ok v`, unwraps the inner `T` payload `v`, runs pending `defer`, and skips `errdefer`.
+- On `.err errCode`, fires pending LIFO `errdefer` then `defer` and returns `.retErr errCode`. -/
+theorem try_return_unwrap_semantics (v errCode d e : Int) :
+    let okProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e)) (.retTry (.ok v)))
+    let errProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e)) (.retTry (.err errCode)))
+    evalCore (lowerTryProgram okProg) = (.retOk v, [.evPrint d]) ∧
+    evalTrySurfProgram okProg = (.retOk v, [.evPrint d]) ∧
+    evalCore (lowerTryProgram errProg) = (.retErr errCode, [.evPrint e, .evPrint d]) ∧
+    evalTrySurfProgram errProg = (.retErr errCode, [.evPrint e, .evPrint d]) := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Parametric soundness for `@assert(expr?);`:
+- On `.ok true`, records `evAssert true`, completes normally, and runs `defer` on return.
+- On `.ok false`, records `evAssert false` and panics without running `errdefer`.
+- On `.err errCode`, fires pending LIFO `errdefer` then `defer` and returns `.retErr errCode`. -/
+theorem try_assert_unwrap_semantics (errCode d e retVal : Int) :
+    let okTrueProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e))
+        (.seq (.assertTry (.ok true)) (.retOk retVal)))
+    let okFalseProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e))
+        (.seq (.assertTry (.ok false)) (.retOk retVal)))
+    let errProg : TrySurfStmt :=
+      .seq (.defer (.builtinPrint d)) (.seq (.errdefer (.builtinPrint e))
+        (.seq (.assertTry (.err errCode)) (.retOk retVal)))
+    evalCore (lowerTryProgram okTrueProg) = (.retOk retVal, [.evAssert true, .evPrint d]) ∧
+    evalCore (lowerTryProgram okFalseProg) = (.panicked (-1), [.evAssert false, .evPanic (-1)]) ∧
+    evalCore (lowerTryProgram errProg) = (.retErr errCode, [.evPrint e, .evPrint d]) := by
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Model of the historical Wave 14 compiler bug where `return expr?;` omits `?` unwrapping
+and leaks the raw `FallibleVal` wrapper directly into `.ok`. -/
+def buggyEvalTryUnwrapLeak {T : Type} (r : FallibleVal T) : TryUnwrapResult T :=
+  .leakedResult r
+
+/-- Counterexample Witness: omitting `?` unwrap leaks an un-unwrapped `FallibleVal` wrapper
+and disagrees with `evalTryUnwrap` on both `.ok 42` and `.err 7`. -/
+theorem buggy_try_unwrap_leak_unsound_witness :
+    buggyEvalTryUnwrapLeak (.ok (42 : Int)) = .leakedResult (.ok 42) ∧
+    evalTryUnwrap (.ok (42 : Int)) = .payload 42 ∧
+    buggyEvalTryUnwrapLeak (.ok (42 : Int)) ≠ evalTryUnwrap (.ok (42 : Int)) ∧
+    buggyEvalTryUnwrapLeak (.err (7 : Int) : FallibleVal Int) = .leakedResult (.err 7) ∧
+    evalTryUnwrap (.err (7 : Int) : FallibleVal Int) = .propagateErr 7 ∧
+    buggyEvalTryUnwrapLeak (.err (7 : Int) : FallibleVal Int) ≠
+      evalTryUnwrap (.err (7 : Int) : FallibleVal Int) := by
+  decide
+
+/-! ## 9. `match`-Arm Block-Scoped `defer` LIFO Desugaring (Wave 14) -/
+
+mutual
+  /-- Closed inductive Surface IR with multi-arm `match` statements whose arm bodies are
+  full block-scoped statements supporting `defer`, `errdefer`, and early `return`. -/
+  inductive MatchSurfStmt where
+    | skip
+    | builtinPrint (val : Int)
+    | builtinAssert (cond : Bool)
+    | builtinPanic (code : Int)
+    | call (fnId : Nat)
+    | seq (s1 s2 : MatchSurfStmt)
+    | block (body : MatchSurfStmt)
+    | matchStmt (scrut : Nat) (arms : MatchArms)
+    | retOk (val : Int)
+    | retErr (errCode : Int)
+    | defer (body : MatchSurfStmt)
+    | errdefer (body : MatchSurfStmt)
+    deriving Repr, DecidableEq
+
+  /-- Exhaustive chain of tagged `match` arms `(tag => body)` terminated by a wildcard
+  `_ => defaultArm` fallback arm. -/
+  inductive MatchArms where
+    | fallback (defaultArm : MatchSurfStmt)
+    | cons (tag : Nat) (body : MatchSurfStmt) (rest : MatchArms)
+    deriving Repr, DecidableEq
+end
+
+mutual
+  /-- Total reference lowering from `MatchSurfStmt` to strictly defer-free `CoreStmt`.
+  Each `match` arm executes in its own lexical block scope: arm-local `defer` cleanups
+  unwind in LIFO order on normal arm exit, while early `retOk`/`retErr` inside an arm
+  unwinds arm-local cleanups followed by enclosing outer cleanups in exact LIFO order. -/
+  def lowerMatchStmt (outer localCleanups : List (CleanupKind × CoreStmt)) :
+      MatchSurfStmt → CoreStmt × List (CleanupKind × CoreStmt)
+    | .skip => (.skip, localCleanups)
+    | .builtinPrint v => (.builtinPrint v, localCleanups)
+    | .builtinAssert cond => (.builtinAssert cond, localCleanups)
+    | .builtinPanic code => (.builtinPanic code, localCleanups)
+    | .call fnId => (.call fnId, localCleanups)
+    | .seq s1 s2 =>
+        let (c1, local1) := lowerMatchStmt outer localCleanups s1
+        let (c2, local2) := lowerMatchStmt outer local1 s2
+        (.seq c1 c2, local2)
+    | .block body =>
+        let (cBody, bodyCleanups) := lowerMatchStmt (localCleanups ++ outer) [] body
+        (.seq cBody (unwindCore (filterAlways bodyCleanups)), localCleanups)
+    | .matchStmt scrut arms =>
+        (lowerMatchArms scrut (localCleanups ++ outer) arms, localCleanups)
+    | .retOk v =>
+        (.seq (unwindCore (filterAlways (localCleanups ++ outer))) (.retOk v), localCleanups)
+    | .retErr e =>
+        (.seq (unwindCore (allCleanups (localCleanups ++ outer))) (.retErr e), localCleanups)
+    | .defer body =>
+        let (cBody, bodyCleanups) := lowerMatchStmt [] [] body
+        let loweredBody := CoreStmt.seq cBody (unwindCore (filterAlways bodyCleanups))
+        (.skip, (.always, loweredBody) :: localCleanups)
+    | .errdefer body =>
+        let (cBody, bodyCleanups) := lowerMatchStmt [] [] body
+        let loweredBody := CoreStmt.seq cBody (unwindCore (filterAlways bodyCleanups))
+        (.skip, (.onErr, loweredBody) :: localCleanups)
+
+  /-- Lower a `MatchArms` chain into nested `CoreStmt.ifThenElse` branches with
+  block-scoped arm `defer` unwinding. -/
+  def lowerMatchArms (scrut : Nat) (enclosing : List (CleanupKind × CoreStmt)) :
+      MatchArms → CoreStmt
+    | .fallback defaultArm =>
+        let (cDef, defCleanups) := lowerMatchStmt enclosing [] defaultArm
+        .seq cDef (unwindCore (filterAlways defCleanups))
+    | .cons tag body rest =>
+        let (cArm, armCleanups) := lowerMatchStmt enclosing [] body
+        .ifThenElse (scrut == tag)
+          (.seq cArm (unwindCore (filterAlways armCleanups)))
+          (lowerMatchArms scrut enclosing rest)
+end
+
+/-- Lower a top-level `MatchSurfStmt` program into strictly defer-free `CoreStmt`. -/
+def lowerMatchProgram (s : MatchSurfStmt) : CoreStmt :=
+  let (cBody, localCleanups) := lowerMatchStmt [] [] s
+  .seq cBody (unwindCore (filterAlways localCleanups))
+
+mutual
+  /-- Big-step surface trace evaluator for `MatchSurfStmt`. -/
+  def evalMatchSurf (outer localCleanups : List (CleanupKind × (Outcome × List TraceEvent))) :
+      MatchSurfStmt → Outcome × List TraceEvent × List (CleanupKind × (Outcome × List TraceEvent))
+    | .skip => (.normal, [], localCleanups)
+    | .builtinPrint v => (.normal, [.evPrint v], localCleanups)
+    | .builtinAssert cond =>
+        if cond then (.normal, [.evAssert true], localCleanups)
+        else (.panicked (-1), [.evAssert false, .evPanic (-1)], localCleanups)
+    | .builtinPanic code => (.panicked code, [.evPanic code], localCleanups)
+    | .call fnId => (.normal, [.evCall fnId], localCleanups)
+    | .seq s1 s2 =>
+        let (out1, tr1, local1) := evalMatchSurf outer localCleanups s1
+        match out1 with
+        | .normal =>
+            let (out2, tr2, local2) := evalMatchSurf outer local1 s2
+            (out2, tr1 ++ tr2, local2)
+        | _ => (out1, tr1, local1)
+    | .block body =>
+        let (outB, trB, bodyCleanups) := evalMatchSurf (localCleanups ++ outer) [] body
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+            (outU, trB ++ trU, localCleanups)
+        | _ => (outB, trB, localCleanups)
+    | .matchStmt scrut arms =>
+        let (outM, trM) := evalMatchArmsSurf scrut (localCleanups ++ outer) arms
+        (outM, trM, localCleanups)
+    | .retOk v =>
+        let (outU, trU) := evalUnwindSurf (filterAlways (localCleanups ++ outer))
+        match outU with
+        | .normal => (.retOk v, trU, localCleanups)
+        | _ => (outU, trU, localCleanups)
+    | .retErr e =>
+        let (outU, trU) := evalUnwindSurf (allCleanups (localCleanups ++ outer))
+        match outU with
+        | .normal => (.retErr e, trU, localCleanups)
+        | _ => (outU, trU, localCleanups)
+    | .defer body =>
+        let (outB, trB, bodyCleanups) := evalMatchSurf [] [] body
+        let bodyRes :=
+          match outB with
+          | .normal =>
+              let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+              (outU, trB ++ trU)
+          | _ => (outB, trB)
+        (.normal, [], (.always, bodyRes) :: localCleanups)
+    | .errdefer body =>
+        let (outB, trB, bodyCleanups) := evalMatchSurf [] [] body
+        let bodyRes :=
+          match outB with
+          | .normal =>
+              let (outU, trU) := evalUnwindSurf (filterAlways bodyCleanups)
+              (outU, trB ++ trU)
+          | _ => (outB, trB)
+        (.normal, [], (.onErr, bodyRes) :: localCleanups)
+
+  /-- Evaluate the selected `match` arm block in surface semantics, unwinding arm-local
+  `defer` cleanups in LIFO order on normal arm completion. -/
+  def evalMatchArmsSurf (scrut : Nat)
+      (enclosing : List (CleanupKind × (Outcome × List TraceEvent))) :
+      MatchArms → Outcome × List TraceEvent
+    | .fallback defaultArm =>
+        let (outB, trB, defCleanups) := evalMatchSurf enclosing [] defaultArm
+        match outB with
+        | .normal =>
+            let (outU, trU) := evalUnwindSurf (filterAlways defCleanups)
+            (outU, trB ++ trU)
+        | _ => (outB, trB)
+    | .cons tag body rest =>
+        if scrut == tag then
+          let (outB, trB, armCleanups) := evalMatchSurf enclosing [] body
+          match outB with
+          | .normal =>
+              let (outU, trU) := evalUnwindSurf (filterAlways armCleanups)
+              (outU, trB ++ trU)
+          | _ => (outB, trB)
+        else
+          evalMatchArmsSurf scrut enclosing rest
+end
+
+/-- Evaluate a top-level `MatchSurfStmt` program under surface semantics. -/
+def evalMatchSurfProgram (s : MatchSurfStmt) : Outcome × List TraceEvent :=
+  let (out, tr, localCleanups) := evalMatchSurf [] [] s
+  match out with
+  | .normal =>
+      let (outU, trU) := evalUnwindSurf (filterAlways localCleanups)
+      (outU, tr ++ trU)
+  | _ => (out, tr)
+
+/-- Theorem (`lowerMatchProgram_is_defer_free`):
+Lowering any `MatchSurfStmt` (including `defer`/`errdefer` inside `match` arm blocks)
+always produces strictly `defer`-free `CoreStmt`. -/
+theorem lowerMatchProgram_is_defer_free (s : MatchSurfStmt) :
+    (lowerMatchProgram s).isDeferFree = true :=
+  core_stmt_is_defer_free (lowerMatchProgram s)
+
+mutual
+  /-- Mutual simulation invariant for `lowerMatchStmt` and `lowerMatchArms`. -/
+  theorem lowerMatchStmt_simulates (s : MatchSurfStmt) :
+      ∀ {outerC localC : List (CleanupKind × CoreStmt)}
+        {outerS localS : List (CleanupKind × (Outcome × List TraceEvent))},
+        CleanupStackRel outerC outerS →
+        CleanupStackRel localC localS →
+        let (c, localC') := lowerMatchStmt outerC localC s
+        let (out, tr, localS') := evalMatchSurf outerS localS s
+        evalCore c = (out, tr) ∧
+        (out = .normal → CleanupStackRel localC' localS') := by
+    cases s with
+    | skip =>
+        intro outerC localC outerS localS _ hLocal
+        exact ⟨rfl, fun _ => hLocal⟩
+    | builtinPrint v =>
+        intro outerC localC outerS localS _ hLocal
+        exact ⟨rfl, fun _ => hLocal⟩
+    | builtinAssert cond =>
+        intro outerC localC outerS localS _ hLocal
+        cases cond <;> simp [lowerMatchStmt, evalMatchSurf, evalCore, hLocal]
+    | builtinPanic code =>
+        intro outerC localC outerS localS _ hLocal
+        simp [lowerMatchStmt, evalMatchSurf, evalCore]
+    | call fnId =>
+        intro outerC localC outerS localS _ hLocal
+        exact ⟨rfl, fun _ => hLocal⟩
+    | seq s1 s2 =>
+        intro outerC localC outerS localS hOuter hLocal
+        have h1 := lowerMatchStmt_simulates s1 hOuter hLocal
+        simp only [lowerMatchStmt, evalMatchSurf] at h1 ⊢
+        rcases h1 with ⟨hev1, hnorm1⟩
+        cases hOut1 : (evalMatchSurf outerS localS s1).1 with
+        | normal =>
+            have hLocal1 := hnorm1 hOut1
+            have h2 := lowerMatchStmt_simulates s2 hOuter hLocal1
+            rcases h2 with ⟨hev2, hnorm2⟩
+            simp only [evalCore, hev1, hOut1, hev2]
+            exact ⟨trivial, hnorm2⟩
+        | retOk _ | retErr _ | panicked _ =>
+            simp only [evalCore, hev1, hOut1]
+            exact ⟨trivial, fun h => nomatch h⟩
+    | block body =>
+        intro outerC localC outerS localS hOuter hLocal
+        have hOuter' := cleanupStackRel_append hLocal hOuter
+        have hB := lowerMatchStmt_simulates body hOuter' (by trivial : CleanupStackRel [] [])
+        simp only [lowerMatchStmt, evalMatchSurf] at hB ⊢
+        rcases hB with ⟨hevB, hnormB⟩
+        cases hOutB : (evalMatchSurf (localS ++ outerS) [] body).1 with
+        | normal =>
+            have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+            simp only [evalCore, hevB, hOutB, hUnw]
+            exact ⟨trivial, fun _ => hLocal⟩
+        | retOk _ | retErr _ | panicked _ =>
+            simp only [evalCore, hevB, hOutB]
+            exact ⟨trivial, fun h => nomatch h⟩
+    | matchStmt scrut arms =>
+        intro outerC localC outerS localS hOuter hLocal
+        have hEncl := cleanupStackRel_append hLocal hOuter
+        have hM := lowerMatchArms_simulates scrut arms hEncl
+        simp only [lowerMatchStmt, evalMatchSurf]
+        exact ⟨hM, fun _ => hLocal⟩
+    | retOk v =>
+        intro outerC localC outerS localS hOuter hLocal
+        have hUnw := evalCore_unwind_filterAlways (cleanupStackRel_append hLocal hOuter)
+        simp only [lowerMatchStmt, evalMatchSurf, evalCore, hUnw]
+        cases hOutU : (evalUnwindSurf (filterAlways (localS ++ outerS))).1 with
+        | normal =>
+            simp only [List.append_nil]
+            exact ⟨trivial, fun h => nomatch h⟩
+        | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+    | retErr e =>
+        intro outerC localC outerS localS hOuter hLocal
+        have hUnw := evalCore_unwind_allCleanups (cleanupStackRel_append hLocal hOuter)
+        simp only [lowerMatchStmt, evalMatchSurf, evalCore, hUnw]
+        cases hOutU : (evalUnwindSurf (allCleanups (localS ++ outerS))).1 with
+        | normal =>
+            simp only [List.append_nil]
+            exact ⟨trivial, fun h => nomatch h⟩
+        | retOk _ | retErr _ | panicked _ => exact ⟨rfl, fun h => nomatch h⟩
+    | defer body =>
+        intro outerC localC outerS localS _ hLocal
+        have hB := lowerMatchStmt_simulates body
+          (by trivial : CleanupStackRel [] []) (by trivial : CleanupStackRel [] [])
+        rcases hB with ⟨hevB, hnormB⟩
+        simp only [lowerMatchStmt, evalMatchSurf, evalCore]
+        refine ⟨trivial, fun _ => ?_⟩
+        refine ⟨rfl, ?_, hLocal⟩
+        cases hOutB : (evalMatchSurf [] [] body).1 with
+        | normal =>
+            have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+            simp only [evalCore, hevB, hOutB, hUnw]
+        | retOk _ | retErr _ | panicked _ =>
+            simp only [evalCore, hevB, hOutB]
+    | errdefer body =>
+        intro outerC localC outerS localS _ hLocal
+        have hB := lowerMatchStmt_simulates body
+          (by trivial : CleanupStackRel [] []) (by trivial : CleanupStackRel [] [])
+        rcases hB with ⟨hevB, hnormB⟩
+        simp only [lowerMatchStmt, evalMatchSurf, evalCore]
+        refine ⟨trivial, fun _ => ?_⟩
+        refine ⟨rfl, ?_, hLocal⟩
+        cases hOutB : (evalMatchSurf [] [] body).1 with
+        | normal =>
+            have hUnw := evalCore_unwind_filterAlways (hnormB hOutB)
+            simp only [evalCore, hevB, hOutB, hUnw]
+        | retOk _ | retErr _ | panicked _ =>
+            simp only [evalCore, hevB, hOutB]
+
+  /-- Simulation lemma for `lowerMatchArms`. -/
+  theorem lowerMatchArms_simulates (scrut : Nat) (arms : MatchArms) :
+      ∀ {enclC : List (CleanupKind × CoreStmt)}
+        {enclS : List (CleanupKind × (Outcome × List TraceEvent))},
+        CleanupStackRel enclC enclS →
+        evalCore (lowerMatchArms scrut enclC arms) =
+          evalMatchArmsSurf scrut enclS arms := by
+    cases arms with
+    | fallback defaultArm =>
+        intro enclC enclS hEncl
+        have hD := lowerMatchStmt_simulates defaultArm hEncl (by trivial : CleanupStackRel [] [])
+        rcases hD with ⟨hevD, hnormD⟩
+        simp only [lowerMatchArms, evalMatchArmsSurf]
+        cases hOutD : (evalMatchSurf enclS [] defaultArm).1 with
+        | normal =>
+            have hUnw := evalCore_unwind_filterAlways (hnormD hOutD)
+            simp only [evalCore, hevD, hOutD, hUnw]
+        | retOk _ | retErr _ | panicked _ =>
+            simp only [evalCore, hevD, hOutD]
+    | cons tag body rest =>
+        intro enclC enclS hEncl
+        simp only [lowerMatchArms, evalMatchArmsSurf, evalCore]
+        cases hEq : (scrut == tag) with
+        | true =>
+            simp only [↓reduceIte]
+            have hA := lowerMatchStmt_simulates body hEncl (by trivial : CleanupStackRel [] [])
+            rcases hA with ⟨hevA, hnormA⟩
+            cases hOutA : (evalMatchSurf enclS [] body).1 with
+            | normal =>
+                have hUnw := evalCore_unwind_filterAlways (hnormA hOutA)
+                simp only [hevA, hOutA, hUnw]
+            | retOk _ | retErr _ | panicked _ =>
+                simp only [hevA, hOutA]
+        | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            exact lowerMatchArms_simulates scrut rest hEncl
+end
+
+/-- Theorem (`lowerMatchProgram_preserves_semantics`):
+For every `s : MatchSurfStmt`, lowering `defer`/`errdefer` inside `match` arm blocks produces
+strictly defer-free `CoreStmt` whose observable outcome and trace match `evalMatchSurfProgram s`
+(including normal arm exit and early `return` from inside a `match` arm). -/
+theorem lowerMatchProgram_preserves_semantics (s : MatchSurfStmt) :
+    evalCore (lowerMatchProgram s) = evalMatchSurfProgram s := by
+  have h := lowerMatchStmt_simulates s
+    (by trivial : CleanupStackRel [] []) (by trivial : CleanupStackRel [] [])
+  rcases h with ⟨hev, hnorm⟩
+  simp only [lowerMatchProgram, evalMatchSurfProgram]
+  cases hOut : (evalMatchSurf [] [] s).1 with
+  | normal =>
+      have hUnw := evalCore_unwind_filterAlways (hnorm hOut)
+      simp only [evalCore, hev, hOut, hUnw]
+  | retOk _ | retErr _ | panicked _ =>
+      simp only [evalCore, hev, hOut]
+
+/-- Parametric theorem (`match_arm_defer_lifo_normal_exit`):
+When a `match` arm registers two arm-local `defer`s and exits normally, both arm-local `defer`s
+run in LIFO order before statements after the `match`, while outer `defer` runs last at function exit. -/
+theorem match_arm_defer_lifo_normal_exit (outerD armD1 armD2 afterMatch retVal : Int) :
+    let armBody : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint armD1)) (.defer (.builtinPrint armD2))
+    let prog : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint outerD)) (
+        .seq (.matchStmt 1 (.cons 1 armBody (.fallback .skip))) (
+          .seq (.builtinPrint afterMatch) (.retOk retVal)))
+    (lowerMatchProgram prog).isDeferFree = true ∧
+    evalCore (lowerMatchProgram prog) =
+      (.retOk retVal, [.evPrint armD2, .evPrint armD1, .evPrint afterMatch, .evPrint outerD]) ∧
+    evalMatchSurfProgram prog =
+      (.retOk retVal, [.evPrint armD2, .evPrint armD1, .evPrint afterMatch, .evPrint outerD]) := by
+  exact ⟨lowerMatchProgram_is_defer_free _, rfl, rfl⟩
+
+/-- Parametric theorem (`match_arm_defer_lifo_early_return`):
+Early `retOk` from inside a `match` arm unwinds arm-local `defer` then outer `defer` (skipping
+`errdefer` and post-`match` code); early `retErr` unwinds arm-local `errdefer` + `defer` then
+outer `errdefer` + `defer` in exact LIFO order. -/
+theorem match_arm_defer_lifo_early_return (outerD outerE armD armE retVal errCode : Int) :
+    let okArm : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint armD)) (.seq (.errdefer (.builtinPrint armE)) (.retOk retVal))
+    let errArm : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint armD)) (.seq (.errdefer (.builtinPrint armE)) (.retErr errCode))
+    let okProg : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint outerD)) (.seq (.errdefer (.builtinPrint outerE)) (
+        .seq (.matchStmt 1 (.cons 1 okArm (.fallback .skip))) (.builtinPrint 999)))
+    let errProg : MatchSurfStmt :=
+      .seq (.defer (.builtinPrint outerD)) (.seq (.errdefer (.builtinPrint outerE)) (
+        .seq (.matchStmt 1 (.cons 1 errArm (.fallback .skip))) (.builtinPrint 999)))
+    evalCore (lowerMatchProgram okProg) = (.retOk retVal, [.evPrint armD, .evPrint outerD]) ∧
+    evalMatchSurfProgram okProg = (.retOk retVal, [.evPrint armD, .evPrint outerD]) ∧
+    evalCore (lowerMatchProgram errProg) =
+      (.retErr errCode, [.evPrint armE, .evPrint armD, .evPrint outerE, .evPrint outerD]) ∧
+    evalMatchSurfProgram errProg =
+      (.retErr errCode, [.evPrint armE, .evPrint armD, .evPrint outerE, .evPrint outerD]) := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Counterexample Witness: a buggy lowering that omits `defer` desugaring inside a `match` arm
+block drops the arm-local deferred cleanup and violates semantic preservation. -/
+theorem buggy_skip_match_arm_defer_unsound_witness :
+    let prog : MatchSurfStmt :=
+      .seq (.matchStmt 1 (.cons 1 (.seq (.defer (.builtinPrint 77)) (.retOk 0)) (.fallback .skip)))
+        (.retOk 1)
+    let buggyCore : CoreStmt :=
+      .seq (.ifThenElse true (.retOk 0) .skip) (.retOk 1)
+    evalCore buggyCore = (.retOk 0, []) ∧
+    evalMatchSurfProgram prog = (.retOk 0, [.evPrint 77]) ∧
+    evalCore buggyCore ≠ evalMatchSurfProgram prog := by
+  decide
+
 end FermixFormal.VerifiedLowering
