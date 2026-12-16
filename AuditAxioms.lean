@@ -462,3 +462,14 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_early_exit_guarded_unsigned_sub_index
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_positive_branch_guarded_unsigned_sub_index
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_insufficient_lower_bound_unsigned_sub
+
+-- FermixFormal.PwtMonotonicPrefix (fermix#138 Phase 1 P4 monotonic-prefix PWT)
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_header_zero_padding_layout
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_slot_in_bounds_iff
+#print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_refl
+#print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_trans
+#print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_preserves_slot
+#print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_append_valid
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_dispatch_sound
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_hot_upgrade_v1_0_to_v1_1_witness
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_rejects_reordered_or_mutated_slot_witness

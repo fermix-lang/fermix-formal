@@ -1808,3 +1808,42 @@ example (fmxSrc cSrc : String) (w : CrossCheckWitness)
   source_cross_check_unsigned_sub_sound fmxSrc cSrc w h
 
 end SpecCheck.UnsignedSubAudit26
+
+namespace SpecCheck.PwtMonotonicPrefix
+open FermixFormal.PwtMonotonicPrefix
+
+example : PWT_MAGIC = 0x464D5831 := rfl
+example : PWT_ABI_MAJOR = 1 := rfl
+example : PWT_HEADER_BYTES = 40 := rfl
+
+example (i n ptrSize : Nat) (hPtr : 0 < ptrSize) :
+    pwtSlotEndOffset i ptrSize ≤ pwtTableBytes n ptrSize ↔ i < n :=
+  pwt_slot_in_bounds_iff i n ptrSize hPtr
+
+example {ptrSize : Nat} {v : PwtTable} (hv : PwtTableValid ptrSize v) :
+    PrefixSub ptrSize v v :=
+  prefixSub_refl hv
+
+example {ptrSize : Nat} {v1 v2 v3 : PwtTable}
+    (h12 : PrefixSub ptrSize v1 v2) (h23 : PrefixSub ptrSize v2 v3) :
+    PrefixSub ptrSize v1 v3 :=
+  prefixSub_trans h12 h23
+
+example {ptrSize : Nat} {v1 v2 : PwtTable}
+    (hSub : PrefixSub ptrSize v1 v2) {i : Nat} (hi : i < v1.header.slot_count) :
+    v2.slots[i]? = v1.slots[i]? ∧ v1.header.table_bytes ≤ v2.header.table_bytes :=
+  prefixSub_preserves_slot hSub hi
+
+example {ptrSize : Nat} (hPtr : 0 < ptrSize)
+    {vCaller vProv : PwtTable} (hCompat : PrefixCompatible ptrSize vCaller vProv)
+    {i sig : Nat} (hCallerSlot : vCaller.slots[i]? = some sig) :
+    (i < vProv.header.slot_count →
+      pwtDispatch ptrSize vCaller vProv i = some (.providerSlot i sig) ∧
+      pwtSlotEndOffset i ptrSize ≤ vProv.header.table_bytes ∧
+      vProv.slots[i]? = some sig) ∧
+    (vProv.header.slot_count ≤ i →
+      pwtDispatch ptrSize vCaller vProv i = some (.defaultFallback i sig) ∧
+      vProv.header.table_bytes < pwtSlotEndOffset i ptrSize) :=
+  pwt_dispatch_sound hPtr hCompat hCallerSlot
+
+end SpecCheck.PwtMonotonicPrefix
