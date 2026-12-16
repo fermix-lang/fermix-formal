@@ -1847,3 +1847,52 @@ example {ptrSize : Nat} (hPtr : 0 < ptrSize)
   pwt_dispatch_sound hPtr hCompat hCallerSlot
 
 end SpecCheck.PwtMonotonicPrefix
+
+namespace SpecCheck.ResilientGenericStride
+open FermixFormal.ResilientGenericStride
+
+example (size align : Nat) :
+    alignedStride size align = ((size + align - 1) / align) * align := rfl
+
+example (size align : Nat) (hAlign : 0 < align) :
+    align ∣ alignedStride size align ∧
+    size ≤ alignedStride size align ∧
+    alignedStride size align < size + align ∧
+    (∀ i : Nat, align ∣ elemOffset i size align) :=
+  alignedStride_spec size align hAlign
+
+example (i j size align : Nat) (hSize : 0 < size) (hAlign : 0 < align) (hne : i ≠ j) :
+    slotIntervalsDisjoint i j size align :=
+  elem_slots_disjoint i j size align hSize hAlign hne
+
+example (i j size align b : Nat) (hSize : 0 < size) (hAlign : 0 < align) (hne : i ≠ j) :
+    ¬ (elemOffset i size align ≤ b ∧ b < elemOffset i size align + size ∧
+       elemOffset j size align ≤ b ∧ b < elemOffset j size align + size) :=
+  elem_slots_no_shared_byte i j size align b hSize hAlign hne
+
+example (i len cap size align : Nat)
+    (hAlign : 0 < align) (hi : i < len) (hlen : len ≤ cap) :
+    elemOffset i size align + size ≤ cap * alignedStride size align :=
+  capacity_bounded_index_safe i len cap size align hAlign hi hlen
+
+example (ptrSize : Nat) (v1 v2 : VwtLayout) :
+    genericBufHandleBytes ptrSize v1 = 3 * ptrSize ∧
+    genericBufHandleBytes ptrSize v1 = genericBufHandleBytes ptrSize v2 :=
+  generic_buf_handle_layout_invariant ptrSize v1 v2
+
+example :
+    resilientTV1_0.stride = 12 ∧
+    resilientTV1_1.stride = 24 ∧
+    resilientTV1_0.stride % resilientTV1_0.align = 0 ∧
+    resilientTV1_1.stride % resilientTV1_1.align = 0 ∧
+    genericBufHandleBytes 8 resilientTV1_0 = 24 ∧
+    genericBufHandleBytes 8 resilientTV1_1 = 24 ∧
+    elemOffset 0 12 4 = 0 ∧
+    elemOffset 1 12 4 = 12 ∧
+    elemOffset 3 12 4 + 12 ≤ 4 * resilientTV1_0.stride ∧
+    elemOffset 0 20 8 = 0 ∧
+    elemOffset 1 20 8 = 24 ∧
+    elemOffset 3 20 8 + 20 ≤ 4 * resilientTV1_1.stride :=
+  resilient_t_v1_0_to_v1_1_witness
+
+end SpecCheck.ResilientGenericStride

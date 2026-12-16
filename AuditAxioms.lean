@@ -473,3 +473,17 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_dispatch_sound
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_hot_upgrade_v1_0_to_v1_1_witness
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_rejects_reordered_or_mutated_slot_witness
+
+-- FermixFormal.ResilientGenericStride (fermix#138 Phase 2 G3 resilient generic VWT stride/alignment)
+#print axioms FermixFormal.ResilientGenericStride.alignedStride_dvd
+#print axioms FermixFormal.ResilientGenericStride.alignedStride_ge_size
+#print axioms FermixFormal.ResilientGenericStride.alignedStride_lt_size_add_align
+#print axioms FermixFormal.ResilientGenericStride.elemOffset_dvd_align
+#print axioms FermixFormal.ResilientGenericStride.alignedStride_spec
+#print axioms FermixFormal.ResilientGenericStride.elem_slots_disjoint
+#print axioms FermixFormal.ResilientGenericStride.elem_slots_no_shared_byte
+#print axioms FermixFormal.ResilientGenericStride.capacity_bounded_index_safe
+#print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_lp64_zero_padding
+#print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_layout_invariant
+#print axioms FermixFormal.ResilientGenericStride.resilient_t_v1_0_to_v1_1_witness
+#print axioms FermixFormal.ResilientGenericStride.naive_raw_size_stride_misaligned_witness
