@@ -1755,3 +1755,56 @@ example (fmxSrc cSrc : String) (w : CrossCheckWitness)
   source_cross_check_sound fmxSrc cSrc w h
 
 end SpecCheck.SourceCrossCheck
+
+namespace SpecCheck.UnsignedSubAudit26
+open FermixFormal.Interval
+open FermixFormal.FlattenAudit
+open FermixFormal.ResilientABI
+open FermixFormal.SourceCrossCheck
+
+example (x : U64) (k : Nat) (hk : k ≤ x.toNat) :
+    (x - BitVec.ofNat 64 k).toNat = x.toNat - k :=
+  u64_sub_no_underflow x k hk
+
+example (iv : UIntInterval) (x : U64) (k : Nat) (hx : iv.contains x) :
+    (iv.subConstUnsigned k).contains (x - BitVec.ofNat 64 k) :=
+  unsigned_sub_const_sound iv x k hx
+
+example (lo hi k : Nat) (hge : k ≤ lo) (hle : lo ≤ hi) (hmax : hi ≤ U64_MAX) :
+    (UIntInterval.range lo hi).subConstUnsigned k = UIntInterval.range (lo - k) (hi - k) :=
+  unsigned_sub_const_shifted_of_ge lo hi k hge hle hmax
+
+example (lo hi k : Nat) (hlt : lo < k) :
+    (UIntInterval.range lo hi).subConstUnsigned k = UIntInterval.top :=
+  unsigned_sub_const_top_of_lt lo hi k hlt
+
+example (fn : FlattenFn) (lo hi k : Nat) (hlt : lo < k) :
+    (UIntInterval.range lo hi).subConstUnsigned k = UIntInterval.top ∧
+    (recordUnsignedSubInterval fn (UIntInterval.range lo hi) k).topIntervalCount > 0 ∧
+    ¬ ScevBounded (recordUnsignedSubInterval fn (UIntInterval.range lo hi) k) ∧
+    ¬ FlattenableFn (recordUnsignedSubInterval fn (UIntInterval.range lo hi) k) :=
+  unsigned_sub_unguarded_forces_top_forbids_bce fn lo hi k hlt
+
+example (hdr : VwtHeader) (hNonZero : hdr.reserved0 ≠ 0 ∨ hdr.reserved1 ≠ 0) :
+    vwtPhase0Hardened hdr = false :=
+  vwt_phase0_nonzero_reserved_rejected hdr hNonZero
+
+example (fmxSrc cSrc : String) (w : CrossCheckWitness)
+    (h : crossCheckSourceAndC fmxSrc cSrc w = .ok) :
+    let fmxToks := lexSource fmxSrc
+    let cToks := lexSource cSrc
+    let fmxAll := extractFmxFns fmxToks
+    let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+    let witFlat := witnessFlattenFns w
+    let cFns := extractCFns cToks
+    let allowed := computeAllowedCallees w fmxAll cFns
+    ∀ wf ∈ witFlat,
+      ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+        fmxFn.name = wf.name ∧
+        cFnMatchesName wf.name cFn.name = true ∧
+        CBodyTrapFreeAndClean allowed cFn.body ∧
+        SkeletonAligned fmxFn cFn wf ∧
+        FmxUnsignedSubGuarded wf.name fmxFn.body :=
+  source_cross_check_unsigned_sub_sound fmxSrc cSrc w h
+
+end SpecCheck.UnsignedSubAudit26

@@ -1,3 +1,5 @@
+import FermixFormal.Interval
+
 /-!
 # `FermixFormal.FlattenAudit` — Zero-Cost Abstraction Formal Audit (`fermix#120` Z1)
 
@@ -576,5 +578,80 @@ theorem subslice_preserves_flatten_safety
     direct_calls_inlinable _ hFlat',
     no_top_interval_scev_bounded _ hFlat',
     pure_no_assert_reorderable _ hFlat'⟩
+
+
+/-! ## 7. Unsigned Subtraction Lower-Bound & BCE Soundness (`fermix-formal#26` U1) -/
+
+/-- Record the interval-analysis outcome of an unsigned subtraction `x - k` (`k > 0`) into a
+`@flatten` function's audit record: if `iv.subConstUnsigned k` widens to `UIntInterval.top`
+(e.g., because `lo(x) < k` risks unsigned underflow), `topIntervalCount` MUST be incremented
+so BCE is forbidden; otherwise the non-underflowing shifted interval leaves `topIntervalCount`
+unchanged. -/
+def recordUnsignedSubInterval (fn : FlattenFn) (iv : Interval.UIntInterval) (k : Nat) : FlattenFn :=
+  if iv.subConstUnsigned k == Interval.UIntInterval.top then
+    { fn with topIntervalCount := fn.topIntervalCount + 1 }
+  else
+    fn
+
+/-- Positive U1 Theorem: when `lo ≥ k` (`lo ≤ hi ≤ U64_MAX`), unsigned subtraction `x - k`
+produces the exact non-underflowing shifted interval `[lo - k, hi - k]` and preserves
+`topIntervalCount = 0`, `FlattenableFn`, and `ScevBounded` (allowing sound BCE). -/
+theorem unsigned_sub_guarded_preserves_flatten_bce
+    (fn : FlattenFn) (lo hi k : Nat)
+    (hFlat : FlattenableFn fn)
+    (hge : k ≤ lo) (hle : lo ≤ hi) (hmax : hi ≤ Interval.U64_MAX) :
+    (Interval.UIntInterval.range lo hi).subConstUnsigned k =
+      Interval.UIntInterval.range (lo - k) (hi - k) ∧
+    (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k).topIntervalCount = 0 ∧
+    FlattenableFn (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k) ∧
+    ScevBounded (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k) := by
+  have hshift := Interval.unsigned_sub_const_shifted_of_ge lo hi k hge hle hmax
+  have hne : (Interval.UIntInterval.range (lo - k) (hi - k) == Interval.UIntInterval.top) = false := by
+    simp [Interval.UIntInterval.range, Interval.UIntInterval.top]
+  have hrec : recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k = fn := by
+    unfold recordUnsignedSubInterval
+    rw [hshift, hne]
+    rfl
+  rw [hrec]
+  have hScev : ScevBounded fn := no_top_interval_scev_bounded fn hFlat
+  exact ⟨hshift, hScev, hFlat, hScev⟩
+
+/-- Negative U1 Theorem: when `lo < k`, unsigned subtraction `x - k` widens to `UIntInterval.top`,
+forces `topIntervalCount > 0`, and strictly forbids BCE (`¬ ScevBounded` and `¬ FlattenableFn`). -/
+theorem unsigned_sub_unguarded_forces_top_forbids_bce
+    (fn : FlattenFn) (lo hi k : Nat) (hlt : lo < k) :
+    (Interval.UIntInterval.range lo hi).subConstUnsigned k = Interval.UIntInterval.top ∧
+    (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k).topIntervalCount > 0 ∧
+    ¬ ScevBounded (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k) ∧
+    ¬ FlattenableFn (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k) := by
+  have htop := Interval.unsigned_sub_const_top_of_lt lo hi k hlt
+  have hrec : recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k =
+      { fn with topIntervalCount := fn.topIntervalCount + 1 } := by
+    unfold recordUnsignedSubInterval
+    rw [htop]
+    simp
+  rw [hrec]
+  refine ⟨htop, by simp, ?_, ?_⟩
+  · intro hScev
+    unfold ScevBounded at hScev
+    simp at hScev
+  · intro hFlat
+    have hScev := no_top_interval_scev_bounded _ hFlat
+    unfold ScevBounded at hScev
+    simp at hScev
+
+/-- Validator Rejection Corollary: any `@flatten`-annotated function containing an unguarded
+unsigned subtraction (`lo < k`) is deterministically rejected by `validateFlattenFn`. -/
+theorem validateFlattenFn_rejects_unguarded_unsigned_sub
+    (fn : FlattenFn) (lo hi k : Nat)
+    (hAnn : fn.flattenAnnotated = true) (hlt : lo < k) :
+    validateFlattenFn (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k) ≠ .ok := by
+  intro hOk
+  have hFlat : FlattenableFn (recordUnsignedSubInterval fn (Interval.UIntInterval.range lo hi) k) := by
+    apply validateFlattenFn_sound _ hOk
+    unfold recordUnsignedSubInterval
+    rw [Interval.unsigned_sub_const_top_of_lt lo hi k hlt]
+    simpa using hAnn
+  exact (unsigned_sub_unguarded_forces_top_forbids_bce fn lo hi k hlt).2.2.2 hFlat
 
 end FermixFormal.FlattenAudit

@@ -186,15 +186,22 @@ def compatFlags (flags : Nat) : Nat := flags % 65536
 /-- Extract the high 16-bit `INCOMPAT` flag half (any non-zero bit requires consumer rejection). -/
 def incompatFlags (flags : Nat) : Nat := flags / 65536
 
-/-- Fermix ABI v1.0 Value Witness Table header descriptor. -/
+/-- Fermix ABI v1.0 (`v1.0.0-beta.2` / `fermix#138` Phase 0) Value Witness Table header descriptor.
+Explicitly names the 4 bytes between `flags` (offset 8..12) and `size` (offset 16..24) as
+`abi_minor : uint16_t` (offset 12..14) and `proof_alg : uint16_t` (offset 14..16), eliminating
+implicit padding, and tracks the zero-initialized `reserved[2]` words (`reserved0`, `reserved1`). -/
 structure VwtHeader where
   magic : Nat
   vwt_size : Nat
   flags : Nat
+  abi_minor : Nat := 0
+  proof_alg : Nat := 0
   size : Nat
   align : Nat
   stride : Nat
   hasDropFn : Bool
+  reserved0 : Nat := 0
+  reserved1 : Nat := 0
   deriving DecidableEq, Repr
 
 /-- Compatibility predicate checked by an ABI v1.0 consumer before loading a `VwtHeader`:
@@ -613,5 +620,84 @@ theorem fmxi_export_rejects_born_frozen_flip_and_sig_break :
     fmxiExportCompatible v1 brokenSig = false ∧
     fmxiExportCompatible v1 flippedFrozen = false := by
   decide
+
+
+/-! ### `fermix#138` Phase 0 Pre-Freeze `fermix_vwt_t` Hardening (`abi_minor`, `proof_alg`, `reserved[2]`) -/
+
+/-- `proof_alg` enum values paired with `proof_hash[32]` (`fermix#138` Phase 0 V1). -/
+def PROOF_ALG_NONE : Nat := 0
+def PROOF_ALG_SHA256 : Nat := 1
+def PROOF_ALG_BLAKE3 : Nat := 2
+
+/-- True iff `alg` is a recognized `fermix#138` Phase 0 `proof_alg` code (`0..2`). -/
+def vwtProofAlgValid (alg : Nat) : Bool :=
+  alg == PROOF_ALG_NONE || alg == PROOF_ALG_SHA256 || alg == PROOF_ALG_BLAKE3
+
+/-- Strict zero-initialization contract for `reserved[2]` (`fermix#138` Phase 0 V2):
+producers MUST zero both words; consumers MUST NOT read unless guarded by a feature flag. -/
+def vwtReservedZero (hdr : VwtHeader) : Bool :=
+  (hdr.reserved0 == 0) && (hdr.reserved1 == 0)
+
+/-- Full `fermix#138` Phase 0 hardened `VwtHeader` validity check:
+base `vwtCompatible`, 16-bit `abi_minor`, valid `proof_alg`, and zeroed `reserved[2]`. -/
+def vwtPhase0Hardened (hdr : VwtHeader) : Bool :=
+  vwtCompatible hdr &&
+  (hdr.abi_minor < 65536) &&
+  vwtProofAlgValid hdr.proof_alg &&
+  vwtReservedZero hdr
+
+/-- Theorem (`vwt_phase0_zero_padding_layout`): naming `abi_minor` (2B) and `proof_alg` (2B)
+between `flags` (offset 8..12) and `size` (offset 16..24) yields exact offset 16 with zero
+implicit alignment padding. -/
+theorem vwt_phase0_zero_padding_layout :
+    let magicBytes := 4
+    let vwtSizeBytes := 4
+    let flagsBytes := 4
+    let abiMinorBytes := 2
+    let proofAlgBytes := 2
+    magicBytes + vwtSizeBytes + flagsBytes + abiMinorBytes + proofAlgBytes = 16 ∧
+    (magicBytes + vwtSizeBytes + flagsBytes + abiMinorBytes + proofAlgBytes) % 8 = 0 := by
+  decide
+
+/-- Theorem (`vwt_phase0_hardened_iff`): exact specification of `vwtPhase0Hardened`. -/
+theorem vwt_phase0_hardened_iff (hdr : VwtHeader) :
+    vwtPhase0Hardened hdr = true ↔
+      hdr.magic = VWT_V1_MAGIC ∧
+      hdr.vwt_size ≥ minVwtSize ∧
+      incompatFlags hdr.flags = 0 ∧
+      hdr.abi_minor < 65536 ∧
+      (hdr.proof_alg = PROOF_ALG_NONE ∨
+       hdr.proof_alg = PROOF_ALG_SHA256 ∨
+       hdr.proof_alg = PROOF_ALG_BLAKE3) ∧
+      hdr.reserved0 = 0 ∧
+      hdr.reserved1 = 0 := by
+  simp only [vwtPhase0Hardened, vwtCompatible, vwtProofAlgValid, vwtReservedZero,
+    Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
+  omega
+
+/-- Theorem (`vwt_phase0_nonzero_reserved_rejected`): any non-zero `reserved[2]` word
+violates the Phase 0 V2 zero-init contract and is deterministically rejected. -/
+theorem vwt_phase0_nonzero_reserved_rejected (hdr : VwtHeader)
+    (hNonZero : hdr.reserved0 ≠ 0 ∨ hdr.reserved1 ≠ 0) :
+    vwtPhase0Hardened hdr = false := by
+  cases h : vwtPhase0Hardened hdr with
+  | false => rfl
+  | true =>
+      have hspec := (vwt_phase0_hardened_iff hdr).mp h
+      rcases hNonZero with h0 | h1
+      · exact absurd hspec.2.2.2.2.2.1 h0
+      · exact absurd hspec.2.2.2.2.2.2 h1
+
+/-- Theorem (`vwt_phase0_invalid_proof_alg_rejected`): any unrecognized `proof_alg > 2`
+is deterministically rejected. -/
+theorem vwt_phase0_invalid_proof_alg_rejected (hdr : VwtHeader)
+    (hBad : hdr.proof_alg > PROOF_ALG_BLAKE3) :
+    vwtPhase0Hardened hdr = false := by
+  cases h : vwtPhase0Hardened hdr with
+  | false => rfl
+  | true =>
+      have hspec := (vwt_phase0_hardened_iff hdr).mp h
+      simp only [PROOF_ALG_NONE, PROOF_ALG_SHA256, PROOF_ALG_BLAKE3] at hspec hBad
+      omega
 
 end FermixFormal.ResilientABI

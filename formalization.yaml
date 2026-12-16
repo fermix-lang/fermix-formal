@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 25 verified modules under `FermixFormal/` (432 theorems including 33 comparator exports
-    in `FermixFormal/Basic.lean`, and 416 `def` declarations, zero `sorry`, zero custom axioms):
+    Spans 25 verified modules under `FermixFormal/` (452 theorems including 33 comparator exports
+    in `FermixFormal/Basic.lean`, and 454 `def` declarations, zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
     `BitVec 64` (`-fwrapv`) interval and bitwise mask narrowing, wrap-guarded arithmetic, and
@@ -76,7 +76,7 @@ related_formalizations: []
 status:
   scope: >-
     Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 25 verified modules
-    (432 theorems including 33 comparator exports, 416 `def` declarations): Core-Fermix structural
+    (452 theorems including 33 comparator exports, 454 `def` declarations): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic

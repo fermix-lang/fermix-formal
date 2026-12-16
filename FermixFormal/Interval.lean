@@ -656,4 +656,119 @@ theorem eval_cmp_sound (op : CmpOp) (a b : Interval) (x y : I64)
         cases hq : evalEq a b <;> simp [evalCmp, hq] at h
         exact decide_eq_false (fun hne => hne (hp hq))
 
+
+/-! ## Unsigned 64-Bit Subtraction Lower-Bound Soundness (`fermix-formal#26` U1) -/
+
+abbrev U64 := BitVec 64
+
+def U64_MAX : Nat := (2 ^ 64) - 1
+
+/-- Closed unsigned 64-bit interval `[lo, hi]` with optional endpoints (`none` = unbounded / `Top`). -/
+structure UIntInterval where
+  lo : Option Nat
+  hi : Option Nat
+  deriving DecidableEq, Repr
+
+def UIntInterval.top : UIntInterval := ⟨none, none⟩
+def UIntInterval.const (v : Nat) : UIntInterval := ⟨some v, some v⟩
+def UIntInterval.range (lo hi : Nat) : UIntInterval := ⟨some lo, some hi⟩
+
+/-- Concretization `γ(iv)` over unsigned 64-bit integers `U64`. -/
+def UIntInterval.contains (iv : UIntInterval) (x : U64) : Prop :=
+  (match iv.lo with | some a => a ≤ x.toNat | none => True) ∧
+  (match iv.hi with | some b => x.toNat ≤ b | none => True)
+
+theorem UIntInterval.top_contains (x : U64) : UIntInterval.top.contains x := ⟨trivial, trivial⟩
+
+/-- Abstract unsigned subtraction `x - k` (`k : Nat`):
+when `lo(x) ≥ k` (and `lo ≤ hi ≤ U64_MAX`), no unsigned underflow can occur and the resulting
+interval is safely shifted to `[lo - k, hi - k]`; otherwise (in particular whenever `lo(x) < k`),
+unsigned underflow may wrap to `U64_MAX` and the interval MUST widen to `UIntInterval.top`. -/
+def UIntInterval.subConstUnsigned (iv : UIntInterval) (k : Nat) : UIntInterval :=
+  match iv.lo, iv.hi with
+  | some lo, some hi =>
+      if k ≤ lo ∧ lo ≤ hi ∧ hi ≤ U64_MAX then
+        ⟨some (lo - k), some (hi - k)⟩
+      else
+        UIntInterval.top
+  | _, _ => UIntInterval.top
+
+/-- Pure-kernel non-underflow lemma: if `k ≤ x.toNat`, then 64-bit unsigned subtraction
+`x - BitVec.ofNat 64 k` does not wrap and equals `x.toNat - k`. -/
+theorem u64_sub_no_underflow (x : U64) (k : Nat) (hk : k ≤ x.toNat) :
+    (x - BitVec.ofNat 64 k).toNat = x.toNat - k := by
+  have hxlt : x.toNat < 2 ^ 64 := x.isLt
+  have hklt : k < 2 ^ 64 := by omega
+  rw [BitVec.toNat_sub, BitVec.toNat_ofNat]
+  have hmodk : k % 2 ^ 64 = k := Nat.mod_eq_of_lt hklt
+  rw [hmodk]
+  have hstep : (2 ^ 64 - k + x.toNat) % 2 ^ 64 = (2 ^ 64 + (x.toNat - k)) % 2 ^ 64 := by
+    congr 1; omega
+  rw [hstep, Nat.add_mod_left]
+  exact Nat.mod_eq_of_lt (by omega)
+
+/-- Pure-kernel underflow wraparound lemma: if `0 < k < 2^64` and `x.toNat < k`,
+then 64-bit unsigned subtraction `x - BitVec.ofNat 64 k` underflows to `2^64 + x.toNat - k`,
+which strictly exceeds `x.toNat`. -/
+theorem u64_sub_underflow_wraps (x : U64) (k : Nat)
+    (hk_pos : 0 < k) (hk_lt : k < 2 ^ 64) (hlt : x.toNat < k) :
+    (x - BitVec.ofNat 64 k).toNat = 2 ^ 64 + x.toNat - k ∧
+    x.toNat < (x - BitVec.ofNat 64 k).toNat := by
+  have hxlt : x.toNat < 2 ^ 64 := x.isLt
+  rw [BitVec.toNat_sub, BitVec.toNat_ofNat]
+  have hmodk : k % 2 ^ 64 = k := Nat.mod_eq_of_lt hk_lt
+  rw [hmodk]
+  have hlt2 : 2 ^ 64 - k + x.toNat < 2 ^ 64 := by omega
+  rw [Nat.mod_eq_of_lt hlt2]
+  omega
+
+/-- Soundness of `UIntInterval.subConstUnsigned`: for every `x ∈ γ(iv)`,
+`x - BitVec.ofNat 64 k ∈ γ(iv.subConstUnsigned k)`. -/
+theorem unsigned_sub_const_sound (iv : UIntInterval) (x : U64) (k : Nat)
+    (hx : iv.contains x) :
+    (iv.subConstUnsigned k).contains (x - BitVec.ofNat 64 k) := by
+  unfold UIntInterval.subConstUnsigned
+  cases hlo : iv.lo with
+  | none => exact UIntInterval.top_contains _
+  | some lo =>
+    cases hhi : iv.hi with
+    | none => exact UIntInterval.top_contains _
+    | some hi =>
+      by_cases hguard : k ≤ lo ∧ lo ≤ hi ∧ hi ≤ U64_MAX
+      · simp only [hguard]
+        have hx1 := hx.1
+        have hx2 := hx.2
+        simp only [hlo, hhi] at hx1 hx2
+        have hsub := u64_sub_no_underflow x k (by omega)
+        exact ⟨by simp [hsub]; omega, by simp [hsub]; omega⟩
+      · simp only [hguard]
+        exact UIntInterval.top_contains _
+
+/-- Exact shifted interval characterization when the non-underflow precondition `lo ≥ k` holds. -/
+theorem unsigned_sub_const_shifted_of_ge (lo hi k : Nat)
+    (hge : k ≤ lo) (hle : lo ≤ hi) (hmax : hi ≤ U64_MAX) :
+    (UIntInterval.range lo hi).subConstUnsigned k = UIntInterval.range (lo - k) (hi - k) := by
+  simp [UIntInterval.subConstUnsigned, UIntInterval.range, hge, hle, hmax]
+
+/-- Necessary widening to `Top` whenever the lower-bound precondition fails (`lo < k`). -/
+theorem unsigned_sub_const_top_of_lt (lo hi k : Nat) (hlt : lo < k) :
+    (UIntInterval.range lo hi).subConstUnsigned k = UIntInterval.top := by
+  have hnot : ¬ (k ≤ lo ∧ lo ≤ hi ∧ hi ≤ U64_MAX) := by omega
+  simp [UIntInterval.subConstUnsigned, UIntInterval.range, hnot]
+
+/-- Concrete Bug #8 counterexample (`fermix#133`, `fermix-formal#26`):
+when `total_len ∈ [0, 64]` is guarded only on its upper bound without `total_len ≥ 1`,
+`total_len = 0` causes `total_len - 1` to underflow to `U64_MAX` (strictly out of bounds `≥ 64`),
+and `subConstUnsigned` MUST widen to `UIntInterval.top`. -/
+theorem unsigned_sub_underflow_bug8_witness :
+    let total_len : U64 := BitVec.ofNat 64 0
+    let iv := UIntInterval.range 0 64
+    iv.contains total_len ∧
+    iv.subConstUnsigned 1 = UIntInterval.top ∧
+    (total_len - BitVec.ofNat 64 1).toNat = U64_MAX ∧
+    64 ≤ (total_len - BitVec.ofNat 64 1).toNat := by
+  simp only [UIntInterval.contains, UIntInterval.range, UIntInterval.subConstUnsigned,
+    UIntInterval.top, U64_MAX]
+  decide
+
 end FermixFormal.Interval

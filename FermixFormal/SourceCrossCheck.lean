@@ -207,6 +207,7 @@ structure FmxFnSig where
   guardCount : Nat
   deferCount : Nat
   returnCount : Nat
+  body : List Tok := []
   deriving DecidableEq, Repr, BEq
 
 /-- Skip tokens between `fn name(...)` and its opening `{` (or `;` for an extern prototype). -/
@@ -260,6 +261,7 @@ def extractFmxFnsLoop : Nat → Bool → List Tok → List FmxFnSig → List Fmx
                 guardCount := countIdentsIn fmxGuardKeywords bodyToks
                 deferCount := countIdentsIn fmxDeferKeywords bodyToks
                 returnCount := countIdentsIn ["return"] bodyToks
+                body := bodyToks
               }
               extractFmxFnsLoop fuel false afterBody (sig :: acc)
       | _ =>
@@ -296,6 +298,7 @@ structure WitnessFnSpec where
   expectedGuardCount : Option Nat := none
   expectedDeferCount : Option Nat := none
   expectedReturnCount : Option Nat := none
+  topIntervalCount : Option Nat := none
   deriving DecidableEq, Repr, BEq
 
 /-- Top-level witness summary fed into `crossCheckSourceAndC`. -/
@@ -326,6 +329,7 @@ inductive CrossCheckFailure where
   | guardSkeletonMismatch (fnName : String) (fmxGuards : Nat) (cGuards : Nat)
   | deferSkeletonMismatch (fnName : String) (fmxDefers : Nat) (expectedDefers : Nat)
   | returnSkeletonMismatch (fnName : String) (fmxReturns : Nat) (cReturns : Nat)
+  | unguardedUnsignedSubIndex (fnName : String) (indexVar : String) (subConst : Nat)
   deriving DecidableEq, Repr, BEq
 
 /-- Result of running the independent source cross-checker. -/
@@ -783,6 +787,366 @@ theorem c_body_trap_free_sound (fnName : String) (allowedCallees : List String) 
                    by cases hI : hasIndirectFnPtrCall body <;> simp_all,
                    hCall⟩
 
+/-! ## 5b. Zero-Trust Unsigned Subtraction Lower-Bound Audit (`fermix-formal#26` U2) -/
+
+/-- Parse a single hexadecimal digit character. -/
+def parseHexDigit? (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+/-- Parse a hexadecimal integer prefix (ignoring `_` separators and trailing type suffixes). -/
+def parseHexPrefixAux (acc : Nat) (seenDigit : Bool) : List Char → Option Nat
+  | [] => if seenDigit then some acc else none
+  | '_' :: rest => parseHexPrefixAux acc seenDigit rest
+  | c :: rest =>
+      match parseHexDigit? c with
+      | some d => parseHexPrefixAux (acc * 16 + d) true rest
+      | none => if seenDigit then some acc else none
+
+/-- Parse a decimal integer prefix (ignoring `_` separators and trailing type suffixes). -/
+def parseNatPrefixAux (acc : Nat) (seenDigit : Bool) : List Char → Option Nat
+  | [] => if seenDigit then some acc else none
+  | '_' :: rest => parseNatPrefixAux acc seenDigit rest
+  | c :: rest =>
+      if c.isDigit then
+        parseNatPrefixAux (acc * 10 + (c.toNat - '0'.toNat)) true rest
+      else
+        if seenDigit then some acc else none
+
+/-- Parse a non-negative integer literal token (decimal or `0x...` hex). -/
+def parseNatPrefix (s : String) : Option Nat :=
+  match s.toList with
+  | '0' :: 'x' :: rest => parseHexPrefixAux 0 false rest
+  | '0' :: 'X' :: rest => parseHexPrefixAux 0 false rest
+  | cs => parseNatPrefixAux 0 false cs
+
+/-- Continue parsing a dotted identifier path such as `pkt.length`. -/
+def parseDottedIdentAux (acc : String) : List Tok → String × List Tok
+  | .sym '.' :: .ident field :: rest => parseDottedIdentAux (acc ++ "." ++ field) rest
+  | rest => (acc, rest)
+
+/-- Parse a dotted identifier path starting at the head of a token list. -/
+def parseDottedIdent : List Tok → Option (String × List Tok)
+  | .ident root :: rest => some (parseDottedIdentAux root rest)
+  | _ => none
+
+/-- Strip redundant balanced outer parentheses around an expression token slice. -/
+def stripOuterParens : Nat → List Tok → List Tok
+  | 0, toks => toks
+  | fuel + 1, .sym '(' :: rest =>
+      let (inner, after) := takeBalanced '(' ')' (rest.length + 1) 0 rest []
+      if after.isEmpty then stripOuterParens fuel inner else .sym '(' :: rest
+  | _, toks => toks
+
+/-- Split a condition token slice by a top-level two-char logical operator (`&&` or `||`). -/
+def splitTopLevelLogicOp (opChar : Char) :
+    Nat → Nat → List Tok → List Tok → List (List Tok) → List (List Tok)
+  | 0, _, _, cur, acc =>
+      let acc' := if cur.isEmpty then acc else cur.reverse :: acc
+      acc'.reverse
+  | _, _, [], cur, acc =>
+      let acc' := if cur.isEmpty then acc else cur.reverse :: acc
+      acc'.reverse
+  | fuel + 1, depth, .sym c1 :: .sym c2 :: rest, cur, acc =>
+      if depth == 0 && c1 == opChar && c2 == opChar then
+        splitTopLevelLogicOp opChar fuel 0 rest [] (cur.reverse :: acc)
+      else if c1 == '(' || c1 == '[' || c1 == '{' then
+        splitTopLevelLogicOp opChar fuel (depth + 1) (.sym c2 :: rest) (.sym c1 :: cur) acc
+      else if c1 == ')' || c1 == ']' || c1 == '}' then
+        splitTopLevelLogicOp opChar fuel (depth - 1) (.sym c2 :: rest) (.sym c1 :: cur) acc
+      else
+        splitTopLevelLogicOp opChar fuel depth (.sym c2 :: rest) (.sym c1 :: cur) acc
+  | fuel + 1, depth, t :: rest, cur, acc =>
+      if t == .sym '(' || t == .sym '[' || t == .sym '{' then
+        splitTopLevelLogicOp opChar fuel (depth + 1) rest (t :: cur) acc
+      else if t == .sym ')' || t == .sym ']' || t == .sym '}' then
+        splitTopLevelLogicOp opChar fuel (depth - 1) rest (t :: cur) acc
+      else
+        splitTopLevelLogicOp opChar fuel depth rest (t :: cur) acc
+
+/-- Extract a proven lower bound `(varName, minVal)` when an atomic comparison holds (`true`):
+supports `x >= m`, `x > m`, `x == m`, `x != 0`, `m <= x`, `m < x`, `m == x`, `0 != x`. -/
+def extractPositiveAtomLowerBound (atom : List Tok) : Option (String × Nat) :=
+  let clean := stripOuterParens (atom.length + 1) atom
+  match parseDottedIdent clean with
+  | some (varName, rest) =>
+      match rest with
+      | [.sym '>', .sym '=', .num mStr] =>
+          (parseNatPrefix mStr).map (fun m => (varName, m))
+      | [.sym '>', .num mStr] =>
+          (parseNatPrefix mStr).map (fun m => (varName, m + 1))
+      | [.sym '=', .sym '=', .num mStr] =>
+          (parseNatPrefix mStr).map (fun m => (varName, m))
+      | [.sym '!', .sym '=', .num mStr] =>
+          match parseNatPrefix mStr with
+          | some 0 => some (varName, 1)
+          | _ => none
+      | _ => none
+  | none =>
+      match clean with
+      | .num mStr :: .sym '<' :: .sym '=' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some m, some (varName, []) => some (varName, m)
+          | _, _ => none
+      | .num mStr :: .sym '<' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some m, some (varName, []) => some (varName, m + 1)
+          | _, _ => none
+      | .num mStr :: .sym '=' :: .sym '=' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some m, some (varName, []) => some (varName, m)
+          | _, _ => none
+      | .num mStr :: .sym '!' :: .sym '=' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some 0, some (varName, []) => some (varName, 1)
+          | _, _ => none
+      | _ => none
+
+/-- Extract a proven lower bound `(varName, minVal)` when an atomic comparison is falsified
+(e.g. after an early-exit `if x < k { return ...; }` or in the `else` branch):
+supports `x < m`, `x <= m`, `x == 0`, `m > x`, `m >= x`, `0 == x`. -/
+def extractNegatedAtomLowerBound (atom : List Tok) : Option (String × Nat) :=
+  let clean := stripOuterParens (atom.length + 1) atom
+  match parseDottedIdent clean with
+  | some (varName, rest) =>
+      match rest with
+      | [.sym '<', .num mStr] =>
+          (parseNatPrefix mStr).map (fun m => (varName, m))
+      | [.sym '<', .sym '=', .num mStr] =>
+          (parseNatPrefix mStr).map (fun m => (varName, m + 1))
+      | [.sym '=', .sym '=', .num mStr] =>
+          match parseNatPrefix mStr with
+          | some 0 => some (varName, 1)
+          | _ => none
+      | _ => none
+  | none =>
+      match clean with
+      | .num mStr :: .sym '>' :: .sym '=' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some m, some (varName, []) => some (varName, m + 1)
+          | _, _ => none
+      | .num mStr :: .sym '>' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some m, some (varName, []) => some (varName, m)
+          | _, _ => none
+      | .num mStr :: .sym '=' :: .sym '=' :: rest =>
+          match parseNatPrefix mStr, parseDottedIdent rest with
+          | some 0, some (varName, []) => some (varName, 1)
+          | _, _ => none
+      | _ => none
+
+/-- Extract all lower bounds implied when a compound condition `c1 && c2 && ...` is true. -/
+def extractPositiveBounds (condToks : List Tok) : List (String × Nat) :=
+  let clean := stripOuterParens (condToks.length + 1) condToks
+  let parts := splitTopLevelLogicOp '&' (clean.length + 1) 0 clean [] []
+  parts.filterMap extractPositiveAtomLowerBound
+
+/-- Extract all lower bounds implied when a compound condition `c1 || c2 || ...` is false. -/
+def extractNegatedBounds (condToks : List Tok) : List (String × Nat) :=
+  let clean := stripOuterParens (condToks.length + 1) condToks
+  let parts := splitTopLevelLogicOp '|' (clean.length + 1) 0 clean [] []
+  parts.filterMap extractNegatedAtomLowerBound
+
+/-- True iff a block contains a top-level (depth-0) `return`, `break`, or `continue`,
+guaranteeing that entering the block cannot fall through to subsequent statements. -/
+def hasTopLevelExit : Nat → List Tok → Bool
+  | 0, _ => false
+  | _, [] => false
+  | fuel + 1, .sym '{' :: rest =>
+      let (_, after) := takeBalanced '{' '}' (rest.length + 1) 0 rest []
+      hasTopLevelExit fuel after
+  | _, .ident "return" :: _ => true
+  | _, .ident "break" :: _ => true
+  | _, .ident "continue" :: _ => true
+  | fuel + 1, _ :: rest => hasTopLevelExit fuel rest
+
+/-- Scan tokens of an `if` / `while` condition up to the opening `{` of its body. -/
+def takeCondBeforeBrace : Nat → Nat → List Tok → List Tok → Option (List Tok × List Tok)
+  | 0, _, _, _ => none
+  | _, _, [], _ => none
+  | fuel + 1, depth, .sym '{' :: rest, acc =>
+      if depth == 0 then
+        some (acc.reverse, rest)
+      else
+        takeCondBeforeBrace fuel (depth + 1) rest (.sym '{' :: acc)
+  | fuel + 1, depth, t :: rest, acc =>
+      if t == .sym '(' || t == .sym '[' then
+        takeCondBeforeBrace fuel (depth + 1) rest (t :: acc)
+      else if t == .sym ')' || t == .sym ']' then
+        takeCondBeforeBrace fuel (depth - 1) rest (t :: acc)
+      else
+        takeCondBeforeBrace fuel depth rest (t :: acc)
+
+/-- Skip optional `: <type>` annotation in a `let` / `const` binding until `=`. -/
+def skipTypeAnnotationToEq : Nat → List Tok → Option (List Tok)
+  | 0, _ => none
+  | _, [] => none
+  | _, .sym '=' :: rest => some rest
+  | _, .sym ';' :: _ => none
+  | fuel + 1, _ :: rest => skipTypeAnnotationToEq fuel rest
+
+/-- Try to extract a constant non-negative integer binding `let [mut|var] x [: T] = m;`
+or `const x [: T] = m;`, returning `(varName, m, remainingTokens)`. -/
+def tryExtractConstBinding (toks : List Tok) : Option (String × Nat × List Tok) :=
+  let afterQual :=
+    match toks with
+    | .ident "mut" :: r => r
+    | .ident "var" :: r => r
+    | r => r
+  match afterQual with
+  | .ident varName :: .sym '=' :: .num nStr :: .sym ';' :: rest =>
+      (parseNatPrefix nStr).map (fun n => (varName, n, rest))
+  | .ident varName :: .sym ':' :: rest =>
+      match skipTypeAnnotationToEq (rest.length + 1) rest with
+      | some (.num nStr :: .sym ';' :: rem) =>
+          (parseNatPrefix nStr).map (fun n => (varName, n, rem))
+      | _ => none
+  | _ => none
+
+/-- Extract all unsigned subtraction expressions `x - k` (`k > 0`) occurring inside `[...]`. -/
+def extractSubIndicesFromBracket : Nat → List Tok → List (String × Nat) → List (String × Nat)
+  | 0, _, acc => acc.reverse
+  | _, [], acc => acc.reverse
+  | fuel + 1, .ident root :: rest, acc =>
+      let (varName, afterVar) := parseDottedIdentAux root rest
+      match afterVar with
+      | .sym '-' :: .num kStr :: rem =>
+          match parseNatPrefix kStr with
+          | some k =>
+              if k > 0 then
+                extractSubIndicesFromBracket fuel rem ((varName, k) :: acc)
+              else
+                extractSubIndicesFromBracket fuel rem acc
+          | none => extractSubIndicesFromBracket fuel rem acc
+      | _ => extractSubIndicesFromBracket fuel rest acc
+  | fuel + 1, _ :: rest, acc =>
+      extractSubIndicesFromBracket fuel rest acc
+
+/-- True iff `bounds` contains a dominating lower-bound fact `varName ≥ minVal` with `k ≤ minVal`. -/
+def hasDominatingLowerBound (bounds : List (String × Nat)) (varName : String) (k : Nat) : Bool :=
+  bounds.any (fun (v, minVal) => v == varName && decide (k ≤ minVal))
+
+/-- Verify every `(varName, k)` unsigned subtraction index inside a `[...]` bracket against `bounds`. -/
+def checkSubIndicesAgainstBounds (fnName : String) (bounds : List (String × Nat)) :
+    List (String × Nat) → CrossCheckResult
+  | [] => .ok
+  | (varName, k) :: rest =>
+      if hasDominatingLowerBound bounds varName k then
+        checkSubIndicesAgainstBounds fnName bounds rest
+      else
+        .invalid (.unguardedUnsignedSubIndex fnName varName k)
+
+/-- Non-indexable Fermix keywords that may precede a `[...]` array literal or type, not an index op. -/
+def nonIndexableKeywords : List String :=
+  ["return", "let", "const", "mut", "var", "if", "else", "while", "for", "match", "in", "inout", "fn"]
+
+/-- True iff token `t` can immediately precede an indexing operator `[...]`. -/
+def isIndexablePrevTok : Tok → Bool
+  | .ident s => !nonIndexableKeywords.contains s
+  | .sym ')' => true
+  | .sym ']' => true
+  | _ => false
+
+/-- Drop any active lower-bound facts for `varName` (used when `varName` is reassigned). -/
+def dropBoundFor (bounds : List (String × Nat)) (varName : String) : List (String × Nat) :=
+  bounds.filter (fun (v, _) => v != varName)
+
+/-- Flow-sensitive, fuel-bounded auditor over a `@flatten` `.fmx` function body that checks every
+`arr[x - k]` (`k > 0`) indexing expression for a dominating lower-bound guard `x ≥ k`. -/
+def auditFmxUnsignedSubLoop (fnName : String) :
+    Nat → List (String × Nat) → Bool → List Tok → CrossCheckResult
+  | 0, _, _, _ => .ok
+  | _, _, _, [] => .ok
+  | fuel + 1, bounds, _, .ident "if" :: rest =>
+      match takeCondBeforeBrace (rest.length + 1) 0 rest [] with
+      | none => auditFmxUnsignedSubLoop fnName fuel bounds false rest
+      | some (condToks, bodyStart) =>
+          match auditFmxUnsignedSubLoop fnName fuel bounds false condToks with
+          | .invalid f => .invalid f
+          | .ok =>
+              let (thenBody, afterThen) :=
+                takeBalanced '{' '}' (bodyStart.length + 1) 0 bodyStart []
+              let thenBounds := extractPositiveBounds condToks ++ bounds
+              match auditFmxUnsignedSubLoop fnName fuel thenBounds false thenBody with
+              | .invalid f => .invalid f
+              | .ok =>
+                  let negBounds := extractNegatedBounds condToks
+                  let thenExits := hasTopLevelExit (thenBody.length + 1) thenBody
+                  match afterThen with
+                  | .ident "else" :: .sym '{' :: elseStart =>
+                      let (elseBody, afterElse) :=
+                        takeBalanced '{' '}' (elseStart.length + 1) 0 elseStart []
+                      let elseBounds := negBounds ++ bounds
+                      match auditFmxUnsignedSubLoop fnName fuel elseBounds false elseBody with
+                      | .invalid f => .invalid f
+                      | .ok =>
+                          let postBounds := if thenExits then negBounds ++ bounds else bounds
+                          auditFmxUnsignedSubLoop fnName fuel postBounds false afterElse
+                  | _ =>
+                      let postBounds := if thenExits then negBounds ++ bounds else bounds
+                      auditFmxUnsignedSubLoop fnName fuel postBounds false afterThen
+  | fuel + 1, bounds, _, .ident "while" :: rest =>
+      match takeCondBeforeBrace (rest.length + 1) 0 rest [] with
+      | none => auditFmxUnsignedSubLoop fnName fuel bounds false rest
+      | some (condToks, bodyStart) =>
+          match auditFmxUnsignedSubLoop fnName fuel bounds false condToks with
+          | .invalid f => .invalid f
+          | .ok =>
+              let (loopBody, afterLoop) :=
+                takeBalanced '{' '}' (bodyStart.length + 1) 0 bodyStart []
+              let loopBounds := extractPositiveBounds condToks ++ bounds
+              match auditFmxUnsignedSubLoop fnName fuel loopBounds false loopBody with
+              | .invalid f => .invalid f
+              | .ok => auditFmxUnsignedSubLoop fnName fuel bounds false afterLoop
+  | fuel + 1, bounds, _, .ident "let" :: rest =>
+      match tryExtractConstBinding rest with
+      | some (varName, n, rem) =>
+          let bounds' := (varName, n) :: dropBoundFor bounds varName
+          auditFmxUnsignedSubLoop fnName fuel bounds' false rem
+      | none => auditFmxUnsignedSubLoop fnName fuel bounds false rest
+  | fuel + 1, bounds, _, .ident "const" :: rest =>
+      match tryExtractConstBinding rest with
+      | some (varName, n, rem) =>
+          let bounds' := (varName, n) :: dropBoundFor bounds varName
+          auditFmxUnsignedSubLoop fnName fuel bounds' false rem
+      | none => auditFmxUnsignedSubLoop fnName fuel bounds false rest
+  | fuel + 1, bounds, _, .sym '{' :: rest =>
+      let (inner, after) := takeBalanced '{' '}' (rest.length + 1) 0 rest []
+      match auditFmxUnsignedSubLoop fnName fuel bounds false inner with
+      | .invalid f => .invalid f
+      | .ok => auditFmxUnsignedSubLoop fnName fuel bounds false after
+  | fuel + 1, bounds, true, .sym '[' :: rest =>
+      let (idxToks, afterBracket) := takeBalanced '[' ']' (rest.length + 1) 0 rest []
+      let subIndices := extractSubIndicesFromBracket (idxToks.length + 1) idxToks []
+      match checkSubIndicesAgainstBounds fnName bounds subIndices with
+      | .invalid f => .invalid f
+      | .ok =>
+          match auditFmxUnsignedSubLoop fnName fuel bounds false idxToks with
+          | .invalid f => .invalid f
+          | .ok => auditFmxUnsignedSubLoop fnName fuel bounds true afterBracket
+  | fuel + 1, bounds, _, .ident varName :: .sym '=' :: t2 :: rest =>
+      if t2 == .sym '=' then
+        auditFmxUnsignedSubLoop fnName fuel bounds false (t2 :: rest)
+      else
+        let bounds' := dropBoundFor bounds varName
+        auditFmxUnsignedSubLoop fnName fuel bounds' false (t2 :: rest)
+  | fuel + 1, bounds, _, .ident varName :: .sym '-' :: .sym '=' :: rest =>
+      let bounds' := dropBoundFor bounds varName
+      auditFmxUnsignedSubLoop fnName fuel bounds' false rest
+  | fuel + 1, bounds, _, t :: rest =>
+      auditFmxUnsignedSubLoop fnName fuel bounds (isIndexablePrevTok t) rest
+
+/-- Entry point for zero-trust unsigned subtraction lower-bound auditing on a `@flatten` `.fmx` body. -/
+def auditFmxUnsignedSubBounds (fnName : String) (body : List Tok) : CrossCheckResult :=
+  auditFmxUnsignedSubLoop fnName (body.length + 1) [] false body
+
+/-- Declarative predicate: every unsigned subtraction index `arr[x - k]` (`k > 0`) in `body`
+is dominated by a verified lower-bound guard `x ≥ k`. -/
+def FmxUnsignedSubGuarded (fnName : String) (body : List Tok) : Prop :=
+  auditFmxUnsignedSubBounds fnName body = .ok
+
 /-! ## 6. Control-Flow Guard & `defer` Skeleton Alignment & Full Cross-Checker -/
 
 /-- Declarative skeleton alignment invariant between `.fmx`, `.c`, and the witness. -/
@@ -912,7 +1276,10 @@ def auditFlattenCEntries
               | .ok =>
                   match checkSkeletonAlignment fmxFn cFn wFn with
                   | .invalid f => .invalid f
-                  | .ok => auditFlattenCEntries allowedCallees fmxFlat cFns rest
+                  | .ok =>
+                      match auditFmxUnsignedSubBounds wFn.name fmxFn.body with
+                      | .invalid f => .invalid f
+                      | .ok => auditFlattenCEntries allowedCallees fmxFlat cFns rest
 
 private theorem auditFlattenCEntries_sound
     (allowedCallees : List String)
@@ -925,7 +1292,8 @@ private theorem auditFlattenCEntries_sound
           fmxFn.name = wFn.name ∧
           cFnMatchesName wFn.name cFn.name = true ∧
           CBodyTrapFreeAndClean allowedCallees cFn.body ∧
-          SkeletonAligned fmxFn cFn wFn
+          SkeletonAligned fmxFn cFn wFn ∧
+          FmxUnsignedSubGuarded wFn.name fmxFn.body
   | [], _, wFn, hw => by cases hw
   | hd :: tl, h, wFn, hw => by
       simp only [auditFlattenCEntries] at h
@@ -945,17 +1313,22 @@ private theorem auditFlattenCEntries_sound
                   | invalid f => simp [hSkel] at h
                   | ok =>
                       simp only [hSkel] at h
-                      cases hw with
-                      | head =>
-                          refine ⟨fmxFn, List.mem_of_find?_eq_some hFmx,
-                                  cFn, List.mem_of_find?_eq_some hC, ?_, ?_,
-                                  c_body_trap_free_sound hd.name allowedCallees cFn.body hBody,
-                                  checkSkeletonAlignment_sound fmxFn cFn hd hSkel⟩
-                          · have hp := List.find?_some hFmx
-                            simpa [beq_iff_eq] using hp
-                          · simpa using List.find?_some hC
-                      | tail _ hmem =>
-                          exact auditFlattenCEntries_sound allowedCallees fmxFlat cFns tl h wFn hmem
+                      cases hSub : auditFmxUnsignedSubBounds hd.name fmxFn.body with
+                      | invalid f => simp [hSub] at h
+                      | ok =>
+                          simp only [hSub] at h
+                          cases hw with
+                          | head =>
+                              refine ⟨fmxFn, List.mem_of_find?_eq_some hFmx,
+                                      cFn, List.mem_of_find?_eq_some hC, ?_, ?_,
+                                      c_body_trap_free_sound hd.name allowedCallees cFn.body hBody,
+                                      checkSkeletonAlignment_sound fmxFn cFn hd hSkel,
+                                      hSub⟩
+                              · have hp := List.find?_some hFmx
+                                simpa [beq_iff_eq] using hp
+                              · simpa using List.find?_some hC
+                          | tail _ hmem =>
+                              exact auditFlattenCEntries_sound allowedCallees fmxFlat cFns tl h wFn hmem
 
 /-- Whether a C function defined in the emitted translation unit is a monomorphized instance
 of a `.fmx` function (e.g., `mix_pair__i64` for `fn mix_pair<T>`). -/
@@ -1041,7 +1414,49 @@ theorem source_cross_check_sound (fmxSrc cSrc : String) (w : CrossCheckWitness)
               (extractCFns (lexSource cSrc))
               (witnessFlattenFns w) h
             exact ⟨by simpa [List.isEmpty_iff] using hEmpty,
-                   hBijSound.1, hBijSound.2, rfl, hBodySound⟩
+                   hBijSound.1, hBijSound.2, rfl, fun wf hwf => by
+                     rcases hBodySound wf hwf with ⟨fmxFn, hfmx, cFn, hc, h1, h2, h3, h4, _⟩
+                     exact ⟨fmxFn, hfmx, cFn, hc, h1, h2, h3, h4⟩⟩
+
+/-- Extended Soundness Theorem (`fermix-formal#26` U2 — `source_cross_check_unsigned_sub_sound`):
+If `crossCheckSourceAndC fmxSrc cSrc w = .ok`, then in addition to bijection, C `#define`
+hygiene, trap-free C bodies, and skeleton alignment, every audited `@flatten` function satisfies
+`FmxUnsignedSubGuarded` (every `arr[x - k]` with `k > 0` has a dominating lower-bound guard). -/
+theorem source_cross_check_unsigned_sub_sound (fmxSrc cSrc : String) (w : CrossCheckWitness)
+    (h : crossCheckSourceAndC fmxSrc cSrc w = .ok) :
+    let fmxToks := lexSource fmxSrc
+    let cToks := lexSource cSrc
+    let fmxAll := extractFmxFns fmxToks
+    let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+    let witFlat := witnessFlattenFns w
+    let cFns := extractCFns cToks
+    let allowed := computeAllowedCallees w fmxAll cFns
+    ∀ wf ∈ witFlat,
+      ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+        fmxFn.name = wf.name ∧
+        cFnMatchesName wf.name cFn.name = true ∧
+        CBodyTrapFreeAndClean allowed cFn.body ∧
+        SkeletonAligned fmxFn cFn wf ∧
+        FmxUnsignedSubGuarded wf.name fmxFn.body := by
+  unfold crossCheckSourceAndC at h
+  dsimp only at h ⊢
+  by_cases hEmpty : (witnessFlattenFns w).isEmpty = true
+  · simp [hEmpty] at h
+  · simp only [hEmpty, Bool.false_eq_true, ↓reduceIte] at h
+    cases hBij : checkFlattenBijection ((extractFmxFns (lexSource fmxSrc)).filter (fun f => f.flattenAnnotated))
+        (witnessFlattenFns w) with
+    | invalid f => simp [hBij] at h
+    | ok =>
+        simp only [hBij] at h
+        cases hDef : auditCDefines ((witnessFlattenFns w).map (fun f => f.name)) (lexSource cSrc) with
+        | invalid f => simp [hDef] at h
+        | ok =>
+            simp only [hDef] at h
+            exact auditFlattenCEntries_sound
+              (computeAllowedCallees w (extractFmxFns (lexSource fmxSrc)) (extractCFns (lexSource cSrc)))
+              ((extractFmxFns (lexSource fmxSrc)).filter (fun f => f.flattenAnnotated))
+              (extractCFns (lexSource cSrc))
+              (witnessFlattenFns w) h
 
 /-! ## 7. Kernel-Certified Positive & Adversarial Counterexample Theorems -/
 
@@ -1172,6 +1587,99 @@ theorem crossCheck_rejects_fmx_trap_in_flatten_body :
 theorem crossCheck_rejects_evil_trap_define :
     auditCDefines ["f"] (lexSource "#define EVIL_TRAP(c) FMX_TRAP(c)\n") =
       .invalid (.forbiddenCDefineAlias "EVIL_TRAP" "FMX_TRAP") := by
+  decide
+
+/-- Adversarial witness 10 (`fermix-formal#26` Bug #8):
+`@flatten` function guards only the upper bound (`total_len > pkt.length || total_len > 64`)
+while indexing `pkt.data[total_len - 1]`. Even when the compiler witness claims
+`topIntervalCount = 0` and C23 elides bounds checks, `crossCheckSourceAndC` REJECTS it. -/
+theorem crossCheck_rejects_unguarded_unsigned_sub_index :
+    let badFmx :=
+      "@flatten\nfn parse_pkt(in pkt: Pkt, total_len: U) {\n" ++
+      "if total_len > pkt.length || total_len > 64 { return 0; }\n" ++
+      "return pkt.data[total_len - 1];\n}"
+    let cOut :=
+      "int parse_pkt(int pkt, int total_len) {\n" ++
+      "if (total_len > 64) { return 0; }\n" ++
+      "return pkt;\n}"
+    let w : CrossCheckWitness := {
+      source := "bug8_unguarded.fmx",
+      functions := [{
+        name := "parse_pkt", flattenAnnotated := true,
+        paramModes := some [.inBorrow, .byVal],
+        topIntervalCount := some 0
+      }]
+    }
+    crossCheckSourceAndC badFmx cOut w =
+      .invalid (.unguardedUnsignedSubIndex "parse_pkt" "total_len" 1) := by
+  decide
+
+/-- Positive witness 5 (`fermix-formal#26` U3):
+adding early-exit lower-bound guard `total_len < 1` dominates `pkt.data[total_len - 1]` -> PASS. -/
+theorem crossCheck_accepts_early_exit_guarded_unsigned_sub_index :
+    let okFmx :=
+      "@flatten\nfn parse_pkt(in pkt: Pkt, total_len: U) {\n" ++
+      "if total_len < 1 || total_len > pkt.length || total_len > 64 { return 0; }\n" ++
+      "return pkt.data[total_len - 1];\n}"
+    let cOut :=
+      "int parse_pkt(int pkt, int total_len) {\n" ++
+      "if (total_len < 1 || total_len > 64) { return 0; }\n" ++
+      "return pkt;\n}"
+    let w : CrossCheckWitness := {
+      source := "bug8_guarded.fmx",
+      functions := [{
+        name := "parse_pkt", flattenAnnotated := true,
+        paramModes := some [.inBorrow, .byVal],
+        topIntervalCount := some 0
+      }]
+    }
+    crossCheckSourceAndC okFmx cOut w = .ok := by
+  decide
+
+/-- Positive witness 6 (`fermix-formal#26` U2):
+positive branch guard `if total_len >= 1 && total_len <= 64 { return pkt.data[total_len - 1]; }` -> PASS. -/
+theorem crossCheck_accepts_positive_branch_guarded_unsigned_sub_index :
+    let okFmx :=
+      "@flatten\nfn parse_pkt(in pkt: Pkt, total_len: U) {\n" ++
+      "if total_len >= 1 && total_len <= 64 { return pkt.data[total_len - 1]; }\n" ++
+      "return 0;\n}"
+    let cOut :=
+      "int parse_pkt(int pkt, int total_len) {\n" ++
+      "if (total_len >= 1 && total_len <= 64) { return pkt; }\n" ++
+      "return 0;\n}"
+    let w : CrossCheckWitness := {
+      source := "bug8_branch_guarded.fmx",
+      functions := [{
+        name := "parse_pkt", flattenAnnotated := true,
+        paramModes := some [.inBorrow, .byVal],
+        topIntervalCount := some 0
+      }]
+    }
+    crossCheckSourceAndC okFmx cOut w = .ok := by
+  decide
+
+/-- Adversarial witness 11 (`fermix-formal#26` U2):
+insufficient lower bound (`total_len < 1` only proves `total_len >= 1`, not `>= 2`)
+for `pkt.data[total_len - 2]` is REJECTED. -/
+theorem crossCheck_rejects_insufficient_lower_bound_unsigned_sub :
+    let badFmx :=
+      "@flatten\nfn parse_pkt(in pkt: Pkt, total_len: U) {\n" ++
+      "if total_len < 1 { return 0; }\n" ++
+      "return pkt.data[total_len - 2];\n}"
+    let cOut :=
+      "int parse_pkt(int pkt, int total_len) {\n" ++
+      "if (total_len < 1) { return 0; }\n" ++
+      "return pkt;\n}"
+    let w : CrossCheckWitness := {
+      source := "bug8_insufficient.fmx",
+      functions := [{
+        name := "parse_pkt", flattenAnnotated := true,
+        paramModes := some [.inBorrow, .byVal],
+        topIntervalCount := some 0
+      }]
+    }
+    crossCheckSourceAndC badFmx cOut w =
+      .invalid (.unguardedUnsignedSubIndex "parse_pkt" "total_len" 2) := by
   decide
 
 end KernelWitnesses
