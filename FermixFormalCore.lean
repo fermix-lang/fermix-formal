@@ -5,6 +5,7 @@ import FermixFormal.Capabilities
 import FermixFormal.Projection
 import FermixFormal.Generics
 import FermixFormal.ResilientABI
+import FermixFormal.PwtMonotonicPrefix
 import FermixFormal.EmitLean
 import FermixFormal.CapKernelBridge
 import FermixFormal.Atomics
