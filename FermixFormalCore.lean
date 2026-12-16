@@ -28,6 +28,7 @@ import FermixFormal.BackendTV
 import FermixFormal.FCoreV2
 import FermixFormal.SimdVec
 import FermixFormal.FCoreV2Lowering
+import FermixFormal.FCoreV2C23Bridge
 import FermixFormal.Basic
 
 /-!

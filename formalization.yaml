@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 31 verified modules under `FermixFormal/` (578 theorems — 517 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 565 `def` declarations, and 487 `#print axioms` audit entries,
+    Spans 32 verified modules under `FermixFormal/` (587 theorems — 526 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 568 `def` declarations, and 496 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -25,8 +25,9 @@ project:
     independent `.fmx`/`.c` source cross-checking (`fmx-tv-v1`/`v2`/`v3`), native backend
     translation validation (`BackendTV`), F-Core v2 four-table schema & `E6002` SIMD ABI boundary
     (`FCoreV2`), radix-agnostic `Simd[T, N]` chunk+tail lowering & `@cpu_has(Avx2)` discharge
-    (`SimdVec`), and F-Core v2 explicit `Expr`/`Load`/`Store` lowering, guarded `vector_size`
-    vs scalar fallback equivalence, and `@cpu_has(Avx2)` branch soundness (`FCoreV2Lowering`).
+    (`SimdVec`), F-Core v2 explicit `Expr`/`Load`/`Store` lowering, guarded `vector_size`
+    vs scalar fallback equivalence, and `@cpu_has(Avx2)` branch soundness (`FCoreV2Lowering`),
+    and the end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement & UB-freedom bridge (`FCoreV2C23Bridge`).
   authors:
     - name: "Su MingKai"
       github: "3y3y3y-huaiji"
@@ -67,6 +68,7 @@ project:
     - "FermixFormal/FCoreV2.lean"
     - "FermixFormal/SimdVec.lean"
     - "FermixFormal/FCoreV2Lowering.lean"
+    - "FermixFormal/FCoreV2C23Bridge.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
@@ -87,9 +89,9 @@ related_formalizations: []
 
 status:
   scope: >-
-    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 31 verified modules
-    (578 theorems — 517 public, including 33 comparator exports — 565 `def` declarations,
-    487 `#print axioms` audit entries): Core-Fermix structural
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 32 verified modules
+    (587 theorems — 526 public, including 33 comparator exports — 568 `def` declarations,
+    496 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -110,7 +112,8 @@ status:
     SIMD ABI boundary (`FCoreV2`), radix-agnostic `Simd[T, N]` chunk+tail lowering & `@cpu_has(Avx2)`
     capability discharge (`SimdVec`), F-Core v2 explicit `Expr`/`Load`/`Store` lowering, guarded
     `vector_size` (`__SSE2__`/`__AVX__`) vs scalar fallback equivalence & runtime `@cpu_has(Avx2)`
-    branch soundness (`FCoreV2Lowering`),
+    branch soundness (`FCoreV2Lowering`), end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement,
+    `LAYOUT_OPAQUE_VWT` ABI bridge & `Simd[T, N]` UB-freedom (`FCoreV2C23Bridge`),
     and machine-checked counterexample witnesses corresponding to historical compiler gaps.
     Not yet formalized (tracked on roadmap): full interprocedural MIR-to-C23 compilation correctness,
     dynamic array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
@@ -137,13 +140,14 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1")
-    across 31 verified modules (578 theorems — 517 public — 565 `def` declarations, 487 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 32 verified modules (587 theorems — 526 public — 568 `def` declarations, 496 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
     `fmx-lean-v1`/`fmx-lean-v2` proof & extraction bridges, `fmx-tv-v1`/`v2`/`v3` translation
     validation, F-Core v2 four-table operational semantics, radix-agnostic `Simd[T, N]` lowering,
-    and F-Core v2 explicit `Expr`/`Load`/`Store` lowering with guarded `vector_size` & `@cpu_has(Avx2)` branch soundness).
+    F-Core v2 explicit `Expr`/`Load`/`Store` lowering with guarded `vector_size` & `@cpu_has(Avx2)` branch soundness,
+    and end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement & UB-freedom).
     Divergences between the idealized sound rules and compiler implementations are
     explicitly formalized as counterexample witnesses and tracked in `docs/ROADMAP.md` and
     `fermix-lang/fermix`.
@@ -394,3 +398,18 @@ alignment:
       module: "FermixFormal.FCoreV2Lowering"
       status: "proved"
       note: "if @cpu_has(Avx2) preserves total capability confinement when caller lacks Avx2 and yields bit-identical equivalence when avx2_fast_path refines scalar_fallback."
+    - source: "fermix#167 Phase 2.3 F-Core v2 LAYOUT_OPAQUE_VWT resilient-struct C23 ABI & lifetime safety"
+      lean: "FermixFormal.FCoreV2C23Bridge.resilient_v2_c23_abi_safe"
+      module: "FermixFormal.FCoreV2C23Bridge"
+      status: "proved"
+      note: "Lowering a resilient struct under LAYOUT_OPAQUE_VWT hides internal offsets, preserves the C23 ABI handle across field evolution, and satisfies non-escaping stack-frame UB-freedom."
+    - source: "fermix#167 Phase 2.3 Simd[T, N] pow2-chunk + scalar-tail C23 emission refinement & UB-freedom"
+      lean: "FermixFormal.FCoreV2C23Bridge.simd_v2_c23_refines_ub_free"
+      module: "FermixFormal.FCoreV2C23Bridge"
+      status: "proved"
+      note: "Composes guarded __SSE2__/__AVX__ chunk+tail lowering and @cpu_has(Avx2) dispatch with -fwrapv BitVec 64 refinement and alignment-free memcpy UB-freedom."
+    - source: "fermix#167 Phase 2.3 end-to-end F-Core v2 to restricted C23 refinement & UB-freedom soundness"
+      lean: "FermixFormal.FCoreV2C23Bridge.fcore_v2_to_c23_e2e_sound"
+      module: "FermixFormal.FCoreV2C23Bridge"
+      status: "proved"
+      note: "Closes the formal loop across ModuleValid, Expr/Load/Store lowering, -fwrapv refinement, LAYOUT_OPAQUE_VWT resilient ABI, SimdVec guarded/@cpu_has dispatch, and C23Witness validation."
