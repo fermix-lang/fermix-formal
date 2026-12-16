@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (28 modules, 521 theorems — 469 public / 52 private helpers — / 497 defs, 439 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (30 modules, 559 theorems — 500 public / 59 private helpers — / 544 defs, 470 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -73,6 +73,8 @@ Verification layers in CI:
 | [FermixFormal/BorrowSlice.lean](FermixFormal/BorrowSlice.lean) | Wave 8 & Wave 9 Explicit Read-Only Borrow `in`, Non-Escaping `Slice` MVS Semantics & `fmx-tv-v3` Witness Validator (`kind: "borrow-slice"`, `fermix#124` A1/A2) | `in_borrow_shared_read_sound`, `in_borrow_zero_copy_no_escape`, `inout_in_alias_rejected`, `in_borrow_mutation_rejected`, `mut_slice_overlap_rejected`, `slice_escape_rejected`, `slice_inbounds_safe`, `validateBorrowSliceWitness_sound`, plus 5 validator counterexamples |
 | [FermixFormal/SourceCrossCheck.lean](FermixFormal/SourceCrossCheck.lean) | Wave 11 Independent `.fmx`/`.c` Source Cross-Checker & Dynamic Lower-Bound Sub-Slice Soundness (kicks `emit_tv.fmx` out of TCB) | `source_cross_check_sound`, `c_body_trap_free_sound`, `flatten_set_bijection_sound`, `subslice_bounds_no_underflow`, `subslice_offset_in_bounds`, `subslice_empty_one_past_end_safe`, `subslice_preserves_flatten_safety`, `source_cross_check_unsigned_sub_sound` (`fermix-formal#26` dominating lower-bound audit for `arr[x - k]`), plus 10 kernel-certified positive/adversarial witnesses |
 | [FermixFormal/BackendTV.lean](FermixFormal/BackendTV.lean) | Experimental Native Backend Translation Validation (`BitVec 64`, spill-slot semantics, RTL lowering, peepholes & leaf frame-pointer omission, `fermix#121`, ADR-F04) | `lower_rtl_to_mach_sound`, `regalloc_injective_sound`, `leaf_omit_fp_sound`, `mach_spill_reload_elim_sound`, `lea_rr_fusion_sound`, `lea_ri_fusion_sound`, `rtl_const_fold_*`, `rtl_alg_*`, `rtl_dce_pure_def`, `rtl_strength_reduce_shl` |
+| [FermixFormal/FCoreV2.lean](FermixFormal/FCoreV2.lean) | F-Core v2 Canonical Four-Table Schema, `LAYOUT_OPAQUE_VWT` Invariance, Explicit `Expr`/`Load`/`Store` Semantics & `E6002` SIMD ABI Boundary (`fermix#167`) | `opaque_vwt_hides_internal_offsets`, `resilient_layout_evolution_preserves_handle`, `frozen_layout_fields_disjoint_and_aligned`, `fcore_v2_expr_eval_deterministic`, `fcore_v2_load_store_sound`, `simd_byval_abi_rejected_e6002` |
+| [FermixFormal/SimdVec.lean](FermixFormal/SimdVec.lean) | Radix-Agnostic `Simd[T, N]` (`Fin n → BitVec w`), Power-of-Two Chunk + Scalar-Tail Lowering & `@cpu_has(Avx2)` Capability Discharge (`fermix#167`) | `pow2_chunk_plus_tail_partition`, `chunk_tail_map_equiv`, `chunk_tail_core_ops_equiv`, `non_pow2_vec3_k4_witness`, `non_pow2_vec5_k4_witness`, `non_pow2_vec9_k8_witness`, `non_pow2_vec27_k8_witness`, `cpu_has_cap_discharge_sound`, `if_cpu_has_avx2_discharges_then_branch` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

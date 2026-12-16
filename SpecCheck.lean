@@ -1986,3 +1986,125 @@ example (st : MachState) (frameBytes : Word) (savedFpSlot : Slot)
   leaf_omit_fp_refines_framed st frameBytes savedFpSlot body calleeSaved h_safe
 
 end SpecCheck.BackendTV
+
+/-! ## `FermixFormal.FCoreV2` -/
+
+namespace SpecCheck.FCoreV2
+
+open FermixFormal.FCoreV2
+
+example : fmx1Magic = 0x464D5831 := rfl
+example : e6002Code = 6002 := rfl
+
+example (d1 d2 : ResilientStructDef) (hmagic : d1.vwtMagic = d2.vwtMagic) :
+    exposesInternalOffsets (resilientCallerLayout d1) = false ∧
+    resilientCallerLayout d1 = resilientCallerLayout d2 :=
+  opaque_vwt_hides_internal_offsets d1 d2 hmagic
+
+example (v1 v2 : ResilientStructDef)
+    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic) :
+    resilientHandleContract v1 = resilientHandleContract v2 ∧
+    (resilientHandleContract v1).layout = .opaqueVwt fmx1Magic :=
+  resilient_layout_evolution_preserves_handle v1 v2 hm1 hm2
+
+example (specs : List FieldSpec) (hpos : AllAlignPos specs) :
+    let raw := placeFrozenFields 0 specs
+    let fields := raw.1
+    let size := raw.2
+    let align := maxFieldAlign specs
+    let stride := alignUp size align
+    buildFrozenLayout specs = .concrete size align stride fields ∧
+    (0 < align ∧ align ∣ stride ∧ size ≤ stride ∧ stride < size + align) ∧
+    (∀ fl ∈ fields, 0 < fl.align ∧ fl.align ∣ fl.offset ∧ fl.offset + fl.size ≤ size) ∧
+    (∀ (i j : Nat) (hi : i < fields.length) (hj : j < fields.length),
+      i ≠ j → ByteIntervalsDisjoint fields[i].offset fields[i].size fields[j].offset fields[j].size) :=
+  frozen_layout_fields_disjoint_and_aligned specs hpos
+
+example (env : ExprEnv) (e : Expr) (v1 v2 : Word)
+    (h1 : EvalExprRel env e v1) (h2 : EvalExprRel env e v2) :
+    v1 = v2 :=
+  fcore_v2_expr_eval_deterministic env e v1 v2 h1 h2
+
+example (proven : Nat → Bool) (env : ExprEnv) (m : ByteMem)
+    (st : StoreOp) (ldSame ldOther : LoadOp) (payload : List Byte)
+    (hstProof : memProofLegal proven st.proofId st.flags = true)
+    (hlen : payload.length = st.width)
+    (hldSameProof : memProofLegal proven ldSame.proofId ldSame.flags = true)
+    (haddrSame : loadAddr env ldSame = storeAddr env st)
+    (hwidthSame : ldSame.width = st.width)
+    (hdisj : ByteIntervalsDisjoint (loadAddr env ldOther) ldOther.width
+      (storeAddr env st) st.width) :
+    ∃ m',
+      execStore proven env m st payload = some m' ∧
+      execLoad proven env m' ldSame = some payload ∧
+      execLoad proven env m' ldOther = execLoad proven env m ldOther :=
+  fcore_v2_load_store_sound proven env m st ldSame ldOther payload
+    hstProof hlen hldSameProof haddrSame hwidthSame hdisj
+
+example :
+    let types : List TypeEntry :=
+      [ ⟨.prim, 0, 0, { frozen := true }⟩
+      , ⟨.vector, 0, 4, { frozen := true }⟩ ]
+    let paramsByVal : List ParamEntry := [⟨1, .letMode, 10⟩]
+    let paramsByRef : List ParamEntry := [⟨1, .inMode, 10⟩]
+    let exportSig : FnSigEntry :=
+      ⟨1, 0, 0, 1, none, {}, { exportC := true, isPub := true }⟩
+    checkFnSimdAbi types paramsByVal exportSig = .err e6002Code ∧
+    checkResilientFieldSimdAbi types { resilient := true } 1 = .err e6002Code ∧
+    checkFnSimdAbi types paramsByRef exportSig = .ok :=
+  simd_byval_abi_rejected_e6002
+
+end SpecCheck.FCoreV2
+
+/-! ## `FermixFormal.SimdVec` -/
+
+namespace SpecCheck.SimdVec
+
+open FermixFormal.SimdVec
+
+example (n k : Nat) (hk : 0 < k) :
+    (∀ i : Fin n, joinLane n k hk (splitLane n k hk i) = i) ∧
+    (∀ idx : ChunkTailIdx n k, splitLane n k hk (joinLane n k hk idx) = idx) ∧
+    (n / k) * k + n % k = n :=
+  pow2_chunk_plus_tail_partition n k hk
+
+example {w n k : Nat} (hk : 0 < k)
+    (f : BitVec w → BitVec w → BitVec w) (a b : SimdVec w n) :
+    reassembleFromChunkTail hk
+      (chunkTailMapBinary f (lowerToChunkTail hk a) (lowerToChunkTail hk b)) =
+    mapBinary f a b :=
+  chunk_tail_map_equiv hk f a b
+
+example {w n k : Nat} (hk : 0 < k) (a b : SimdVec w n) :
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (· + ·) (lowerToChunkTail hk a) (lowerToChunkTail hk b)) = vecAdd a b) ∧
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (· - ·) (lowerToChunkTail hk a) (lowerToChunkTail hk b)) = vecSub a b) ∧
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (· * ·) (lowerToChunkTail hk a) (lowerToChunkTail hk b)) = vecMul a b) ∧
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (· ^^^ ·) (lowerToChunkTail hk a) (lowerToChunkTail hk b)) = vecXor a b) ∧
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (· &&& ·) (lowerToChunkTail hk a) (lowerToChunkTail hk b)) = vecAnd a b) ∧
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (· ||| ·) (lowerToChunkTail hk a) (lowerToChunkTail hk b)) = vecOr a b) :=
+  chunk_tail_core_ops_equiv hk a b
+
+example :
+    (validLaneCountBool 3 = true ∧ 3 / 4 = 0 ∧ 3 % 4 = 3) ∧
+    (validLaneCountBool 5 = true ∧ 5 / 4 = 1 ∧ 5 % 4 = 1) ∧
+    (validLaneCountBool 9 = true ∧ 9 / 4 = 2 ∧ 9 % 4 = 1 ∧ 9 / 8 = 1 ∧ 9 % 8 = 1) ∧
+    (validLaneCountBool 27 = true ∧ 27 / 4 = 6 ∧ 27 % 4 = 3 ∧ 27 / 8 = 3 ∧ 27 % 8 = 3) :=
+  non_pow2_partition_counts_witness
+
+example (s : SimdStmt) (hwHasAvx2 : Bool)
+    (hcap : requiresAvx2 s = true → hwHasAvx2 = true) :
+    execSafe hwHasAvx2 s = true :=
+  cpu_has_cap_discharge_sound s hwHasAvx2 hcap
+
+example (thenBr elseBr : SimdStmt) (helse : requiresAvx2 elseBr = false) :
+    requiresAvx2 (.ifCpuHasAvx2 thenBr elseBr) = false ∧
+    ∀ hwHasAvx2 : Bool, execSafe hwHasAvx2 (.ifCpuHasAvx2 thenBr elseBr) = true :=
+  if_cpu_has_avx2_discharges_then_branch thenBr elseBr helse
+
+end SpecCheck.SimdVec

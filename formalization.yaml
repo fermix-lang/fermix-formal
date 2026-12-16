@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 28 verified modules under `FermixFormal/` (521 theorems — 469 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 497 `def` declarations, and 439 `#print axioms` audit entries,
+    Spans 30 verified modules under `FermixFormal/` (559 theorems — 500 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 544 `def` declarations, and 470 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -21,8 +21,11 @@ project:
     proof-obligation export and `fmx-lean-v2` pure-Fermix functional extraction bridge; weak-memory
     atomics and SMP revocation; `fermix-os` kernel subsystems (`vmm`/`spsc`/`pmm`) and supply-chain
     dependency DAGs; F-Core BCE, verified `defer`/`errdefer`/`Drop`-flag/dynamic-cursor-BCE lowering,
-    CFG dataflow, Core-IR lowering, restricted C23 refinement, zero-cost flatten audit, and
-    independent `.fmx`/`.c` source cross-checking (`fmx-tv-v1`/`v2`/`v3`).
+    CFG dataflow, Core-IR lowering, restricted C23 refinement, zero-cost flatten audit,
+    independent `.fmx`/`.c` source cross-checking (`fmx-tv-v1`/`v2`/`v3`), native backend
+    translation validation (`BackendTV`), F-Core v2 four-table schema & `E6002` SIMD ABI boundary
+    (`FCoreV2`), and radix-agnostic `Simd[T, N]` chunk+tail lowering & `@cpu_has(Avx2)` discharge
+    (`SimdVec`).
   authors:
     - name: "Su MingKai"
       github: "3y3y3y-huaiji"
@@ -60,6 +63,8 @@ project:
     - "FermixFormal/BorrowSlice.lean"
     - "FermixFormal/SourceCrossCheck.lean"
     - "FermixFormal/BackendTV.lean"
+    - "FermixFormal/FCoreV2.lean"
+    - "FermixFormal/SimdVec.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
@@ -80,9 +85,9 @@ related_formalizations: []
 
 status:
   scope: >-
-    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 27 verified modules
-    (472 theorems — 430 public, including 33 comparator exports — 474 `def` declarations,
-    410 `#print axioms` audit entries): Core-Fermix structural
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 30 verified modules
+    (559 theorems — 500 public, including 33 comparator exports — 544 `def` declarations,
+    470 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -99,6 +104,9 @@ status:
     dynamic cursor-guard BCE, verified `defer`/`errdefer`/`Drop`-flag lowering, CFG basic-block
     abstract interpretation, Surface HIR → Core-IR lowering, restricted C23 semantic refinement,
     zero-cost flatten audit, independent `.fmx`/`.c` source cross-checking (`fmx-tv-v1`/`v2`/`v3`),
+    native backend translation validation (`BackendTV`), F-Core v2 four-table schema & `E6002`
+    SIMD ABI boundary (`FCoreV2`), radix-agnostic `Simd[T, N]` chunk+tail lowering & `@cpu_has(Avx2)`
+    capability discharge (`SimdVec`),
     and machine-checked counterexample witnesses corresponding to historical compiler gaps.
     Not yet formalized (tracked on roadmap): full interprocedural MIR-to-C23 compilation correctness,
     dynamic array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
@@ -125,12 +133,13 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1")
-    across 27 verified modules (472 theorems — 430 public — 474 `def` declarations, 410 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 30 verified modules (559 theorems — 500 public — 544 `def` declarations, 470 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
-    `fmx-lean-v1`/`fmx-lean-v2` proof & extraction bridges, and `fmx-tv-v1`/`v2`/`v3` translation
-    validation). Divergences between the idealized sound rules and compiler implementations are
+    `fmx-lean-v1`/`fmx-lean-v2` proof & extraction bridges, `fmx-tv-v1`/`v2`/`v3` translation
+    validation, F-Core v2 four-table operational semantics, and radix-agnostic `Simd[T, N]` lowering).
+    Divergences between the idealized sound rules and compiler implementations are
     explicitly formalized as counterexample witnesses and tracked in `docs/ROADMAP.md` and
     `fermix-lang/fermix`.
 
@@ -340,3 +349,28 @@ alignment:
       module: "FermixFormal.ResilientGenericStride"
       status: "proved"
       note: "sizeof(FmxGenericBufHandle) = 3 * ptrSize (24 B on LP64) is invariant under ResilientT size/align growth."
+    - source: "fermix#167 F-Core v2 LAYOUT_OPAQUE_VWT hides internal offsets & preserves handle"
+      lean: "FermixFormal.FCoreV2.resilient_layout_evolution_preserves_handle"
+      module: "FermixFormal.FCoreV2"
+      status: "proved"
+      note: "Evolving private fields of a resilient struct under LAYOUT_OPAQUE_VWT preserves caller-visible handle contract."
+    - source: "fermix#167 F-Core v2 frozen struct field alignment, disjointness & stride bounds"
+      lean: "FermixFormal.FCoreV2.frozen_layout_fields_disjoint_and_aligned"
+      module: "FermixFormal.FCoreV2"
+      status: "proved"
+      note: "Concrete frozen struct fields are aligned, pairwise disjoint, and bounded by struct size with aligned stride."
+    - source: "fermix#167 F-Core v2 explicit Load/Store soundness & E6002 SIMD ABI boundary"
+      lean: "FermixFormal.FCoreV2.fcore_v2_load_store_sound"
+      module: "FermixFormal.FCoreV2"
+      status: "proved"
+      note: "Explicit Load/Store respects non-overlapping slots; by-value Simd[T, N] at @export(C)/resilient struct is rejected with E6002."
+    - source: "fermix#167 Simd[T, N] pow2 chunk + scalar-tail partition & lowering equivalence"
+      lean: "FermixFormal.SimdVec.chunk_tail_map_equiv"
+      module: "FermixFormal.SimdVec"
+      status: "proved"
+      note: "Lowering lane-wise BitVec operations to n/k pow2 chunks + n%k scalar tail produces the exact same SimdVec w n for all n (including 3, 5, 9, 27)."
+    - source: "fermix#167 @cpu_has(Avx2) branch-specific capability discharge soundness"
+      lean: "FermixFormal.SimdVec.cpu_has_cap_discharge_sound"
+      module: "FermixFormal.SimdVec"
+      status: "proved"
+      note: "if @cpu_has(Avx2) safely discharges using(Avx2) on the true branch only and leaves the fallback branch requiring zero AVX2 capability."
