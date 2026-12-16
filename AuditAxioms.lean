@@ -487,3 +487,34 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_layout_invariant
 #print axioms FermixFormal.ResilientGenericStride.resilient_t_v1_0_to_v1_1_witness
 #print axioms FermixFormal.ResilientGenericStride.naive_raw_size_stride_misaligned_witness
+
+-- FermixFormal.BackendTV (ADR-F04 native backend translation validation: BitVec 64, spill slots, leaf FP omission)
+#print axioms FermixFormal.BackendTV.bv64_mul_pow2_eq_shl
+#print axioms FermixFormal.BackendTV.rtl_const_fold_add
+#print axioms FermixFormal.BackendTV.rtl_const_fold_sub
+#print axioms FermixFormal.BackendTV.rtl_const_fold_mul
+#print axioms FermixFormal.BackendTV.rtl_const_fold_neg
+#print axioms FermixFormal.BackendTV.rtl_alg_add_zero
+#print axioms FermixFormal.BackendTV.rtl_alg_add_zero_left
+#print axioms FermixFormal.BackendTV.rtl_alg_sub_zero
+#print axioms FermixFormal.BackendTV.rtl_alg_sub_self
+#print axioms FermixFormal.BackendTV.rtl_alg_mul_one
+#print axioms FermixFormal.BackendTV.rtl_alg_mul_one_left
+#print axioms FermixFormal.BackendTV.rtl_alg_mul_zero
+#print axioms FermixFormal.BackendTV.rtl_alg_mul_zero_left
+#print axioms FermixFormal.BackendTV.rtl_self_mov_elim
+#print axioms FermixFormal.BackendTV.rtl_const_prop_mov
+#print axioms FermixFormal.BackendTV.rtl_dce_pure_def
+#print axioms FermixFormal.BackendTV.rtl_strength_reduce_shl
+#print axioms FermixFormal.BackendTV.regalloc_injective_sound
+#print axioms FermixFormal.BackendTV.lower_rtl_to_mach_sound
+#print axioms FermixFormal.BackendTV.mach_self_mov_elim_sound
+#print axioms FermixFormal.BackendTV.mach_redundant_pair_elim_sound
+#print axioms FermixFormal.BackendTV.mach_spill_reload_elim_sound
+#print axioms FermixFormal.BackendTV.lea_rr_fusion_sound
+#print axioms FermixFormal.BackendTV.lea_ri_fusion_sound
+#print axioms FermixFormal.BackendTV.shl_pow2_sound
+#print axioms FermixFormal.BackendTV.loop_inversion_sound
+#print axioms FermixFormal.BackendTV.tail_rec_loop_sound
+#print axioms FermixFormal.BackendTV.leaf_omit_fp_sound
+#print axioms FermixFormal.BackendTV.leaf_omit_fp_refines_framed

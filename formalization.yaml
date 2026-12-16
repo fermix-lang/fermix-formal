@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 27 verified modules under `FermixFormal/` (472 theorems — 430 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 474 `def` declarations, and 410 `#print axioms` audit entries,
+    Spans 28 verified modules under `FermixFormal/` (521 theorems — 469 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 497 `def` declarations, and 439 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -59,6 +59,7 @@ project:
     - "FermixFormal/FlattenAudit.lean"
     - "FermixFormal/BorrowSlice.lean"
     - "FermixFormal/SourceCrossCheck.lean"
+    - "FermixFormal/BackendTV.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"

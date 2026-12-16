@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (27 modules, 472 theorems — 430 public / 42 private helpers — / 474 defs, 410 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (28 modules, 521 theorems — 469 public / 52 private helpers — / 497 defs, 439 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -72,6 +72,7 @@ Verification layers in CI:
 | [FermixFormal/FlattenAudit.lean](FermixFormal/FlattenAudit.lean) | Wave 7 Zero-Cost Abstraction Formal Audit (`fmx-tv-v3` `kind: "flatten-audit"`, `fermix#120` Z1) | `EscapeState` join-semilattice laws, `no_escape_sroa_eligible`, `disjoint_aliasing_vectorizable`, `direct_calls_inlinable`, `no_top_interval_scev_bounded`, `pure_no_assert_reorderable`, `validateFlattenFn_sound`, `validateFlattenWitness_sound`, `unsigned_sub_guarded_preserves_flatten_bce`, `unsigned_sub_unguarded_forces_top_forbids_bce`, `validateFlattenFn_rejects_unguarded_unsigned_sub`, plus 7 blocker counterexamples |
 | [FermixFormal/BorrowSlice.lean](FermixFormal/BorrowSlice.lean) | Wave 8 & Wave 9 Explicit Read-Only Borrow `in`, Non-Escaping `Slice` MVS Semantics & `fmx-tv-v3` Witness Validator (`kind: "borrow-slice"`, `fermix#124` A1/A2) | `in_borrow_shared_read_sound`, `in_borrow_zero_copy_no_escape`, `inout_in_alias_rejected`, `in_borrow_mutation_rejected`, `mut_slice_overlap_rejected`, `slice_escape_rejected`, `slice_inbounds_safe`, `validateBorrowSliceWitness_sound`, plus 5 validator counterexamples |
 | [FermixFormal/SourceCrossCheck.lean](FermixFormal/SourceCrossCheck.lean) | Wave 11 Independent `.fmx`/`.c` Source Cross-Checker & Dynamic Lower-Bound Sub-Slice Soundness (kicks `emit_tv.fmx` out of TCB) | `source_cross_check_sound`, `c_body_trap_free_sound`, `flatten_set_bijection_sound`, `subslice_bounds_no_underflow`, `subslice_offset_in_bounds`, `subslice_empty_one_past_end_safe`, `subslice_preserves_flatten_safety`, `source_cross_check_unsigned_sub_sound` (`fermix-formal#26` dominating lower-bound audit for `arr[x - k]`), plus 10 kernel-certified positive/adversarial witnesses |
+| [FermixFormal/BackendTV.lean](FermixFormal/BackendTV.lean) | Experimental Native Backend Translation Validation (`BitVec 64`, spill-slot semantics, RTL lowering, peepholes & leaf frame-pointer omission, `fermix#121`, ADR-F04) | `lower_rtl_to_mach_sound`, `regalloc_injective_sound`, `leaf_omit_fp_sound`, `mach_spill_reload_elim_sound`, `lea_rr_fusion_sound`, `lea_ri_fusion_sound`, `rtl_const_fold_*`, `rtl_alg_*`, `rtl_dce_pure_def`, `rtl_strength_reduce_shl` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

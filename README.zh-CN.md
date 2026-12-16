@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（27 个模块、472 条定理（430 条公有 / 42 条私有辅助）/ 474 个定义、410 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
+## 已验证的核心形式化模块（28 个模块、521 条定理（469 条公有 / 52 条私有辅助）/ 497 个定义、439 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -65,6 +65,7 @@
 | [FermixFormal/FlattenAudit.lean](FermixFormal/FlattenAudit.lean) | 第七波零成本抽象形式化审计（`fmx-tv-v3` `kind: "flatten-audit"`，`fermix#120` Z1） | `EscapeState` 半格定律、`no_escape_sroa_eligible`、`disjoint_aliasing_vectorizable`、`direct_calls_inlinable`、`no_top_interval_scev_bounded`、`pure_no_assert_reorderable`、`validateFlattenFn_sound`、`validateFlattenWitness_sound`、`unsigned_sub_guarded_preserves_flatten_bce`、`unsigned_sub_unguarded_forces_top_forbids_bce`、`validateFlattenFn_rejects_unguarded_unsigned_sub` 及 7 条阻断器反例见证 |
 | [FermixFormal/BorrowSlice.lean](FermixFormal/BorrowSlice.lean) | 第八波与第九波显式只读借用 `in`、非逃逸 `Slice` MVS 语义与 `fmx-tv-v3` 见证校验器（`kind: "borrow-slice"`，`fermix#124` A1/A2） | `in_borrow_shared_read_sound`、`in_borrow_zero_copy_no_escape`、`inout_in_alias_rejected`、`in_borrow_mutation_rejected`、`mut_slice_overlap_rejected`、`slice_escape_rejected`、`slice_inbounds_safe`、`validateBorrowSliceWitness_sound` 及 5 条校验反例 |
 | [FermixFormal/SourceCrossCheck.lean](FermixFormal/SourceCrossCheck.lean) | 第十一波独立 `.fmx`/`.c` 源码交叉校验器与动态下界零拷贝子切片健全性（将 `emit_tv.fmx` 移出 TCB） | `source_cross_check_sound`、`c_body_trap_free_sound`、`flatten_set_bijection_sound`、`subslice_bounds_no_underflow`、`subslice_offset_in_bounds`、`subslice_empty_one_past_end_safe`、`subslice_preserves_flatten_safety`、`source_cross_check_unsigned_sub_sound`（`fermix-formal#26` 无符号减法索引 `arr[x - k]` 支配下界审计）及 10 条内核认证正反例 |
+| [FermixFormal/BackendTV.lean](FermixFormal/BackendTV.lean) | 实验性原生后端翻译校验（`BitVec 64` 精确机器语义、栈溢出槽、RTL 降级、窥孔优化与叶函数帧指针省略，`fermix#121`，ADR-F04） | `lower_rtl_to_mach_sound`、`regalloc_injective_sound`、`leaf_omit_fp_sound`、`mach_spill_reload_elim_sound`、`lea_rr_fusion_sound`、`lea_ri_fusion_sound`、`rtl_const_fold_*`、`rtl_alg_*`、`rtl_dce_pure_def`、`rtl_strength_reduce_shl` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---
