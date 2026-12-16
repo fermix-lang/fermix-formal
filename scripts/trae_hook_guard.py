@@ -572,7 +572,7 @@ def _fetch_commit_ci_via_public_rest(cwd: str, head_sha: str) -> list[dict[str, 
     }
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
-        headers["Authorization"] = f"Bearer {token}"
+        headers["Authorization"] = "Bearer " + token
     url = f"https://api.github.com/repos/{owner}/{repo}/commits/{head_sha}/check-runs"
     try:
         data = _default_fetch_json(url, headers, timeout=10.0)
