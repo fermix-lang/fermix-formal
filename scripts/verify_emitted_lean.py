@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Standalone verifier for `fermix1 emit-lean` proof-obligation `.lean` files (`fmx-lean-v1`).
+"""Standalone verifier for `fermix1 emit-lean` proof-obligation `.lean` files.
 
-Zero third-party dependencies.  Validates that an emitted `.lean` proof-obligation file:
-1. Declares the `fmx-lean-v1` schema header;
+Split Lean schema contract:
+- `lean_obligation_schema: fmx-lean-v1` — standalone proof-obligation `.lean` files
+  emitted by `fermix1 emit-lean` (verified by this script; strictly zero `import`s).
+- `lean_bridge_schema: fmx-lean-v2` — implementation-level functional extraction bridge
+  modules (distinct schema; verified via `bridge/verify_bridge.py`, NOT this script).
+
+Zero third-party dependencies.  Validates that an emitted `fmx-lean-v1` proof-obligation file:
+1. Declares the `lean_obligation_schema: fmx-lean-v1` header (`-- fermix1 emit-lean schema: fmx-lean-v1`);
 2. Has zero `import` statements (strictly zero external dependencies);
 3. Contains zero `sorry`, `admit`, `native_decide`, or custom `axiom` declarations;
 4. Type-checks cleanly with `lean -D warningAsError=true`;
@@ -19,7 +25,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCHEMA_MARKER = "-- fermix1 emit-lean schema: fmx-lean-v1"
+LEAN_OBLIGATION_SCHEMA = "fmx-lean-v1"
+LEAN_BRIDGE_SCHEMA = "fmx-lean-v2"
+SCHEMA_MARKER = f"-- fermix1 emit-lean schema: {LEAN_OBLIGATION_SCHEMA}"
+BRIDGE_SCHEMA_MARKER = f"-- fermix1 emit-lean schema: {LEAN_BRIDGE_SCHEMA}"
 ALLOWED_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
 AXIOM_LINE = re.compile(
     r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)",
@@ -39,8 +48,20 @@ def verify_file(path: Path) -> int:
         return 1
 
     raw = path.read_text(encoding="utf-8")
+    if BRIDGE_SCHEMA_MARKER in raw:
+        print(
+            f"ERROR: {path} declares lean_bridge_schema `{LEAN_BRIDGE_SCHEMA}`, "
+            f"not lean_obligation_schema `{LEAN_OBLIGATION_SCHEMA}`; "
+            "verify bridge modules with `python3 bridge/verify_bridge.py` instead",
+            file=sys.stderr,
+        )
+        return 1
+
     if SCHEMA_MARKER not in raw:
-        print(f"ERROR: missing schema header `{SCHEMA_MARKER}` in {path}", file=sys.stderr)
+        print(
+            f"ERROR: missing lean_obligation_schema header `{SCHEMA_MARKER}` in {path}",
+            file=sys.stderr,
+        )
         return 1
 
     code = strip_comments(raw)
@@ -88,7 +109,10 @@ def verify_file(path: Path) -> int:
         print(f"ERROR: no `#print axioms` audit output found in {path}", file=sys.stderr)
         return 1
 
-    print(f"verify_emitted_lean: OK ({path}; {seen} declaration(s) verified, zero external deps)")
+    print(
+        f"verify_emitted_lean: OK ({path}; lean_obligation_schema={LEAN_OBLIGATION_SCHEMA}, "
+        f"{seen} declaration(s) verified, zero external deps)"
+    )
     return 0
 
 

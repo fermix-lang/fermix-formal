@@ -1896,3 +1896,93 @@ example :
   resilient_t_v1_0_to_v1_1_witness
 
 end SpecCheck.ResilientGenericStride
+
+namespace SpecCheck.BackendTV
+open FermixFormal.BackendTV
+
+example (env : VEnv) (d a b : VReg) (c1 c2 : Word)
+    (ha : env a = c1) (hb : env b = c2) :
+    stepRtl env (.add d a b) = stepRtl env (.const d (c1 + c2)) :=
+  rtl_const_fold_add env d a b c1 c2 ha hb
+
+example (env : VEnv) (d s : VReg) (c : Word) (hs : env s = c) :
+    stepRtl env (.neg d s) = stepRtl env (.const d (-c)) :=
+  rtl_const_fold_neg env d s c hs
+
+example (env : VEnv) (d a b : VReg) (hb : env b = 0#64) :
+    stepRtl env (.sub d a b) = stepRtl env (.mov d a) :=
+  rtl_alg_sub_zero env d a b hb
+
+example (env : VEnv) (d : VReg) :
+    stepRtl env (.mov d d) = stepRtl env .nop :=
+  rtl_self_mov_elim env d
+
+example (env : VEnv) (d s : VReg) (c : Word) (hs : env s = c) :
+    stepRtl env (.mov d s) = stepRtl env (.const d c) :=
+  rtl_const_prop_mov env d s c hs
+
+example (env : VEnv) (live : VReg → Prop) (instr : RtlInstr)
+    (h_dead : ∀ d, rtlDef instr = some d → ¬live d) :
+    ∀ v, live v → stepRtl env instr v = stepRtl env .nop v :=
+  rtl_dce_pure_def env live instr h_dead
+
+example (env : VEnv) (d a b : VReg) (k : Nat) (hb : env b = 1#64 <<< k) :
+    stepRtl env (.mul d a b) = stepRtl env (.shlI d a k) :=
+  rtl_strength_reduce_shl env d a b k hb
+
+example (venv : VEnv) (st : MachState) (alloc : VReg → Loc)
+    (live : VReg → Prop) (instr : RtlInstr)
+    (h_live : ∀ v, rtlVars instr v → live v)
+    (h_agree : ∀ v, live v → readLoc st (alloc v) = venv v)
+    (h_inj : ∀ u v, live u → live v → alloc u = alloc v → u = v) :
+    (∀ v, live v → readLoc (stepLtl st (mapRtlToLtl alloc instr)) (alloc v) = stepRtl venv instr v) ∧
+    (stepLtl st (mapRtlToLtl alloc instr)).sp = st.sp ∧
+    (stepLtl st (mapRtlToLtl alloc instr)).fp = st.fp :=
+  regalloc_injective_sound venv st alloc live instr h_live h_agree h_inj
+
+example (venv : VEnv) (st : MachState) (scr1 scr2 : PReg)
+    (alloc : VReg → Loc) (live : VReg → Prop) (instr : RtlInstr)
+    (h_scr_ne : scr1 ≠ scr2)
+    (h_scr1_fresh : ∀ v, live v → alloc v ≠ .reg scr1)
+    (h_scr2_fresh : ∀ v, live v → alloc v ≠ .reg scr2)
+    (h_live : ∀ v, rtlVars instr v → live v)
+    (h_agree : ∀ v, live v → readLoc st (alloc v) = venv v)
+    (h_inj : ∀ u v, live u → live v → alloc u = alloc v → u = v) :
+    (∀ v, live v →
+      readLoc (evalMach st (lowerRtlInstr scr1 scr2 alloc instr)) (alloc v) =
+        stepRtl venv instr v) ∧
+    (evalMach st (lowerRtlInstr scr1 scr2 alloc instr)).sp = st.sp ∧
+    (evalMach st (lowerRtlInstr scr1 scr2 alloc instr)).fp = st.fp :=
+  lower_rtl_to_mach_sound venv st scr1 scr2 alloc live instr
+    h_scr_ne h_scr1_fresh h_scr2_fresh h_live h_agree h_inj
+
+example (st : MachState) (r : PReg) (s : Slot) :
+    evalMach st [.storeSpill r s, .loadSpill s r] = evalMach st [.storeSpill r s] :=
+  mach_spill_reload_elim_sound st r s
+
+example (x : Word) :
+    (x * 2#64 = x <<< 1) ∧
+    (x * 4#64 = x <<< 2) ∧
+    (x * 8#64 = x <<< 3) ∧
+    (∀ k : Nat, x * (1#64 <<< k) = x <<< k) :=
+  shl_pow2_sound x
+
+example (st : MachState) (body : List MachInstr)
+    (calleeSaved : PReg → Prop) (h_safe : LeafBodySafe calleeSaved body) :
+    (runLeafNoFp st body).sp = st.sp ∧
+    (runLeafNoFp st body).fp = st.fp ∧
+    (runLeafNoFp st body).stack = st.stack ∧
+    (∀ r, calleeSaved r → (runLeafNoFp st body).regs r = st.regs r) :=
+  leaf_omit_fp_sound st body calleeSaved h_safe
+
+example (st : MachState) (frameBytes : Word) (savedFpSlot : Slot)
+    (body : List MachInstr) (calleeSaved : PReg → Prop)
+    (h_safe : LeafBodySafe calleeSaved body) :
+    (runLeafNoFp st body).regs = (runWithFpFrame st frameBytes savedFpSlot body).regs ∧
+    (runLeafNoFp st body).sp = (runWithFpFrame st frameBytes savedFpSlot body).sp ∧
+    (runLeafNoFp st body).fp = (runWithFpFrame st frameBytes savedFpSlot body).fp ∧
+    (∀ s, s ≠ savedFpSlot →
+      (runLeafNoFp st body).stack s = (runWithFpFrame st frameBytes savedFpSlot body).stack s) :=
+  leaf_omit_fp_refines_framed st frameBytes savedFpSlot body calleeSaved h_safe
+
+end SpecCheck.BackendTV

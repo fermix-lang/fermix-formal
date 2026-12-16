@@ -163,25 +163,19 @@ jobs:
       - name: Kernel replay (leanchecker)
         run: |
           set -euo pipefail
-          for m in \
-            FermixFormal.Types \
-            FermixFormal.MVS \
-            FermixFormal.Interval \
-            FermixFormal.Capabilities \
-            FermixFormal.Projection \
-            FermixFormal.Generics \
-            FermixFormal.ResilientABI \
-            FermixFormal.EmitLean \
-            FermixFormal.CapKernelBridge \
-            FermixFormal.Atomics \
-            FermixFormal.Closures \
-            FermixFormal.OsKernel \
-            FermixFormal.PackageDeps \
-            FermixFormal.FCoreBCE \
-            FermixFormal.Basic \
-            FermixFormalCore \
-            Solution \
-            SpecCheck; do
+          mapfile -t core_files < <(LC_ALL=C find FermixFormal -maxdepth 1 -type f -name '*.lean' | LC_ALL=C sort)
+          if [ "${#core_files[@]}" -eq 0 ]; then
+            echo "::error::No FermixFormal/*.lean modules found for leanchecker"
+            exit 1
+          fi
+          modules=()
+          for f in "${core_files[@]}"; do
+            base="$(basename "$f" .lean)"
+            modules+=("FermixFormal.${base}")
+          done
+          modules+=(FermixFormalCore Solution SpecCheck)
+          echo "leanchecker: verifying ${#modules[@]} modules (${#core_files[@]} FermixFormal.* + 3 root targets)"
+          for m in "${modules[@]}"; do
             echo "::group::leanchecker $m"
             lake env leanchecker "$m"
             echo "::endgroup::"
