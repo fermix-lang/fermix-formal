@@ -28,11 +28,11 @@ auditor = load_module("audit_inventory", ROOT / "tools" / "audit_inventory.py")
 class InventoryCountTests(unittest.TestCase):
     def test_workspace_inventory_matches_canonical_counts(self) -> None:
         inv = auditor.count_inventory(ROOT)
-        self.assertEqual(inv["modules"], 27)
-        self.assertEqual(inv["theorems"], 472)
-        self.assertEqual(inv["public_theorems"], 430)
-        self.assertEqual(inv["defs"], 474)
-        self.assertEqual(inv["print_axioms"], 410)
+        self.assertEqual(inv["modules"], 28)
+        self.assertEqual(inv["theorems"], 521)
+        self.assertEqual(inv["public_theorems"], 469)
+        self.assertEqual(inv["defs"], 497)
+        self.assertEqual(inv["print_axioms"], 439)
 
     def test_strip_lean_comments_handles_nested_blocks_and_strings(self) -> None:
         src = (
@@ -61,8 +61,8 @@ class DocsConsistencyTests(unittest.TestCase):
             shutil.copy2(ROOT / "formalization.yaml", tmp / "formalization.yaml")
 
             readme = (tmp / "README.md").read_text(encoding="utf-8")
-            readme = readme.replace("27 modules", "25 modules").replace(
-                "472 theorems", "452 theorems"
+            readme = readme.replace("28 modules", "25 modules").replace(
+                "521 theorems", "452 theorems"
             )
             (tmp / "README.md").write_text(readme, encoding="utf-8")
 
@@ -91,22 +91,37 @@ class DocsConsistencyTests(unittest.TestCase):
 
 
 class CiCoverageTests(unittest.TestCase):
-    def test_workspace_reports_omitted_leanchecker_modules(self) -> None:
+    def test_workspace_auto_discovery_covers_all_modules(self) -> None:
         workflow = ROOT / ".github" / "workflows" / "lean_build.yml"
         before = workflow.read_text(encoding="utf-8")
         report = auditor.report_ci_coverage(ROOT)
         after = workflow.read_text(encoding="utf-8")
         self.assertEqual(before, after, "report_ci_coverage must be read-only")
         self.assertTrue(report["workflow_exists"])
-        self.assertEqual(len(report["checked"]), 15)
-        for expected in (
-            "PwtMonotonicPrefix",
-            "ResilientGenericStride",
-            "SourceCrossCheck",
-            "BorrowSlice",
-            "FlattenAudit",
-        ):
-            self.assertIn(expected, report["missing"])
+        self.assertEqual(len(report["checked"]), 28)
+        self.assertEqual(report["missing"], [])
+
+    def test_hardcoded_loop_reports_omitted_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "FermixFormal").mkdir()
+            (tmp / "FermixFormal" / "Alpha.lean").write_text("theorem a : True := trivial\n", encoding="utf-8")
+            (tmp / "FermixFormal" / "Beta.lean").write_text("theorem b : True := trivial\n", encoding="utf-8")
+            wf_dir = tmp / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            (wf_dir / "lean_build.yml").write_text(
+                "steps:\n"
+                "  - name: Kernel replay (leanchecker)\n"
+                "    run: |\n"
+                "      for m in \\\n"
+                "        FermixFormal.Alpha; do\n"
+                "        lake env leanchecker \"$m\"\n"
+                "      done\n",
+                encoding="utf-8",
+            )
+            report = auditor.report_ci_coverage(tmp)
+            self.assertEqual(report["checked"], ["Alpha"])
+            self.assertEqual(report["missing"], ["Beta"])
 
     def test_complete_workflow_has_no_missing_modules(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -140,7 +155,7 @@ class CliTests(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(auditor.main(["--report-ci-coverage"]), 0)
-        self.assertIn("Missing from leanchecker loop", out.getvalue())
+        self.assertIn("Missing from leanchecker loop (0): none", out.getvalue())
 
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(auditor.main([]), 2)

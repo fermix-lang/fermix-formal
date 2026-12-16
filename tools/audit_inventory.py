@@ -33,18 +33,18 @@ AXIOM_RE = re.compile(r"^\s*#print\s+axioms\b", re.MULTILINE)
 YAML_MODULE_RE = re.compile(r'^\s*-\s*"(FermixFormal/[^"]+\.lean)"\s*$', re.MULTILINE)
 
 EN_PATTERNS = {
-    "modules": re.compile(r"\b27\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b472\s+theorems?\b"),
-    "public_theorems": re.compile(r"\b430\s+public\b"),
-    "defs": re.compile(r"\b474\s+(?:`?defs?`?|definitions)\b"),
-    "print_axioms": re.compile(r"\b410\s+`?#print axioms`?"),
+    "modules": re.compile(r"\b28\s+(?:verified\s+)?(?:core\s+)?modules\b"),
+    "theorems": re.compile(r"\b521\s+theorems?\b"),
+    "public_theorems": re.compile(r"\b469\s+public\b"),
+    "defs": re.compile(r"\b497\s+(?:`?defs?`?|definitions)\b"),
+    "print_axioms": re.compile(r"\b439\s+`?#print axioms`?"),
 }
 ZH_PATTERNS = {
-    "modules": re.compile(r"27\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
-    "theorems": re.compile(r"472\s*条定理"),
-    "public_theorems": re.compile(r"430\s*条公有"),
-    "defs": re.compile(r"474\s*个定义"),
-    "print_axioms": re.compile(r"410\s*(?:条|个)?\s*`?#print axioms`?"),
+    "modules": re.compile(r"28\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
+    "theorems": re.compile(r"521\s*条定理"),
+    "public_theorems": re.compile(r"469\s*条公有"),
+    "defs": re.compile(r"497\s*个定义"),
+    "print_axioms": re.compile(r"439\s*(?:条|个)?\s*`?#print axioms`?"),
 }
 STALE_PATTERNS = {
     "modules": re.compile(r"\b25\s+(?:verified\s+)?(?:core\s+)?modules\b"),
@@ -137,11 +137,11 @@ def check_docs(root: Path = ROOT) -> list[str]:
         "print_axioms": inv["print_axioms"],
     }
     canonical = {
-        "modules": 27,
-        "theorems": 472,
-        "public_theorems": 430,
-        "defs": 474,
-        "print_axioms": 410,
+        "modules": 28,
+        "theorems": 521,
+        "public_theorems": 469,
+        "defs": 497,
+        "print_axioms": 439,
     }
     if expected_raw != canonical:
         errors.append(
@@ -205,6 +205,9 @@ def report_ci_coverage(root: Path = ROOT) -> dict[str, Any]:
     text = workflow.read_text(encoding="utf-8")
     idx = text.find("Kernel replay (leanchecker)")
     tail = text[idx:] if idx >= 0 else text
+    # Dynamic auto-discovery of FermixFormal/*.lean covers all modules in FermixFormal/
+    if re.search(r"FermixFormal/\*\.lean", tail) and "leanchecker" in tail:
+        return {"checked": expected, "missing": [], "workflow_exists": True}
     match = re.search(r"for\s+m\s+in\s+\\\s*\n(.*?);\s*do", tail, re.DOTALL)
     block = match.group(1) if match else tail
     checked = sorted(set(re.findall(r"FermixFormal\.([A-Za-z0-9_]+)", block)))
