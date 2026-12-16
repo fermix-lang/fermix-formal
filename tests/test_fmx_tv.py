@@ -97,6 +97,10 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("neg_v3_crosscheck_downgraded_inout_to_in", proc.stdout)
         self.assertIn("neg_v3_crosscheck_c_inline_asm_or_goto", proc.stdout)
         self.assertIn("neg_v3_crosscheck_dropped_c_guard_skeleton", proc.stdout)
+        self.assertIn("pos_v3_crosscheck_unsigned_sub_early_exit_guarded", proc.stdout)
+        self.assertIn("pos_v3_crosscheck_unsigned_sub_branch_and_const_guarded", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_unsigned_sub_missing_lower_bound", proc.stdout)
+        self.assertIn("neg_v3_crosscheck_unsigned_sub_insufficient_lower_bound", proc.stdout)
 
     def test_check_positive_defer_and_sink_reinit_witnesses_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1598,6 +1602,124 @@ class FmxTvCliTests(unittest.TestCase):
             # Missing --c-out -> exit code 2
             proc_missing = run_fmx_tv("--source", str(fmx_p), str(w_p))
             self.assertEqual(proc_missing.returncode, 2)
+
+    def test_check_v3_crosscheck_unsigned_sub_lower_bounds_26(self) -> None:
+        """Regression tests for fermix-formal#26 (Bug #8): unsigned subtraction lower-bound audit."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            flatten_witness = {
+                "schema": "fmx-tv-v3",
+                "kind": "flatten-audit",
+                "source": "bug8_pkt.fmx",
+                "functions": [
+                    {
+                        "name": "parse_pkt",
+                        "flattenAnnotated": True,
+                        "escapeMax": "NoEscape",
+                        "aliasingDisjoint": True,
+                        "indirectCallCount": 0,
+                        "topIntervalCount": 0,
+                        "residualAssertCount": 0,
+                        "effectMask": 0,
+                        "symbols": [{"name": "total_len", "escape": "NoEscape"}],
+                    }
+                ],
+            }
+            w_p = write_witness(tmp, "flatten_ok_claim.json", flatten_witness)
+            c_out = tmp / "pkt.c"
+            c_out.write_text(
+                "uint8_t parse_pkt(const Packet * restrict pkt, size_t total_len) {\n"
+                "    if (total_len > pkt->length || total_len > 64) { return 0; }\n"
+                "    return pkt->data[total_len - 1];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Negative 1 (Bug #8): missing total_len >= 1 guard on pkt.data[total_len - 1] -> REJECT
+            neg_fmx = tmp / "bug8_missing.fmx"
+            neg_fmx.write_text(
+                "@flatten\n"
+                "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n"
+                "    if total_len > pkt.length || total_len > 64 { return 0; }\n"
+                "    return pkt.data[total_len - 1];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            proc_neg = run_fmx_tv("--source", str(neg_fmx), "--c-out", str(c_out), str(w_p))
+            self.assertEqual(proc_neg.returncode, 1, msg=proc_neg.stdout + proc_neg.stderr)
+            v_neg = json.loads(proc_neg.stdout)
+            self.assertEqual(v_neg["status"], "FAIL")
+            self.assertEqual(v_neg["failure"]["reason"], "unguardedUnsignedSubIndex")
+            self.assertEqual(v_neg["failure"]["function"], "parse_pkt")
+            self.assertEqual(v_neg["failure"]["indexVar"], "total_len")
+            self.assertEqual(v_neg["failure"]["subConst"], 1)
+
+            # Negative 2: insufficient lower bound (total_len < 1 does not guard total_len - 2) -> REJECT
+            neg_insuff = tmp / "bug8_insuff.fmx"
+            neg_insuff.write_text(
+                "@flatten\n"
+                "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n"
+                "    if total_len < 1 || total_len > 64 { return 0; }\n"
+                "    return pkt.data[total_len - 2];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            proc_insuff = run_fmx_tv("--source", str(neg_insuff), "--c-out", str(c_out), str(w_p))
+            self.assertEqual(proc_insuff.returncode, 1)
+            v_insuff = json.loads(proc_insuff.stdout)
+            self.assertEqual(v_insuff["failure"]["reason"], "unguardedUnsignedSubIndex")
+            self.assertEqual(v_insuff["failure"]["subConst"], 2)
+
+            # Positive 1: early-exit guard `if total_len < 1 || ... { return 0; }` -> PASS
+            pos_early = tmp / "bug8_early_exit.fmx"
+            pos_early.write_text(
+                "@flatten\n"
+                "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n"
+                "    if total_len < 1 || total_len > pkt.length || total_len > 64 { return 0; }\n"
+                "    return pkt.data[total_len - 1];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            proc_early = run_fmx_tv("--source", str(pos_early), "--c-out", str(c_out), str(w_p))
+            self.assertEqual(proc_early.returncode, 0, msg=proc_early.stdout + proc_early.stderr)
+            self.assertEqual(json.loads(proc_early.stdout)["status"], "PASS")
+
+            # Positive 2: early-exit `if total_len <= 0 { return 0; }` -> PASS
+            pos_le0 = tmp / "bug8_le0.fmx"
+            pos_le0.write_text(
+                "@flatten\n"
+                "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n"
+                "    if total_len <= 0 || total_len > 64 { return 0; }\n"
+                "    return pkt.data[total_len - 1];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            proc_le0 = run_fmx_tv("--source", str(pos_le0), "--c-out", str(c_out), str(w_p))
+            self.assertEqual(proc_le0.returncode, 0, msg=proc_le0.stdout + proc_le0.stderr)
+            self.assertEqual(json.loads(proc_le0.stdout)["status"], "PASS")
+
+            # Positive 3: positive branch guard `if total_len >= 1 && total_len <= 64 { ... }` -> PASS
+            pos_branch = tmp / "bug8_branch.fmx"
+            pos_branch.write_text(
+                "@flatten\n"
+                "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n"
+                "    if total_len >= 1 && total_len <= 64 { return pkt.data[total_len - 1]; }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            c_branch = tmp / "pkt_branch.c"
+            c_branch.write_text(
+                "uint8_t parse_pkt(const Packet * restrict pkt, size_t total_len) {\n"
+                "    if (total_len >= 1 && total_len <= 64) { return pkt->data[total_len - 1]; }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            proc_branch = run_fmx_tv("--source", str(pos_branch), "--c-out", str(c_branch), str(w_p))
+            self.assertEqual(proc_branch.returncode, 0, msg=proc_branch.stdout + proc_branch.stderr)
+            self.assertEqual(json.loads(proc_branch.stdout)["status"], "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()

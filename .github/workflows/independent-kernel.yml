@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install elan
         run: |
@@ -101,6 +103,7 @@ jobs:
     needs: [ nanoda-check ]
     if: always() && needs['nanoda-check'].result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Independent kernel verified
         run: echo "FermixFormalCore export passed nanoda independent kernel check."

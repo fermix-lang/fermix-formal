@@ -648,7 +648,11 @@ def decodeCrossCheckFnSpec (j : Json) : Except String FermixFormal.SourceCrossCh
     match j.getObjVal? "returnCount" with
     | .ok v => (v.getNat?).toOption
     | .error _ => none
-  pure { name, flattenAnnotated, paramModes, expectedGuardCount, expectedDeferCount, expectedReturnCount }
+  let topIntervalCount :=
+    match j.getObjVal? "topIntervalCount" with
+    | .ok v => (v.getNat?).toOption
+    | .error _ => none
+  pure { name, flattenAnnotated, paramModes, expectedGuardCount, expectedDeferCount, expectedReturnCount, topIntervalCount }
 
 def decodeCrossCheckWitness (root : Json) : Except String FermixFormal.SourceCrossCheck.CrossCheckWitness := do
   let source :=
@@ -1209,6 +1213,14 @@ def encodeCrossCheckFailure : FermixFormal.SourceCrossCheck.CrossCheckFailure â†
   | .returnSkeletonMismatch fnName fmxReturns cReturns =>
       Json.mkObj [("reason", Json.str "returnSkeletonMismatch"), ("function", Json.str fnName),
         ("fmxReturns", Json.num fmxReturns), ("cReturns", Json.num cReturns)]
+  | .unguardedUnsignedSubIndex fnName idxVar subConst =>
+      Json.mkObj [
+        ("reason", Json.str "unguardedUnsignedSubIndex"),
+        ("function", Json.str fnName),
+        ("indexVar", Json.str idxVar),
+        ("subConst", Json.num subConst),
+        ("message", Json.str s!"unsigned subtraction index '{idxVar} - {subConst}' in @flatten function '{fnName}' lacks a dominating lower-bound guard ({idxVar} >= {subConst})")
+      ]
 
 def encodeCrossCheckVerdict (w : FermixFormal.SourceCrossCheck.CrossCheckWitness)
     (sourcePath cOutPath : String)
@@ -1921,7 +1933,97 @@ def selfTestCases : List SelfTestCase :=
         { source := "self_test_evil_trap_define.fmx",
           functions := [{
             name := "parse_wire", flattenAnnotated := true,
-            paramModes := some [.inBorrow, .byVal] }] } }
+            paramModes := some [.inBorrow, .byVal] }] } },
+    -- v3 Source Cross-Check Positive 5 (fermix-formal#26 U3): early-exit lower-bound guard on pkt.data[total_len - 1]
+    { name := "pos_v3_crosscheck_unsigned_sub_early_exit_guarded", expectPass := true,
+      payload := .v3SourceCrossCheck
+        ("@flatten\n" ++
+         "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n" ++
+         "    if total_len < 1 || total_len > pkt.length || total_len > 64 {\n" ++
+         "        return 0;\n" ++
+         "    }\n" ++
+         "    return pkt.data[total_len - 1];\n" ++
+         "}\n")
+        ("uint8_t parse_pkt(const Packet * restrict pkt, size_t total_len) {\n" ++
+         "    if (total_len < 1 || total_len > pkt->length || total_len > 64) {\n" ++
+         "        return 0;\n" ++
+         "    }\n" ++
+         "    return pkt->data[total_len - 1];\n" ++
+         "}\n")
+        { source := "self_test_bug8_guarded.fmx",
+          functions := [{
+            name := "parse_pkt", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedReturnCount := some 2,
+            topIntervalCount := some 0 }] } },
+    -- v3 Source Cross-Check Positive 6 (fermix-formal#26 U3): positive branch & constant lower-bound guards
+    { name := "pos_v3_crosscheck_unsigned_sub_branch_and_const_guarded", expectPass := true,
+      payload := .v3SourceCrossCheck
+        ("@flatten\n" ++
+         "fn parse_branch(in pkt: Packet, total_len: usize) -> u8 {\n" ++
+         "    let k: usize = 4;\n" ++
+         "    if total_len >= 1 && total_len <= 64 {\n" ++
+         "        return pkt.data[total_len - 1] + pkt.data[k - 1];\n" ++
+         "    }\n" ++
+         "    return 0;\n" ++
+         "}\n")
+        ("uint8_t parse_branch(const Packet * restrict pkt, size_t total_len) {\n" ++
+         "    size_t k = 4;\n" ++
+         "    if (total_len >= 1 && total_len <= 64) {\n" ++
+         "        return pkt->data[total_len - 1] + pkt->data[k - 1];\n" ++
+         "    }\n" ++
+         "    return 0;\n" ++
+         "}\n")
+        { source := "self_test_bug8_branch_const.fmx",
+          functions := [{
+            name := "parse_branch", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedReturnCount := some 2,
+            topIntervalCount := some 0 }] } },
+    -- v3 Source Cross-Check Negative 12 (fermix-formal#26 U3 Bug #8): missing total_len >= 1 guard -> REJECT
+    { name := "neg_v3_crosscheck_unsigned_sub_missing_lower_bound", expectPass := false,
+      payload := .v3SourceCrossCheck
+        ("@flatten\n" ++
+         "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n" ++
+         "    if total_len > pkt.length || total_len > 64 {\n" ++
+         "        return 0;\n" ++
+         "    }\n" ++
+         "    return pkt.data[total_len - 1];\n" ++
+         "}\n")
+        ("uint8_t parse_pkt(const Packet * restrict pkt, size_t total_len) {\n" ++
+         "    if (total_len > pkt->length || total_len > 64) {\n" ++
+         "        return 0;\n" ++
+         "    }\n" ++
+         "    return pkt->data[total_len - 1];\n" ++
+         "}\n")
+        { source := "self_test_bug8_unguarded.fmx",
+          functions := [{
+            name := "parse_pkt", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedReturnCount := some 2,
+            topIntervalCount := some 0 }] } },
+    -- v3 Source Cross-Check Negative 13 (fermix-formal#26 U3): insufficient lower bound (total_len < 1 on total_len - 2) -> REJECT
+    { name := "neg_v3_crosscheck_unsigned_sub_insufficient_lower_bound", expectPass := false,
+      payload := .v3SourceCrossCheck
+        ("@flatten\n" ++
+         "fn parse_pkt(in pkt: Packet, total_len: usize) -> u8 {\n" ++
+         "    if total_len < 1 || total_len > 64 {\n" ++
+         "        return 0;\n" ++
+         "    }\n" ++
+         "    return pkt.data[total_len - 2];\n" ++
+         "}\n")
+        ("uint8_t parse_pkt(const Packet * restrict pkt, size_t total_len) {\n" ++
+         "    if (total_len < 1 || total_len > 64) {\n" ++
+         "        return 0;\n" ++
+         "    }\n" ++
+         "    return pkt->data[total_len - 2];\n" ++
+         "}\n")
+        { source := "self_test_bug8_insufficient.fmx",
+          functions := [{
+            name := "parse_pkt", flattenAnnotated := true,
+            paramModes := some [.inBorrow, .byVal],
+            expectedGuardCount := some 1, expectedReturnCount := some 2,
+            topIntervalCount := some 0 }] } }
   ]
 
 def runSelfTest : IO UInt32 := do

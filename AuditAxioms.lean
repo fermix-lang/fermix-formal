@@ -436,3 +436,29 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_fmx_trap_freestanding_preamble
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_fmx_trap_in_flatten_body
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_evil_trap_define
+
+-- FermixFormal.Interval (fermix-formal#26 U1 unsigned subtraction lower-bound soundness)
+#print axioms FermixFormal.Interval.u64_sub_no_underflow
+#print axioms FermixFormal.Interval.u64_sub_underflow_wraps
+#print axioms FermixFormal.Interval.unsigned_sub_const_sound
+#print axioms FermixFormal.Interval.unsigned_sub_const_shifted_of_ge
+#print axioms FermixFormal.Interval.unsigned_sub_const_top_of_lt
+#print axioms FermixFormal.Interval.unsigned_sub_underflow_bug8_witness
+
+-- FermixFormal.FlattenAudit (fermix-formal#26 U1 unsigned subtraction BCE soundness)
+#print axioms FermixFormal.FlattenAudit.unsigned_sub_guarded_preserves_flatten_bce
+#print axioms FermixFormal.FlattenAudit.unsigned_sub_unguarded_forces_top_forbids_bce
+#print axioms FermixFormal.FlattenAudit.validateFlattenFn_rejects_unguarded_unsigned_sub
+
+-- FermixFormal.ResilientABI (fermix#138 Phase 0 VWT hardening)
+#print axioms FermixFormal.ResilientABI.vwt_phase0_zero_padding_layout
+#print axioms FermixFormal.ResilientABI.vwt_phase0_hardened_iff
+#print axioms FermixFormal.ResilientABI.vwt_phase0_nonzero_reserved_rejected
+#print axioms FermixFormal.ResilientABI.vwt_phase0_invalid_proof_alg_rejected
+
+-- FermixFormal.SourceCrossCheck (fermix-formal#26 U2/U3 unsigned subtraction cross-check)
+#print axioms FermixFormal.SourceCrossCheck.source_cross_check_unsigned_sub_sound
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_unguarded_unsigned_sub_index
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_early_exit_guarded_unsigned_sub_index
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_positive_branch_guarded_unsigned_sub_index
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_insufficient_lower_bound_unsigned_sub

@@ -28,9 +28,12 @@ jobs:
   guards:
     name: Secret and layout gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Refuse credentials and scratch files
         run: python3 scripts/check_no_secrets.py --tree
@@ -41,6 +44,7 @@ jobs:
   classify:
     name: Classify change set
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       lean: ${{ steps.classify.outputs.lean }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -49,6 +53,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Classify changed paths
         id: classify
@@ -65,9 +70,12 @@ jobs:
     needs: [guards, classify]
     if: needs.classify.outputs.lean == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install elan
         run: |
