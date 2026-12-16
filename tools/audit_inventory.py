@@ -33,23 +33,23 @@ AXIOM_RE = re.compile(r"^\s*#print\s+axioms\b", re.MULTILINE)
 YAML_MODULE_RE = re.compile(r'^\s*-\s*"(FermixFormal/[^"]+\.lean)"\s*$', re.MULTILINE)
 
 EN_PATTERNS = {
-    "modules": re.compile(r"\b31\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b578\s+theorems?\b"),
-    "public_theorems": re.compile(r"\b517\s+public\b"),
-    "defs": re.compile(r"\b565\s+(?:`?defs?`?|definitions)\b"),
-    "print_axioms": re.compile(r"\b487\s+`?#print axioms`?"),
+    "modules": re.compile(r"\b32\s+(?:verified\s+)?(?:core\s+)?modules\b"),
+    "theorems": re.compile(r"\b587\s+theorems?\b"),
+    "public_theorems": re.compile(r"\b526\s+public\b"),
+    "defs": re.compile(r"\b568\s+(?:`?defs?`?|definitions)\b"),
+    "print_axioms": re.compile(r"\b496\s+`?#print axioms`?"),
 }
 ZH_PATTERNS = {
-    "modules": re.compile(r"31\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
-    "theorems": re.compile(r"578\s*条定理"),
-    "public_theorems": re.compile(r"517\s*条公有"),
-    "defs": re.compile(r"565\s*个定义"),
-    "print_axioms": re.compile(r"487\s*(?:条|个)?\s*`?#print axioms`?"),
+    "modules": re.compile(r"32\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
+    "theorems": re.compile(r"587\s*条定理"),
+    "public_theorems": re.compile(r"526\s*条公有"),
+    "defs": re.compile(r"568\s*个定义"),
+    "print_axioms": re.compile(r"496\s*(?:条|个)?\s*`?#print axioms`?"),
 }
 STALE_PATTERNS = {
-    "modules": re.compile(r"\b30\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b559\s+theorems?\b"),
-    "defs": re.compile(r"\b544\s+(?:`?defs?`?|definitions)\b"),
+    "modules": re.compile(r"\b31\s+(?:verified\s+)?(?:core\s+)?modules\b"),
+    "theorems": re.compile(r"\b578\s+theorems?\b"),
+    "defs": re.compile(r"\b565\s+(?:`?defs?`?|definitions)\b"),
 }
 
 
@@ -137,11 +137,11 @@ def check_docs(root: Path = ROOT) -> list[str]:
         "print_axioms": inv["print_axioms"],
     }
     canonical = {
-        "modules": 31,
-        "theorems": 578,
-        "public_theorems": 517,
-        "defs": 565,
-        "print_axioms": 487,
+        "modules": 32,
+        "theorems": 587,
+        "public_theorems": 526,
+        "defs": 568,
+        "print_axioms": 496,
     }
     if expected_raw != canonical:
         errors.append(

@@ -572,3 +572,14 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2Lowering.cpu_has_branch_confinement_and_equiv
 #print axioms FermixFormal.FCoreV2Lowering.cpu_has_simd_dispatch_equiv
 #print axioms FermixFormal.FCoreV2Lowering.unguarded_avx2_call_violates_confinement_witness
+
+-- FermixFormal.FCoreV2C23Bridge (fermix#167 Phase 2.3 end-to-end F-Core v2 -> C23 refinement & UB-freedom bridge)
+#print axioms FermixFormal.FCoreV2C23Bridge.fcore_v2_expr_wrapv_refines_c23
+#print axioms FermixFormal.FCoreV2C23Bridge.expr_v2_lowering_c23_wrapv_bridge
+#print axioms FermixFormal.FCoreV2C23Bridge.v2_load_store_c23_ub_free
+#print axioms FermixFormal.FCoreV2C23Bridge.resilient_v2_c23_abi_safe
+#print axioms FermixFormal.FCoreV2C23Bridge.simd_v2_c23_refines_ub_free
+#print axioms FermixFormal.FCoreV2C23Bridge.fcore_v2_to_c23_e2e_sound
+#print axioms FermixFormal.FCoreV2C23Bridge.unguarded_signed_overflow_without_wrapv_ub_witness
+#print axioms FermixFormal.FCoreV2C23Bridge.exposing_resilient_offsets_breaks_abi_witness
+#print axioms FermixFormal.FCoreV2C23Bridge.unaligned_raw_deref_c23_ub_witness

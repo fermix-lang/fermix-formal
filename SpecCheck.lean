@@ -2199,3 +2199,153 @@ example :
   unguarded_avx2_call_violates_confinement_witness
 
 end SpecCheck.FCoreV2Lowering
+
+/-! ## `FermixFormal.FCoreV2C23Bridge` -/
+
+namespace SpecCheck.FCoreV2C23Bridge
+
+open FermixFormal.FCoreV2
+open FermixFormal.SimdVec
+open FermixFormal.FCoreV2Lowering
+open FermixFormal.C23Refinement
+open FermixFormal.FCoreV2C23Bridge
+
+example (env : ExprEnv) (v : Word) : evalExprC23 true env (.const v) = .ok v := rfl
+example (width : Nat) :
+    v2MemWidthToC23Ops width = [.boundsAccess true true, .memcpyFixed width false true true] := rfl
+example (d : ResilientStructDef) :
+    (lowerResilientToC23 d).exposesOffsets = exposesInternalOffsets (resilientCallerLayout d) := rfl
+
+example (env : ExprEnv) (e : Expr) :
+    evalExprC23 true env e = .ok (evalExpr env e) ∧
+    evalExprC23 true env e ≠ .ub :=
+  fcore_v2_expr_wrapv_refines_c23 env e
+
+example (proven : Nat → Bool) (ts : TargetState) (e : Expr) :
+    ∃ v : Word,
+      evalTargetProg proven ts (lowerExpr e) = some { ts with evalStack := v :: ts.evalStack } ∧
+      evalExprC23 true ts.regs e = .ok v ∧
+      evalExprC23 true ts.regs e ≠ .ub :=
+  expr_v2_lowering_c23_wrapv_bridge proven ts e
+
+example (proven : Nat → Bool) (st : V2State) (stk : List Word)
+    (stOp : StoreOp) (ldOp : LoadOp) (payload : List Byte)
+    (hstProof : memProofLegal proven stOp.proofId stOp.flags = true)
+    (hlen : payload.length = stOp.width)
+    (hldProof : memProofLegal proven ldOp.proofId ldOp.flags = true)
+    (haddr : loadAddr st.env ldOp = storeAddr st.env stOp)
+    (hwidth : ldOp.width = stOp.width)
+    (hFixed : isValidFixedWidth stOp.width = true)
+    (src dst : List UInt8) (srcOff dstOff ptrAddr : Nat)
+    (frames : List StackFrameSpec) :
+    (∃ ts',
+      evalTargetProg proven (liftState st stk)
+        (lowerV2Stmt (.seq (.storeBytes stOp payload) (.loadBytes ldOp))) = some ts' ∧
+      ts'.lastBytes = payload ∧
+      ts'.evalStack = stk) ∧
+    evalC23MemcpyFixed src srcOff dst dstOff stOp.width ptrAddr false true true ≠ .ub ∧
+    (∀ op ∈ v2MemWidthToC23Ops stOp.width, C23StepSafe frames op) :=
+  v2_load_store_c23_ub_free proven st stk stOp ldOp payload
+    hstProof hlen hldProof haddr hwidth hFixed src dst srcOff dstOff ptrAddr frames
+
+example (v1 v2 : ResilientStructDef)
+    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic) (val : Word) :
+    (lowerResilientToC23 v1).exposesOffsets = false ∧
+    lowerResilientToC23 v1 = lowerResilientToC23 v2 ∧
+    (lowerResilientToC23 v1).handleContract.layout = .opaqueVwt fmx1Magic ∧
+    c23StackFrameValid (lowerResilientToC23 v1).stackFrame ∧
+    evalC23StackRead (lowerResilientToC23 v1).stackFrame true val = .ok val ∧
+    evalC23StackRead (lowerResilientToC23 v1).stackFrame true val ≠ .ub :=
+  resilient_v2_c23_abi_safe v1 v2 hm1 hm2 val
+
+example {w n : Nat} (feat : C23TargetFeatures)
+    (f : BitVec w → BitVec w → BitVec w) (a b init : SimdVec w n)
+    (hwHasAvx2 : Bool) (op : CoreArithOp) (x y : Word)
+    (src dst : List UInt8) (srcOff dstOff width ptrAddr : Nat)
+    (hWidth : isValidFixedWidth width = true) :
+    let tier := selectVectorTier feat
+    let k := tierChunkWidth tier
+    let hk := tierChunkWidth_pos tier
+    let fastFn : SimdVec w n × SimdVec w n → SimdVec w n × SimdVec w n :=
+      fun p => (evalTierSimdBinary .avx256 f p.1 p.2, p.2)
+    let scalarFn : SimdVec w n × SimdVec w n → SimdVec w n × SimdVec w n :=
+      fun p => (mapBinary f p.1 p.2, p.2)
+    let prog : CapBranchProg (SimdVec w n × SimdVec w n) :=
+      .ifCpuHasAvx2 (.avx2FastPath fastFn) (.pureScalar scalarFn)
+    tierLegalForTarget feat tier = true ∧
+    runSimdSteps hk f a b init (chunkTailSchedule n k) = mapBinary f a b ∧
+    evalGuardedSimdBinary feat f a b = mapBinary f a b ∧
+    capConfined false prog = true ∧
+    evalCapBranch hwHasAvx2 prog (a, b) = some (mapBinary f a b, b) ∧
+    evalC23Arith true op x y = .ok (evalCoreBv64 op x y) ∧
+    evalC23Arith true op x y ≠ .ub ∧
+    evalC23MemcpyFixed src srcOff dst dstOff width ptrAddr false true true ≠ .ub :=
+  simd_v2_c23_refines_ub_free feat f a b init hwHasAvx2 op x y src dst srcOff dstOff width ptrAddr hWidth
+
+example (mod : FCoreV2Module) (hMod : ModuleValid mod)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt) (e : Expr)
+    (v1 v2 : ResilientStructDef) (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    {w n : Nat} (feat : C23TargetFeatures) (f : BitVec w → BitVec w → BitVec w)
+    (a b init : SimdVec w n) (hwHasAvx2 : Bool)
+    (wit : C23Witness) (hWit : validateC23Witness wit = .ok) :
+    ModuleValid mod ∧
+    evalTargetProg proven (liftState st stk) (lowerV2Stmt s) =
+      (execV2Stmt proven st s).map (fun st' => liftState st' stk) ∧
+    (evalExprC23 true st.env e = .ok (evalExpr st.env e) ∧ evalExprC23 true st.env e ≠ .ub) ∧
+    ((lowerResilientToC23 v1).exposesOffsets = false ∧
+      lowerResilientToC23 v1 = lowerResilientToC23 v2 ∧
+      c23StackFrameValid (lowerResilientToC23 v1).stackFrame) ∧
+    (tierLegalForTarget feat (selectVectorTier feat) = true ∧
+      evalGuardedSimdBinary feat f a b = mapBinary f a b ∧
+      runSimdSteps (tierChunkWidth_pos (selectVectorTier feat)) f a b init
+        (chunkTailSchedule n (tierChunkWidth (selectVectorTier feat))) = mapBinary f a b ∧
+      evalCapBranch hwHasAvx2
+        (.ifCpuHasAvx2
+          (.avx2FastPath (fun p : SimdVec w n × SimdVec w n =>
+            (evalTierSimdBinary .avx256 f p.1 p.2, p.2)))
+          (.pureScalar (fun p : SimdVec w n × SimdVec w n =>
+            (mapBinary f p.1 p.2, p.2)))) (a, b) = some (mapBinary f a b, b)) ∧
+    ("-std=c23" ∈ wit.compilerFlags ∧
+      "-fwrapv" ∈ wit.compilerFlags ∧
+      ∀ fn ∈ wit.functions, c23FunctionValid fn) :=
+  fcore_v2_to_c23_e2e_sound mod hMod proven st stk s e v1 v2 hm1 hm2 feat f a b init hwHasAvx2 wit hWit
+
+example :
+    let e : Expr := .binop .add (.const 0x7FFFFFFFFFFFFFFF#64) (.const 1#64)
+    let env : ExprEnv := fun _ => 0#64
+    evalExprC23 false env e = .ub ∧
+    evalExprC23 true env e = .ok (evalExpr env e) ∧
+    evalExpr env e = 0x8000000000000000#64 :=
+  unguarded_signed_overflow_without_wrapv_ub_witness
+
+example :
+    let v1 : ResilientStructDef := { vwtMagic := fmx1Magic, privateFields := [⟨0, 4, 4⟩] }
+    let v2 : ResilientStructDef := { vwtMagic := fmx1Magic, privateFields := [⟨0, 8, 8⟩, ⟨1, 4, 4⟩] }
+    let badLay1 := buildFrozenLayout v1.privateFields
+    let badLay2 := buildFrozenLayout v2.privateFields
+    exposesInternalOffsets badLay1 = true ∧
+    badLay1 ≠ badLay2 ∧
+    (lowerResilientToC23 v1).exposesOffsets = false ∧
+    lowerResilientToC23 v1 = lowerResilientToC23 v2 :=
+  exposing_resilient_offsets_breaks_abi_witness
+
+example :
+    let src : List UInt8 := [1, 2, 3, 4]
+    let dst : List UInt8 := [0, 0, 0, 0]
+    let badWit : C23Witness := {
+      source := "v2_simd.fmx",
+      compilerFlags := ["-std=c23"],
+      functions := [{
+        name := "v2_add", wrapvEnabled := true,
+        stackFrames := [],
+        ops := [.arithWrapv "add_i64" "(a + b)" true],
+        rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+        uninitReadCount := 0, danglingEscapeCount := 0
+      }]
+    }
+    evalC23MemcpyFixed src 0 dst 0 4 3 true true true = .ub ∧
+    evalC23MemcpyFixed src 0 dst 0 4 3 false true true = .ok [1, 2, 3, 4] ∧
+    validateC23Witness badWit = .invalid .missingWrapvFlag :=
+  unaligned_raw_deref_c23_ub_witness
+
+end SpecCheck.FCoreV2C23Bridge
