@@ -1,12 +1,34 @@
-# `fermix1 emit-lean` Proof-Obligation Export Contract (`fmx-lean-v1`)
+# `fermix1 emit-lean` & Implementation Bridge Contract (`fmx-lean-v1` & `fmx-lean-v2`)
 
-This document specifies the minimal, zero-external-dependency `.lean` proof-obligation format emitted by `fermix1 emit-lean` when a `static requires` contract evaluates to `ContractVerdict.unknown` in Fermix's `BitVec 64` interval domain (aligned with [FermixFormal/EmitLean.lean](../FermixFormal/EmitLean.lean) and `fermix#34` G7).
+This document specifies the two zero-external-dependency Lean 4 export contracts maintained for
+`fermix v1.0.0-beta.1` / `ABI 1.0.0-beta.1` (`FMX1`):
+
+- **`fmx-lean-v1`** — standalone `.lean` proof-obligation export emitted by `fermix1 emit-lean` when a
+  `static requires` contract evaluates to `ContractVerdict.unknown` in Fermix's `BitVec 64` interval
+  domain (aligned with [FermixFormal/EmitLean.lean](../FermixFormal/EmitLean.lean) and `fermix#34` G7).
+- **`fmx-lean-v2`** — implementation-level 1-to-1 functional extraction bridge that translates
+  freestanding pure-Fermix (`--profile=verify`, `@no_recursion`) code directly into an executable,
+  formally verifiable Lean 4 model synced via [bridge/fmx_to_lean.py](../bridge/fmx_to_lean.py) and
+  cross-checked by [bridge/verify_bridge.py](../bridge/verify_bridge.py) (aligned with
+  [FermixFormal/CapKernelBridge.lean](../FermixFormal/CapKernelBridge.lean)).
 
 ## 1. Design Principles
 
-1. **Zero external dependencies**: Emitted `.lean` files MUST NOT `import` Mathlib, `FermixFormal`, or any external package. They rely exclusively on the Lean 4 standard library (`BitVec 64`, `Int`, `omega`, `grind`, `decide`).
-2. **Pure-kernel verification**: Discharged obligation files MUST contain zero `sorry`, zero `admit`, zero `native_decide`, and zero custom `axiom` declarations, with axioms strictly within `{propext, Quot.sound, Classical.choice}`.
-3. **Soundness bridge**: As proved in `FermixFormal.EmitLean.emit_lean_discharge_sound`, proving the exported obligation theorem implies that the concrete `static requires` comparison holds for every runtime `BitVec 64` valuation matching the compiler's interval hypotheses.
+1. **Zero external dependencies**: Emitted `.lean` files MUST NOT `import` Mathlib or any external
+   package. `fmx-lean-v1` obligation files MUST contain zero `import` statements and rely exclusively
+   on the Lean 4 standard library (`BitVec 64`, `Int`, `omega`, `grind`, `decide`). `fmx-lean-v2`
+   extracted blocks live inside zero-dependency `FermixFormal/*` modules using only Lean 4 core
+   types (`UInt8`, `UInt32`, `UInt64`, `Array`, `Option`, `Nat`).
+2. **Pure-kernel verification**: Discharged obligation files and extracted bridge modules MUST
+   contain zero `sorry`, zero `admit`, zero `native_decide`, and zero custom `axiom` declarations,
+   with axioms strictly within `{propext, Quot.sound, Classical.choice}`.
+3. **Soundness & implementation fidelity**:
+   - Under `fmx-lean-v1`, as proved in `FermixFormal.EmitLean.emit_lean_discharge_sound`, proving the
+     exported obligation theorem implies that the concrete `static requires` comparison holds for
+     every runtime `BitVec 64` valuation matching the compiler's interval hypotheses.
+   - Under `fmx-lean-v2`, theorems are proved directly on the mechanically extracted executable Lean 4
+     definitions (zero hand-transcribed abstraction gap), guarded by CI drift checks (`--check`)
+     and a 20,000-vector Lean 4 ↔ C99 differential oracle.
 
 ## 2. Canonical Standalone `.lean` Template (`fmx-lean-v1`)
 
@@ -35,9 +57,10 @@ theorem obligation_0
 end FermixObligation
 ```
 
-## 3. Standalone Verification
+## 3. Standalone Verification (`fmx-lean-v1`)
 
-Any emitted and discharged `.lean` file can be verified directly with Lean 4 and [scripts/verify_emitted_lean.py](../scripts/verify_emitted_lean.py):
+Any emitted and discharged `fmx-lean-v1` `.lean` file can be verified directly with Lean 4 and
+[scripts/verify_emitted_lean.py](../scripts/verify_emitted_lean.py):
 
 ```bash
 python3 scripts/verify_emitted_lean.py path/to/obligation_0.lean
@@ -49,3 +72,61 @@ The verifier enforces:
 - Zero `sorry`, `admit`, `native_decide`, or custom `axiom` tokens outside comments;
 - Clean compilation under `lean -D warningAsError=true`;
 - Every `#print axioms` output stays within `{propext, Quot.sound, Classical.choice}`.
+
+## 4. Implementation-Level Functional Extraction Contract (`fmx-lean-v2`)
+
+`fmx-lean-v2` extends proof export from isolated `static requires` obligations to direct 1-to-1
+functional extraction of pure-Fermix (`--profile=verify`, `@no_recursion`, zero `raw`, zero heap)
+kernel modules into executable Lean 4 definitions.
+
+### 4.1 Extraction Markers & Sync Protocol
+
+Target Lean 4 modules embed the mechanically extracted block between exact delimiter comments
+maintained by [bridge/fmx_to_lean.py](../bridge/fmx_to_lean.py):
+
+```lean
+-- BEGIN EXTRACTED (bridge/fmx_to_lean.py --sync)
+...
+-- END EXTRACTED (bridge/fmx_to_lean.py --sync)
+```
+
+Everything inside the markers is overwritten deterministically by `--sync` and checked for exact
+byte-for-byte equality by `--check`. Security and safety theorems live below `-- END EXTRACTED` in
+the same namespace and operate directly on the extracted `def`s.
+
+### 4.2 Supported Pure-Fermix → Lean 4 Schema Mapping
+
+| Fermix construct (`--profile=verify`) | Extracted Lean 4 representation (`fmx-lean-v2`) |
+| :--- | :--- |
+| `u8`, `u32`, `u64` | `UInt8`, `UInt32`, `UInt64` |
+| `[u8]`, `[u32]` | `Array UInt8`, `Array UInt32` |
+| `pub enum E { V0, V1, ... }` | `inductive E` (`deriving DecidableEq, Repr, BEq`), `Inhabited E`, and `E.toNat : E → Nat` |
+| `pub frozen struct S { f : T, ... }` | `structure S` (`deriving DecidableEq, Repr, BEq`) and `Inhabited S` |
+| `@no_recursion export "C" fn f(...) -> R` | Total pure `def f (...) : R := ...` |
+| `@checked_mul.[u32](a, b, inout v)` / `@checked_add.[u32](a, b, inout v)` | `match checkedMulU32 a b with` / `match checkedAddU32 a b with` (`Option UInt32`) |
+| `var x: T = @zeroed()` | `let x : T := default` |
+| `s.len as u32`, `s[i]`, `&` | `(UInt32.ofNat s.size)`, `(s.getD (i).toNat 0)`, `&&&` |
+| `v.field = rhs` | `let v := { v with field := rhs }` |
+| `if cond { ... }` / `match scrut { Pat => { ... } }` | Pure Lean `if ... then ... else ...` / `match ... with` |
+
+### 4.3 Reference Bridge & Verification Gate (`fmx-lean-v2`)
+
+The canonical `fmx-lean-v2` reference pair in this repository is
+[bridge/cap_kernel.fmx](../bridge/cap_kernel.fmx) ↔
+[FermixFormal/CapKernelBridge.lean](../FermixFormal/CapKernelBridge.lean), which proves
+`cap_attenuate_monotonic`, `cap_verify_mul_overflow_safe`, `cap_verify_ok_sound`, and
+`cap_derive_no_escalation` directly on the extracted `CapTable` functions.
+
+Verify an `fmx-lean-v2` bridge with:
+
+```bash
+# 1. Fail if the Lean 4 extracted block drifted from the .fmx implementation
+python3 bridge/fmx_to_lean.py bridge/cap_kernel.fmx --check FermixFormal/CapKernelBridge.lean
+
+# 2. Run the 20,000-vector adversarial Lean 4 oracle (pass --fermix1 /path/to/fermix1 for C99 diff)
+python3 bridge/verify_bridge.py
+
+# 3. Verify theorems under Lean 4's pure kernel and axiom audit
+lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
+python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+```
