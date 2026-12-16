@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (30 modules, 559 theorems — 500 public / 59 private helpers — / 544 defs, 470 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (31 modules, 578 theorems — 517 public / 61 private helpers — / 565 defs, 487 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -75,6 +75,7 @@ Verification layers in CI:
 | [FermixFormal/BackendTV.lean](FermixFormal/BackendTV.lean) | Experimental Native Backend Translation Validation (`BitVec 64`, spill-slot semantics, RTL lowering, peepholes & leaf frame-pointer omission, `fermix#121`, ADR-F04) | `lower_rtl_to_mach_sound`, `regalloc_injective_sound`, `leaf_omit_fp_sound`, `mach_spill_reload_elim_sound`, `lea_rr_fusion_sound`, `lea_ri_fusion_sound`, `rtl_const_fold_*`, `rtl_alg_*`, `rtl_dce_pure_def`, `rtl_strength_reduce_shl` |
 | [FermixFormal/FCoreV2.lean](FermixFormal/FCoreV2.lean) | F-Core v2 Canonical Four-Table Schema, `LAYOUT_OPAQUE_VWT` Invariance, Explicit `Expr`/`Load`/`Store` Semantics & `E6002` SIMD ABI Boundary (`fermix#167`) | `opaque_vwt_hides_internal_offsets`, `resilient_layout_evolution_preserves_handle`, `frozen_layout_fields_disjoint_and_aligned`, `fcore_v2_expr_eval_deterministic`, `fcore_v2_load_store_sound`, `simd_byval_abi_rejected_e6002` |
 | [FermixFormal/SimdVec.lean](FermixFormal/SimdVec.lean) | Radix-Agnostic `Simd[T, N]` (`Fin n → BitVec w`), Power-of-Two Chunk + Scalar-Tail Lowering & `@cpu_has(Avx2)` Capability Discharge (`fermix#167`) | `pow2_chunk_plus_tail_partition`, `chunk_tail_map_equiv`, `chunk_tail_core_ops_equiv`, `non_pow2_vec3_k4_witness`, `non_pow2_vec5_k4_witness`, `non_pow2_vec9_k8_witness`, `non_pow2_vec27_k8_witness`, `cpu_has_cap_discharge_sound`, `if_cpu_has_avx2_discharges_then_branch` |
+| [FermixFormal/FCoreV2Lowering.lean](FermixFormal/FCoreV2Lowering.lean) | F-Core v2 Explicit `Expr`/`Load`/`Store` → C23/N1 Lowering, Guarded `vector_size` (`__SSE2__`/`__AVX__`) vs Scalar Fallback & `@cpu_has(Avx2)` Branch Soundness (`fermix#167` Phase 2.2) | `lowerExpr_sound`, `lowerV2Stmt_sound`, `lower_store_load_roundtrip`, `lower_non_aliasing_store_load_preserves`, `simd_multistep_chunk_tail_equiv`, `selectVectorTier_legal`, `guarded_vector_size_equiv_scalar`, `guarded_vector_size_target_independent`, `cap_confined_implies_no_trap`, `cpu_has_branch_confinement_and_equiv`, `cpu_has_simd_dispatch_equiv`, counterexamples `unguarded_vector_size_mismatch_witness` & `unguarded_avx2_call_violates_confinement_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

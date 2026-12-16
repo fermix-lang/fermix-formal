@@ -553,3 +553,22 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.SimdVec.cpu_has_cap_discharge_sound
 #print axioms FermixFormal.SimdVec.if_cpu_has_avx2_discharges_then_branch
 #print axioms FermixFormal.SimdVec.else_branch_avx2_not_discharged_witness
+
+-- FermixFormal.FCoreV2Lowering (fermix#167 F-Core v2 lowering, guarded vector_size vs scalar, @cpu_has branch soundness)
+#print axioms FermixFormal.FCoreV2Lowering.evalTargetProg_append
+#print axioms FermixFormal.FCoreV2Lowering.lowerExpr_sound
+#print axioms FermixFormal.FCoreV2Lowering.lowerV2Stmt_sound
+#print axioms FermixFormal.FCoreV2Lowering.lower_store_load_roundtrip
+#print axioms FermixFormal.FCoreV2Lowering.lower_non_aliasing_store_load_preserves
+#print axioms FermixFormal.FCoreV2Lowering.simd_multistep_chunk_tail_equiv
+#print axioms FermixFormal.FCoreV2Lowering.simd_multistep_non_pow2_witness
+#print axioms FermixFormal.FCoreV2Lowering.tierChunkWidth_pos
+#print axioms FermixFormal.FCoreV2Lowering.selectVectorTier_legal
+#print axioms FermixFormal.FCoreV2Lowering.guarded_vector_size_equiv_scalar
+#print axioms FermixFormal.FCoreV2Lowering.guarded_vector_size_target_independent
+#print axioms FermixFormal.FCoreV2Lowering.unguarded_vector_size_mismatch_witness
+#print axioms FermixFormal.FCoreV2Lowering.evalCapBranch_true_isSome
+#print axioms FermixFormal.FCoreV2Lowering.cap_confined_implies_no_trap
+#print axioms FermixFormal.FCoreV2Lowering.cpu_has_branch_confinement_and_equiv
+#print axioms FermixFormal.FCoreV2Lowering.cpu_has_simd_dispatch_equiv
+#print axioms FermixFormal.FCoreV2Lowering.unguarded_avx2_call_violates_confinement_witness
