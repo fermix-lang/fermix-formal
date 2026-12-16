@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 32 verified modules under `FermixFormal/` (587 theorems — 526 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 568 `def` declarations, and 496 `#print axioms` audit entries,
+    Spans 35 verified modules under `FermixFormal/` (642 theorems — 578 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 605 `def` declarations, and 548 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -27,7 +27,11 @@ project:
     (`FCoreV2`), radix-agnostic `Simd[T, N]` chunk+tail lowering & `@cpu_has(Avx2)` discharge
     (`SimdVec`), F-Core v2 explicit `Expr`/`Load`/`Store` lowering, guarded `vector_size`
     vs scalar fallback equivalence, and `@cpu_has(Avx2)` branch soundness (`FCoreV2Lowering`),
-    and the end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement & UB-freedom bridge (`FCoreV2C23Bridge`).
+    the end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement & UB-freedom bridge (`FCoreV2C23Bridge`),
+    N1/N4 native x86_64 stack/register/allocation/branch lowering invariants (`NativeX86Lowering`),
+    maximal power-of-two chunk + scalar-tail `Simd[T, N]` equivalence with complete `E6002` ABI rejection
+    (`SimdPow2TailEquiv`), and X25519 constant-time `cswap` plus static-pool interval-tree invariants
+    (`WheelInvariants`).
   authors:
     - name: "Su MingKai"
       github: "3y3y3y-huaiji"
@@ -69,6 +73,9 @@ project:
     - "FermixFormal/SimdVec.lean"
     - "FermixFormal/FCoreV2Lowering.lean"
     - "FermixFormal/FCoreV2C23Bridge.lean"
+    - "FermixFormal/NativeX86Lowering.lean"
+    - "FermixFormal/SimdPow2TailEquiv.lean"
+    - "FermixFormal/WheelInvariants.lean"
     - "FermixFormal/Basic.lean"
   responsible_maintainers:
     - name: "Su MingKai"
@@ -89,9 +96,9 @@ related_formalizations: []
 
 status:
   scope: >-
-    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 32 verified modules
-    (587 theorems — 526 public, including 33 comparator exports — 568 `def` declarations,
-    496 `#print axioms` audit entries): Core-Fermix structural
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 35 verified modules
+    (642 theorems — 578 public, including 33 comparator exports — 605 `def` declarations,
+    548 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -114,6 +121,12 @@ status:
     `vector_size` (`__SSE2__`/`__AVX__`) vs scalar fallback equivalence & runtime `@cpu_has(Avx2)`
     branch soundness (`FCoreV2Lowering`), end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement,
     `LAYOUT_OPAQUE_VWT` ABI bridge & `Simd[T, N]` UB-freedom (`FCoreV2C23Bridge`),
+    N1/N4 native x86_64 stack alignment, callee-saved register restoration, live-interval
+    allocation conflict freedom, and F-Core v2 arithmetic/branch lowering preservation
+    (`NativeX86Lowering`), maximal power-of-two chunk + scalar-tail `Simd[T, N]` equivalence
+    and complete `E6002` ABI boundary rejection (`SimdPow2TailEquiv`), X25519 constant-time
+    `cswap` algebraic identity/involution and static-pool interval-tree `max_end` upper bounds
+    with sound/complete pruned queries (`WheelInvariants`),
     and machine-checked counterexample witnesses corresponding to historical compiler gaps.
     Not yet formalized (tracked on roadmap): full interprocedural MIR-to-C23 compilation correctness,
     dynamic array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
@@ -140,14 +153,16 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1")
-    across 32 verified modules (587 theorems — 526 public — 568 `def` declarations, 496 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 35 verified modules (642 theorems — 578 public — 605 `def` declarations, 548 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
     `fmx-lean-v1`/`fmx-lean-v2` proof & extraction bridges, `fmx-tv-v1`/`v2`/`v3` translation
     validation, F-Core v2 four-table operational semantics, radix-agnostic `Simd[T, N]` lowering,
     F-Core v2 explicit `Expr`/`Load`/`Store` lowering with guarded `vector_size` & `@cpu_has(Avx2)` branch soundness,
-    and end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement & UB-freedom).
+    end-to-end F-Core v2 → restricted C23 `-fwrapv` refinement & UB-freedom, N1/N4 native x86_64
+    stack/register/lowering invariants, maximal pow2 chunk+tail `Simd[T, N]` equivalence with complete
+    `E6002` rejection, and X25519 constant-time `cswap` / static-pool interval-tree invariants).
     Divergences between the idealized sound rules and compiler implementations are
     explicitly formalized as counterexample witnesses and tracked in `docs/ROADMAP.md` and
     `fermix-lang/fermix`.
@@ -413,3 +428,33 @@ alignment:
       module: "FermixFormal.FCoreV2C23Bridge"
       status: "proved"
       note: "Closes the formal loop across ModuleValid, Expr/Load/Store lowering, -fwrapv refinement, LAYOUT_OPAQUE_VWT resilient ABI, SimdVec guarded/@cpu_has dispatch, and C23Witness validation."
+    - source: "N1/N4 SysV AMD64 16-byte stack alignment & callee-saved restoration"
+      lean: "FermixFormal.NativeX86Lowering.prologue_preserves_16b_alignment"
+      module: "FermixFormal.NativeX86Lowering"
+      status: "proved"
+      note: "SysV prologue from RSP ≡ 8 (mod 16) yields RSP ≡ 0 (mod 16); callee-saved restores exactly while caller-saved is preserved."
+    - source: "N1/N4 live-interval allocation conflict freedom & F-Core v2 arithmetic/branch lowering"
+      lean: "FermixFormal.NativeX86Lowering.live_interval_allocation_disjoint_at"
+      module: "FermixFormal.NativeX86Lowering"
+      status: "proved"
+      note: "Non-overlapping same-register intervals never conflict at any program point; lowered arithmetic and branches preserve evalExpr/evalCond."
+    - source: "fermix#167 arbitrary-width Simd[T, N] maximal pow2 chunk + scalar tail equivalence"
+      lean: "FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_binary_equiv"
+      module: "FermixFormal.SimdPow2TailEquiv"
+      status: "proved"
+      note: "Largest legal pow2 block + scalar tail equals the element-wise scalar loop for all 1 ≤ N ≤ 64, including 3, 5, 7, 13, 31."
+    - source: "E6002 complete rejection of by-value Simd[T, N] across export \"C\" / resilient struct boundaries"
+      lean: "FermixFormal.SimdPow2TailEquiv.e6002_fn_abi_iff_violation"
+      module: "FermixFormal.SimdPow2TailEquiv"
+      status: "proved"
+      note: "checkFnSimdAbi returns err E6002 iff a by-value SIMD return/param violates an export/extern C boundary; resilient fields match iff too."
+    - source: "fermix-wheels X25519 constant-time cswap branch-free algebra & involution"
+      lean: "FermixFormal.WheelInvariants.cswap_involution"
+      module: "FermixFormal.WheelInvariants"
+      status: "proved"
+      note: "Masked cswap is identity for bit=0, exact swap for bit=1, and involution for every bit."
+    - source: "fermix-wheels static node-pool interval tree max_end upper bound & pruned query soundness/completeness"
+      lean: "FermixFormal.WheelInvariants.query_sound_and_complete"
+      module: "FermixFormal.WheelInvariants"
+      status: "proved"
+      note: "maxEnd bounds every reachable interval end; pruning at maxEnd ≤ q.lo is sound and complete for overlap queries."

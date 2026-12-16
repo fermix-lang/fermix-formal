@@ -29,6 +29,9 @@ import FermixFormal.FCoreV2
 import FermixFormal.SimdVec
 import FermixFormal.FCoreV2Lowering
 import FermixFormal.FCoreV2C23Bridge
+import FermixFormal.NativeX86Lowering
+import FermixFormal.SimdPow2TailEquiv
+import FermixFormal.WheelInvariants
 import FermixFormal.Basic
 
 /-!

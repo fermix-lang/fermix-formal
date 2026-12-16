@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（32 个模块、587 条定理（526 条公有 / 61 条私有辅助）/ 568 个定义、496 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
+## 已验证的核心形式化模块（35 个模块、642 条定理（578 条公有 / 64 条私有辅助）/ 605 个定义、548 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -70,6 +70,9 @@
 | [FermixFormal/SimdVec.lean](FermixFormal/SimdVec.lean) | 基数无关 `Simd[T, N]`（`Fin n → BitVec w`）、2 的幂分块 + 标量尾部降级等价性与 `@cpu_has(Avx2)` 能力消解（`fermix#167`） | `pow2_chunk_plus_tail_partition`、`chunk_tail_map_equiv`、`chunk_tail_core_ops_equiv`、`non_pow2_vec3_k4_witness`、`non_pow2_vec5_k4_witness`、`non_pow2_vec9_k8_witness`、`non_pow2_vec27_k8_witness`、`cpu_has_cap_discharge_sound`、`if_cpu_has_avx2_discharges_then_branch` |
 | [FermixFormal/FCoreV2Lowering.lean](FermixFormal/FCoreV2Lowering.lean) | F-Core v2 显式 `Expr`/`Load`/`Store` → C23/N1 降级健全性、受保护 `vector_size`（`__SSE2__`/`__AVX__`）与标量回退等价性及运行时 `@cpu_has(Avx2)` 分支能力消解（`fermix#167` Phase 2.2） | `lowerExpr_sound`、`lowerV2Stmt_sound`、`lower_store_load_roundtrip`、`lower_non_aliasing_store_load_preserves`、`simd_multistep_chunk_tail_equiv`、`selectVectorTier_legal`、`guarded_vector_size_equiv_scalar`、`guarded_vector_size_target_independent`、`cap_confined_implies_no_trap`、`cpu_has_branch_confinement_and_equiv`、`cpu_has_simd_dispatch_equiv`、反例 `unguarded_vector_size_mismatch_witness` 与 `unguarded_avx2_call_violates_confinement_witness` |
 | [FermixFormal/FCoreV2C23Bridge.lean](FermixFormal/FCoreV2C23Bridge.lean) | 端到端 F-Core v2 → 受限 C23 `-fwrapv` 语义精化、`LAYOUT_OPAQUE_VWT` ABI 桥接与 `Simd[T, N]` 无 UB 证明（`fermix#167` Phase 2.3） | `fcore_v2_expr_wrapv_refines_c23`、`expr_v2_lowering_c23_wrapv_bridge`、`v2_load_store_c23_ub_free`、`resilient_v2_c23_abi_safe`、`simd_v2_c23_refines_ub_free`、`fcore_v2_to_c23_e2e_sound`、反例 `unguarded_signed_overflow_without_wrapv_ub_witness`、`exposing_resilient_offsets_breaks_abi_witness` 与 `unaligned_raw_deref_c23_ub_witness` |
+| [FermixFormal/NativeX86Lowering.lean](FermixFormal/NativeX86Lowering.lean) | N1/N4 原生 x86_64 后端不变量：SysV 16 字节栈帧对齐、被调用者保存寄存器恢复、活跃区间分配与 F-Core v2 降级 | `frameBytes_mod16`、`prologue_preserves_16b_alignment`、`prologue_epilogue_rsp_roundtrip`、`callee_saved_restore`、`caller_saved_preserved`、`live_interval_allocation_disjoint_at`、`compileExpr_preserves`、`compileCond_branch_equiv` |
+| [FermixFormal/SimdPow2TailEquiv.lean](FermixFormal/SimdPow2TailEquiv.lean) | 最大 2 次幂向量分块 + 标量尾 `Simd[T, N]` 等价性（`1 ≤ N ≤ 64`）与完备 `E6002` ABI 边界拒绝 | `maxPow2BlockWidth_legal`、`maxPow2BlockWidth_pos_and_le`、`maxPow2BlockWidth_greatest`、`max_pow2_chunk_tail_unary_equiv`、`max_pow2_chunk_tail_binary_equiv`、`max_pow2_chunk_tail_core_ops_equiv`、`non_pow2_max_chunk_count_witness`、`max_pow2_vec7_witness`、`max_pow2_vec31_witness`、`e6002_fn_abi_iff_violation`、`e6002_resilient_field_iff_violation`、`e6002_ok_implies_no_violation`、`e6002_complete_boundary_witness` |
+| [FermixFormal/WheelInvariants.lean](FermixFormal/WheelInvariants.lean) | X25519 恒定时间无分支 `cswap` 代数与静态节点池区间树 `max_end` 不变量 | `bitMask_false`、`bitMask_true`、`cswap_zero_identity`、`cswap_one_swap`、`cswap_involution`、`subtree_max_end_upper_bound`、`reachable_interval_hi_le_maxEnd`、`pruned_subtree_no_overlap`、`query_sound`、`query_complete`、`query_sound_and_complete`、`interval_pool_concrete_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---
