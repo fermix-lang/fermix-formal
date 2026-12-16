@@ -27,6 +27,7 @@ import FermixFormal.SourceCrossCheck
 import FermixFormal.BackendTV
 import FermixFormal.FCoreV2
 import FermixFormal.SimdVec
+import FermixFormal.FCoreV2Lowering
 import FermixFormal.Basic
 
 /-!

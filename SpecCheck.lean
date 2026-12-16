@@ -2108,3 +2108,94 @@ example (thenBr elseBr : SimdStmt) (helse : requiresAvx2 elseBr = false) :
   if_cpu_has_avx2_discharges_then_branch thenBr elseBr helse
 
 end SpecCheck.SimdVec
+
+/-! ## `FermixFormal.FCoreV2Lowering` -/
+
+namespace SpecCheck.FCoreV2Lowering
+
+open FermixFormal.FCoreV2
+open FermixFormal.SimdVec
+open FermixFormal.FCoreV2Lowering
+
+example (proven : Nat → Bool) (ts : TargetState) (e : Expr) :
+    evalTargetProg proven ts (lowerExpr e) =
+      some { ts with evalStack := evalExpr ts.regs e :: ts.evalStack } :=
+  lowerExpr_sound proven ts e
+
+example (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt) :
+    evalTargetProg proven (liftState st stk) (lowerV2Stmt s) =
+      (execV2Stmt proven st s).map (fun st' => liftState st' stk) :=
+  lowerV2Stmt_sound proven st stk s
+
+example (proven : Nat → Bool) (st : V2State) (stk : List Word)
+    (stOp : StoreOp) (ldOther : LoadOp) (payload : List Byte)
+    (hstProof : memProofLegal proven stOp.proofId stOp.flags = true)
+    (hlen : payload.length = stOp.width)
+    (hldOtherProof : memProofLegal proven ldOther.proofId ldOther.flags = true)
+    (hdisj : ByteIntervalsDisjoint (loadAddr st.env ldOther) ldOther.width
+      (storeAddr st.env stOp) stOp.width) :
+    ∃ tsAfter tsBefore,
+      evalTargetProg proven (liftState st stk)
+        (lowerV2Stmt (.seq (.storeBytes stOp payload) (.loadBytes ldOther))) = some tsAfter ∧
+      evalTargetProg proven (liftState st stk)
+        (lowerV2Stmt (.loadBytes ldOther)) = some tsBefore ∧
+      tsAfter.lastBytes = tsBefore.lastBytes :=
+  lower_non_aliasing_store_load_preserves proven st stk stOp ldOther payload
+    hstProof hlen hldOtherProof hdisj
+
+example {w n k : Nat} (hk : 0 < k)
+    (f : BitVec w → BitVec w → BitVec w) (a b init : SimdVec w n) :
+    runSimdSteps hk f a b init (chunkTailSchedule n k) = mapBinary f a b ∧
+    runSimdSteps hk f a b init (chunkTailSchedule n k) =
+      reassembleFromChunkTail hk
+        (chunkTailMapBinary f (lowerToChunkTail hk a) (lowerToChunkTail hk b)) :=
+  simd_multistep_chunk_tail_equiv hk f a b init
+
+example {w n : Nat} (feat : C23TargetFeatures)
+    (f : BitVec w → BitVec w → BitVec w) (a b : SimdVec w n) :
+    evalGuardedSimdBinary feat f a b = mapBinary f a b ∧
+    evalGuardedSimdBinary feat f a b = evalGuardedSimdBinary scalarOnlyTarget f a b :=
+  guarded_vector_size_equiv_scalar feat f a b
+
+example (feat : C23TargetFeatures) :
+    tierLegalForTarget feat (selectVectorTier feat) = true :=
+  selectVectorTier_legal feat
+
+example {α : Type} (p : CapBranchProg α)
+    (callerHasAvx2 hwHasAvx2 : Bool)
+    (hconf : capConfined callerHasAvx2 p = true)
+    (hhw : callerHasAvx2 = true → hwHasAvx2 = true) (x : α) :
+    (evalCapBranch hwHasAvx2 p x).isSome = true :=
+  cap_confined_implies_no_trap p callerHasAvx2 hwHasAvx2 hconf hhw x
+
+example {α : Type} (fastFn scalarFn : α → α)
+    (hrefine : ∀ x, fastFn x = scalarFn x) :
+    let p : CapBranchProg α := .ifCpuHasAvx2 (.avx2FastPath fastFn) (.pureScalar scalarFn)
+    capConfined false p = true ∧
+    ∀ (hwHasAvx2 : Bool) (x : α), evalCapBranch hwHasAvx2 p x = some (scalarFn x) :=
+  cpu_has_branch_confinement_and_equiv fastFn scalarFn hrefine
+
+example {w n : Nat} (f : BitVec w → BitVec w → BitVec w) :
+    let fastFn : SimdVec w n × SimdVec w n → SimdVec w n × SimdVec w n :=
+      fun p => (evalTierSimdBinary .avx256 f p.1 p.2, p.2)
+    let scalarFn : SimdVec w n × SimdVec w n → SimdVec w n × SimdVec w n :=
+      fun p => (mapBinary f p.1 p.2, p.2)
+    let prog : CapBranchProg (SimdVec w n × SimdVec w n) :=
+      .ifCpuHasAvx2 (.avx2FastPath fastFn) (.pureScalar scalarFn)
+    capConfined false prog = true ∧
+    ∀ (hwHasAvx2 : Bool) (a b : SimdVec w n),
+      evalCapBranch hwHasAvx2 prog (a, b) = some (mapBinary f a b, b) :=
+  cpu_has_simd_dispatch_equiv f
+
+example :
+    let unguarded : CapBranchProg (BitVec 64) := .avx2FastPath (fun x => x + 1#64)
+    let guarded : CapBranchProg (BitVec 64) :=
+      .ifCpuHasAvx2 (.avx2FastPath (fun x => x + 1#64)) (.pureScalar (fun x => x + 1#64))
+    capConfined false unguarded = false ∧
+    evalCapBranch false unguarded 41#64 = none ∧
+    capConfined false guarded = true ∧
+    evalCapBranch false guarded 41#64 = some 42#64 ∧
+    evalCapBranch true guarded 41#64 = some 42#64 :=
+  unguarded_avx2_call_violates_confinement_witness
+
+end SpecCheck.FCoreV2Lowering
