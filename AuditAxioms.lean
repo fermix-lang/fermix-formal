@@ -583,3 +583,61 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2C23Bridge.unguarded_signed_overflow_without_wrapv_ub_witness
 #print axioms FermixFormal.FCoreV2C23Bridge.exposing_resilient_offsets_breaks_abi_witness
 #print axioms FermixFormal.FCoreV2C23Bridge.unaligned_raw_deref_c23_ub_witness
+
+-- FermixFormal.NativeX86Lowering (N1/N4 native x86_64 stack/reg/arith/branch lowering invariants)
+#print axioms FermixFormal.NativeX86Lowering.alignUp16_ge
+#print axioms FermixFormal.NativeX86Lowering.alignUp16_mod
+#print axioms FermixFormal.NativeX86Lowering.frameBytes_mod16
+#print axioms FermixFormal.NativeX86Lowering.prologue_preserves_16b_alignment
+#print axioms FermixFormal.NativeX86Lowering.prologue_epilogue_rsp_roundtrip
+#print axioms FermixFormal.NativeX86Lowering.sysv_prologue_concrete_witness
+#print axioms FermixFormal.NativeX86Lowering.callee_saved_restore
+#print axioms FermixFormal.NativeX86Lowering.caller_saved_preserved
+#print axioms FermixFormal.NativeX86Lowering.callee_saved_concrete_witness
+#print axioms FermixFormal.NativeX86Lowering.live_interval_allocation_disjoint
+#print axioms FermixFormal.NativeX86Lowering.live_interval_allocation_disjoint_at
+#print axioms FermixFormal.NativeX86Lowering.pairwise_nonoverlap_constant_alloc
+#print axioms FermixFormal.NativeX86Lowering.interval_allocation_concrete_witness
+#print axioms FermixFormal.NativeX86Lowering.execProg_append
+#print axioms FermixFormal.NativeX86Lowering.compileExpr_preserves
+#print axioms FermixFormal.NativeX86Lowering.compileCond_branch_equiv
+#print axioms FermixFormal.NativeX86Lowering.x64_expr_lowering_concrete_witness
+
+-- FermixFormal.SimdPow2TailEquiv (maximal pow2 chunk + scalar tail equivalence and complete E6002)
+#print axioms FermixFormal.SimdPow2TailEquiv.maxPow2BlockWidth_legal
+#print axioms FermixFormal.SimdPow2TailEquiv.maxPow2BlockWidth_pos_and_le
+#print axioms FermixFormal.SimdPow2TailEquiv.maxPow2BlockWidth_greatest
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_split_conserves_lanes
+#print axioms FermixFormal.SimdPow2TailEquiv.scalarLoopUnary_eq_mapUnary
+#print axioms FermixFormal.SimdPow2TailEquiv.scalarLoopBinary_eq_mapBinary
+#print axioms FermixFormal.SimdPow2TailEquiv.scalarListLoopUnary_eq_map
+#print axioms FermixFormal.SimdPow2TailEquiv.scalarListLoopBinary_eq_zipWith
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_unary_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_binary_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_core_ops_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.non_pow2_max_chunk_count_witness
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_vec7_witness
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_vec31_witness
+#print axioms FermixFormal.SimdPow2TailEquiv.byval_mode_iff
+#print axioms FermixFormal.SimdPow2TailEquiv.e6002_fn_abi_iff_violation
+#print axioms FermixFormal.SimdPow2TailEquiv.e6002_resilient_field_iff_violation
+#print axioms FermixFormal.SimdPow2TailEquiv.e6002_rejects_all_byval_simd_violations
+#print axioms FermixFormal.SimdPow2TailEquiv.e6002_ok_implies_no_violation
+#print axioms FermixFormal.SimdPow2TailEquiv.e6002_fn_abi_result_exhaustive
+#print axioms FermixFormal.SimdPow2TailEquiv.e6002_complete_boundary_witness
+
+-- FermixFormal.WheelInvariants (X25519 constant-time cswap and static-pool interval tree invariants)
+#print axioms FermixFormal.WheelInvariants.bitMask_false
+#print axioms FermixFormal.WheelInvariants.bitMask_true
+#print axioms FermixFormal.WheelInvariants.cswap_zero_identity
+#print axioms FermixFormal.WheelInvariants.cswap_one_swap
+#print axioms FermixFormal.WheelInvariants.cswap_involution
+#print axioms FermixFormal.WheelInvariants.cswap_concrete_witness
+#print axioms FermixFormal.WheelInvariants.Interval.overlapsBool_eq_true_iff
+#print axioms FermixFormal.WheelInvariants.subtree_max_end_upper_bound
+#print axioms FermixFormal.WheelInvariants.reachable_interval_hi_le_maxEnd
+#print axioms FermixFormal.WheelInvariants.pruned_subtree_no_overlap
+#print axioms FermixFormal.WheelInvariants.query_sound
+#print axioms FermixFormal.WheelInvariants.query_complete
+#print axioms FermixFormal.WheelInvariants.query_sound_and_complete
+#print axioms FermixFormal.WheelInvariants.interval_pool_concrete_witness

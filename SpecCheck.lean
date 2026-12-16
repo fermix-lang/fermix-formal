@@ -2349,3 +2349,173 @@ example :
   unaligned_raw_deref_c23_ub_witness
 
 end SpecCheck.FCoreV2C23Bridge
+
+/-! ## `FermixFormal.NativeX86Lowering` -/
+
+namespace SpecCheck.NativeX86Lowering
+
+open FermixFormal.FCoreV2 (Expr BinOp Word ExprEnv evalExpr)
+open FermixFormal.NativeX86Lowering
+
+example (addr : Nat) : Aligned16 addr = (addr % 16 = 0) := rfl
+example (n : Nat) : alignUp16 n = ((n + 15) / 16) * 16 := rfl
+example (saved rawLocalBytes : Nat) : frameBytes saved rawLocalBytes =
+    8 * (saved + 1) + alignUp16 rawLocalBytes + (if saved % 2 = 0 then 0 else 8) := rfl
+example (a b : Word) : applyBinOp .add a b = a + b := rfl
+example (a b : Word) : applyBinOp .sub a b = a - b := rfl
+
+example (entryRsp savedCount rawLocalBytes : Nat) (hentry : AbiEntryRsp entryRsp)
+    (hspace : frameBytes savedCount rawLocalBytes ≤ entryRsp) :
+    Aligned16 (prologueRsp entryRsp savedCount rawLocalBytes) :=
+  prologue_preserves_16b_alignment entryRsp savedCount rawLocalBytes hentry hspace
+
+example (rf : Nat → Word) (ids : List Nat) (hnd : ids.Nodup) (clobbered : Nat → Word) :
+    ∀ r ∈ ids, restoreCalleeSaved clobbered (saveCalleeSaved rf ids) r = rf r :=
+  callee_saved_restore rf ids hnd clobbered
+
+example (rf clobbered : Nat → Word) (ids : List Nat) :
+    ∀ r ∉ ids, restoreCalleeSaved clobbered (saveCalleeSaved rf ids) r = clobbered r :=
+  caller_saved_preserved rf clobbered ids
+
+example (ivs : List LiveInterval) (alloc : Nat → Nat)
+    (hconf : ConflictFreeAllocation ivs alloc)
+    (pc i j : Nat) (hi : i < ivs.length) (hj : j < ivs.length) (hne : i ≠ j)
+    (hpc : LiveAt ivs[i] pc ∧ LiveAt ivs[j] pc) :
+    alloc i ≠ alloc j :=
+  live_interval_allocation_disjoint_at ivs alloc hconf pc i j hi hj hne hpc
+
+example (env : ExprEnv) (e : Expr) (s : X64State) :
+    execProg env s (compileExpr e) = { s with stack := evalExpr env e :: s.stack } :=
+  compileExpr_preserves env e s
+
+example (env : ExprEnv) (c : Cond) (s : X64State) :
+    branchDecision c (execProg env s (compileCond c)).condFlag = evalCond env c :=
+  compileCond_branch_equiv env c s
+
+end SpecCheck.NativeX86Lowering
+
+/-! ## `FermixFormal.SimdPow2TailEquiv` -/
+
+namespace SpecCheck.SimdPow2TailEquiv
+
+open FermixFormal.SimdVec
+open FermixFormal.FCoreV2
+open FermixFormal.SimdPow2TailEquiv
+
+example : maxPow2BlockWidth 3 = 2 ∧ maxPow2BlockWidth 5 = 4 ∧
+    maxPow2BlockWidth 7 = 4 ∧ maxPow2BlockWidth 13 = 8 ∧ maxPow2BlockWidth 31 = 16 := by
+  decide
+
+example (n : Nat) : isPow2BlockWidth (maxPow2BlockWidth n) = true :=
+  maxPow2BlockWidth_legal n
+
+example (n : Nat) (h1 : 1 ≤ n) (h2 : n ≤ 64) :
+    0 < maxPow2BlockWidth n ∧ maxPow2BlockWidth n ≤ n :=
+  maxPow2BlockWidth_pos_and_le n h1 h2
+
+example (n k : Nat) (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (hk : isPow2BlockWidth k = true) (hkn : k ≤ n) :
+    k ≤ maxPow2BlockWidth n :=
+  maxPow2BlockWidth_greatest n k h1 h2 hk hkn
+
+example (n : Nat) (h1 : 1 ≤ n) (h2 : n ≤ 64) :
+    (n / maxPow2BlockWidth n) * maxPow2BlockWidth n +
+      n % maxPow2BlockWidth n = n :=
+  max_pow2_split_conserves_lanes n h1 h2
+
+example {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (f : BitVec w → BitVec w) (v : SimdVec w n) :
+    reassembleFromChunkTail (maxPow2BlockWidth_pos_and_le n h1 h2).1
+      (chunkTailMapUnary f (lowerToChunkTail (k := maxPow2BlockWidth n)
+        (maxPow2BlockWidth_pos_and_le n h1 h2).1 v)) =
+      scalarLoopUnary f v :=
+  max_pow2_chunk_tail_unary_equiv h1 h2 f v
+
+example {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (f : BitVec w → BitVec w → BitVec w) (a b : SimdVec w n) :
+    reassembleFromChunkTail (maxPow2BlockWidth_pos_and_le n h1 h2).1
+      (chunkTailMapBinary f
+        (lowerToChunkTail (k := maxPow2BlockWidth n)
+          (maxPow2BlockWidth_pos_and_le n h1 h2).1 a)
+        (lowerToChunkTail (k := maxPow2BlockWidth n)
+          (maxPow2BlockWidth_pos_and_le n h1 h2).1 b)) =
+      scalarLoopBinary f a b :=
+  max_pow2_chunk_tail_binary_equiv h1 h2 f a b
+
+example (types : List TypeEntry) (params : List ParamEntry) (sig : FnSigEntry) :
+    checkFnSimdAbi types params sig = .err e6002Code ↔
+      FnSimdAbiViolation types params sig :=
+  e6002_fn_abi_iff_violation types params sig
+
+example (types : List TypeEntry) (parentFlags : TyFlags) (fieldTypeId : Nat) :
+    checkResilientFieldSimdAbi types parentFlags fieldTypeId = .err e6002Code ↔
+      ResilientFieldSimdViolation types parentFlags fieldTypeId :=
+  e6002_resilient_field_iff_violation types parentFlags fieldTypeId
+
+example (types : List TypeEntry) (params : List ParamEntry) (sig : FnSigEntry)
+    (hok : checkFnSimdAbi types params sig = .ok) :
+    ¬ FnSimdAbiViolation types params sig :=
+  e6002_ok_implies_no_violation types params sig hok
+
+end SpecCheck.SimdPow2TailEquiv
+
+/-! ## `FermixFormal.WheelInvariants` -/
+
+namespace SpecCheck.WheelInvariants
+
+open FermixFormal.WheelInvariants
+
+example (w : Nat) : bitMask w false = 0#w := rfl
+example (w : Nat) : bitMask w true = BitVec.allOnes w := rfl
+example (a b : Interval) : Interval.overlaps a b = (a.lo < b.hi ∧ b.lo < a.hi) := rfl
+
+example (w : Nat) (a b : BitVec w) : cswap w false a b = (a, b) :=
+  cswap_zero_identity w a b
+
+example (w : Nat) (a b : BitVec w) : cswap w true a b = (b, a) :=
+  cswap_one_swap w a b
+
+example (w : Nat) (bit : Bool) (a b : BitVec w) :
+    let r := cswap w bit a b
+    cswap w bit r.1 r.2 = (a, b) :=
+  cswap_involution w bit a b
+
+example (pool : NodePool) (fuel idx : Nat) (node : PoolNode)
+    (hvalid : MaxEndValid pool fuel idx)
+    (hreach : Reachable pool fuel idx node) :
+    node.iv.hi ≤ pool.rootMax idx :=
+  subtree_max_end_upper_bound pool fuel idx node hvalid hreach
+
+example (pool : NodePool) (fuel idx : Nat) (node : PoolNode)
+    (hvalid : MaxEndValid pool fuel idx)
+    (hreach : Reachable pool fuel idx node) :
+    node.iv.hi ≤ node.maxEnd :=
+  reachable_interval_hi_le_maxEnd pool fuel idx node hvalid hreach
+
+example (pool : NodePool) (fuel idx : Nat) (node : PoolNode) (q : Interval)
+    (hvalid : MaxEndValid pool fuel idx) (hreach : Reachable pool fuel idx node)
+    (hprune : node.maxEnd ≤ q.lo) :
+    ¬ node.iv.overlaps q :=
+  pruned_subtree_no_overlap pool fuel idx node q hvalid hreach hprune
+
+example (pool : NodePool) :
+    ∀ (fuel idx : Nat) (q iv : Interval),
+      iv ∈ query pool fuel idx q → iv.overlaps q :=
+  query_sound pool
+
+example (pool : NodePool) :
+    ∀ (fuel idx : Nat), MaxEndValid pool fuel idx →
+      ∀ (node : PoolNode) (q : Interval),
+        Reachable pool fuel idx node →
+        node.iv.overlaps q →
+        node.iv ∈ query pool fuel idx q :=
+  query_complete pool
+
+example (pool : NodePool) (fuel idx : Nat)
+    (hvalid : MaxEndValid pool fuel idx) (q : Interval) :
+    (∀ iv ∈ query pool fuel idx q, iv.overlaps q) ∧
+    (∀ node : PoolNode, Reachable pool fuel idx node →
+      node.iv.overlaps q → node.iv ∈ query pool fuel idx q) :=
+  query_sound_and_complete pool fuel idx hvalid q
+
+end SpecCheck.WheelInvariants
