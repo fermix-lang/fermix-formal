@@ -30,3 +30,23 @@
   `fermix-lang/fermix` Issues.
 - **Rationale:** Turns formal verification from a post-hoc paper exercise into an active
   engineering driver for hardening Fermix's self-hosted compiler.
+
+## ADR-F04: Single-Repository Formal Proof Ownership Redline
+
+- **Decision:** All hand-written Lean 4 proofs and formal metatheory for the Fermix project MUST
+  live exclusively in `fermix-lang/fermix-formal`. The compiler repository
+  `fermix-lang/fermix` MUST NOT contain hand-authored `.lean` proof files or local proof
+  workarounds; any metatheory or backend-translation verification theorem must be admitted here,
+  audited by `AuditAxioms.lean` and `SpecCheck.lean`, and replayed by both `leanchecker` and the
+  independent Rust kernel `nanoda`.
+- **Rationale:**
+  1. A single proof repository preserves one Trusted Computing Base (TCB), one comparator
+     statement surface, and one SSOT inventory for module/theorem/axiom counts.
+  2. Prevents unverified "shadow proofs" and statement weakening from drifting into the compiler
+     repository outside CI axiom and kernel gates.
+  3. Keeps `fermix-lang/fermix` free of Lean toolchain dependencies (ADR-F01 / compiler ADR-05) while
+     still allowing compiler-generated `fmx-lean-v1` proof obligations to be discharged and
+     checked here (see [EMIT_LEAN_CONTRACT.md](EMIT_LEAN_CONTRACT.md)).
+- **Enforcement:** `scripts/verify_ssot.py` ties every `FermixFormal/*.lean` module to
+  `FermixFormalCore.lean`, `AuditAxioms.lean`, `SpecCheck.lean`, both READMEs, and
+  `formalization.yaml`; PR review rejects any proposal to host proofs in `fermix-lang/fermix`.

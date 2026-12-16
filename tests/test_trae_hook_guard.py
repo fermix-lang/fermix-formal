@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import trae_hook_guard as guard  # noqa: E402
+import trae_hook_guard as guard  # type: ignore[import-not-found]
 
 
 class HooksConfigTests(unittest.TestCase):

@@ -9,6 +9,14 @@ This document specifies the deterministic JSON witness formats consumed by the e
   - `kind: "drop"` — automatic `_fmx_drop_<x>` drop-flag lowering (`FermixFormal.VerifiedDropBceLowering`).
   - `kind: "bce"` — interval-guarded bounds-check elimination (`FermixFormal.VerifiedDropBceLowering`).
   - `kind: "cursor-bce"` — dynamic cursor-guard BCE & fixed-width LE/wildcopy intrinsics (`FermixFormal.DynamicCursorBce`).
+- **`fmx-tv-v3`** (Waves 5–11): whole-function abstract interpretation and validation witnesses:
+  - `kind: "cfg"` — basic-block CFG move/init dataflow (`FermixFormal.CfgDataflow`).
+  - `kind: "core-ir"` — whole-function Surface HIR → Core-IR lowering (`FermixFormal.CoreIrLowering`).
+  - `kind: "c23-refinement"` — Core-IR → restricted C23 refinement and UB-freedom (`FermixFormal.C23Refinement`).
+  - `kind: "flatten-audit"` — zero-cost `@flatten` audit (`FermixFormal.FlattenAudit`).
+  - `kind: "borrow-slice"` — explicit `in` borrow, `Slice` MVS and `@flatten` parameter ABI (`FermixFormal.BorrowSlice`).
+  - `kind: "source-cross-check"` — independent `.fmx` / `.c` source cross-check (`FermixFormal.SourceCrossCheck`).
+- **Draft (not yet implemented in `TvCli.lean` / Lean validators):** `kind: "backend-tv"` (schema `fmx-tv-backend-v1`), `kind: "fcore-v2"`, and `kind: "simd-vec"` — see the clearly marked draft sections below.
 
 ---
 
@@ -185,6 +193,7 @@ An entry `{ op, offset, width, elided }` is valid under `guard = { pos, margin, 
 Unknown `"op"` strings or missing fields fail decoding with exit code `2`.
 
 ---
+
 
 ## CLI Interface & Verdict JSON Output
 
@@ -432,3 +441,207 @@ Validates explicit `in` borrow immutability, MVS shared-read / exclusive-write c
   ]
 }
 ```
+
+### `kind: "source-cross-check"` — Independent `.fmx`/`.c` Source Cross-Checker (`FermixFormal/SourceCrossCheck.lean`, Wave 11)
+
+This `fmx-tv-v3` witness drives the independent source cross-checker (implemented in
+[FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean) and decoded in
+[TvCli.lean](../TvCli.lean)). Instead of trusting compiler-emitted IR, it is checked against the raw
+`.fmx` source (`--source`) and emitted `.c` output (`--c-out`).
+
+#### Top-Level Fields (`kind: "source-cross-check"`)
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `schema` | `string` | Yes | Must be verbatim `"fmx-tv-v3"`. |
+| `kind` | `string` | Yes | Must be verbatim `"source-cross-check"`. |
+| `source` | `string` | No | Provenance label (decoder defaults to `"<unknown>"`). |
+| `allowedCallees` | `array<string>` | No | Whitelist of raw/FFI callees permitted inside audited `@flatten` C bodies (defaults to `[]`). |
+| `functions` | `array<WitnessFnSpec>` | Yes | Function summary list (schema requires an array; an empty list fails validation with `noFlattenFunctionsInWitness`). |
+
+#### `WitnessFnSpec` Fields
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `name` | `string` | Yes | Non-empty function name; must bijectively match top-level `@flatten` functions in `.fmx`. |
+| `flattenAnnotated` | `boolean` | Yes | Whether this function is `@flatten`-annotated; only entries with `true` join the bijection. |
+| `paramModes` | `array<string>` | No | Optional expected parameter modes; when present, canonical values `"byVal"`, `"in"`, `"inout"` (aliases `"inBorrow"` / `"inoutBorrow"` also decode) must match the `.fmx` signature in order. |
+| `guardCount` | `integer >= 0` | No | Optional expected control-flow guard skeleton count. |
+| `deferCount` | `integer >= 0` | No | Optional expected `defer`/`errdefer` count. |
+| `returnCount` | `integer >= 0` | No | Optional expected return-path count. |
+| `topIntervalCount` | `integer >= 0` | No | Optional expected count of top-widened intervals (`0` for guarded dynamic sub-slices). |
+
+#### Validation Rules (`crossCheckSourceAndC`)
+
+1. **`.fmx` `@flatten` bijection**: every top-level `@flatten` function in `.fmx` must appear in
+   `functions` with `flattenAnnotated == true`, and vice versa (`omittedFlattenFnInWitness` /
+   `phantomFlattenFnInWitness`); parameter mode lists must match when `paramModes` is supplied
+   (`paramModeMismatch`).
+2. **Comment/string-stripped C audit**: `#define` redefinitions or aliases of trap/asm/audited names
+   are rejected (`forbiddenCDefine`, `forbiddenCDefineAlias`); the only whitelisted top-level
+   preambles are the exact `FMX_LINK_NAME(sym)` and `FMX_TRAP`/`FMX_TRAP_MSG`/`FMX_UNREACHABLE`
+   macros. Inline `asm`, `goto`, indirect function-pointer calls, `fmx_idx_check`, `fermix_trap`,
+   `abort`, `__builtin_trap`, and undeclared raw/FFI calls inside `@flatten` C bodies fail with the
+   corresponding `forbiddenAsmInCBody`, `forbiddenGotoInCBody`, `indirectFnPtrCall`,
+   `forbiddenTrapInCBody`, `undeclaredRawFfiCall` reason.
+3. **Skeleton alignment**: `.fmx` guard/`defer`/return skeletons must match `.c` and optional expected
+   counts (`guardSkeletonMismatch`, `deferSkeletonMismatch`, `returnSkeletonMismatch`).
+4. **Unsigned subtraction lower-bound guard**: inside `@flatten` functions, `arr[x - k]` requires a
+   dominating lower-bound guard such as `x >= k` or `x < k` early-exit (`unguardedUnsignedSubIndex`).
+
+#### CLI Invocation
+
+```bash
+lake exe fmx-tv --source path/to/input.fmx --c-out path/to/output.c path/to/witness.json
+```
+
+`--source` and `--c-out` are both mandatory for this kind (supplying only one exits `2`; invoking
+`--check witness.json` without them also exits `2` with an explanatory error).
+
+#### `PASS` Verdict Example
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "source-cross-check",
+  "source": "examples/subslice_ok.fmx",
+  "cOut": "out/subslice_ok.c",
+  "functionCount": 1,
+  "status": "PASS"
+}
+```
+
+#### Witness Example
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "source-cross-check",
+  "source": "examples/subslice_ok.fmx",
+  "allowedCallees": ["memcpy"],
+  "functions": [
+    {
+      "name": "parse_wire",
+      "flattenAnnotated": true,
+      "paramModes": ["in", "inout", "byVal"],
+      "guardCount": 1,
+      "deferCount": 0,
+      "returnCount": 2,
+      "topIntervalCount": 0
+    }
+  ]
+}
+```
+
+#### `FAIL` Verdict Example
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "source-cross-check",
+  "source": "examples/tampered.fmx",
+  "cOut": "out/tampered.c",
+  "functionCount": 1,
+  "status": "FAIL",
+  "failure": {
+    "reason": "forbiddenTrapInCBody",
+    "function": "parse_wire",
+    "ident": "fmx_idx_check"
+  }
+}
+```
+
+---
+
+## Draft Witness Kinds for `fermix#121` / `fermix#167` (NOT YET IMPLEMENTED)
+
+> **DRAFT STATUS:** The following `kind` definitions and
+> [schemas/fmx-tv-backend-v1.schema.json](../schemas/fmx-tv-backend-v1.schema.json) are forward-looking
+> specifications for planned work. They are **not** accepted by `lake exe fmx-tv` yet, have **no**
+> Lean 4 soundness theorem or `#print axioms` entry, and must not be presented as landed features.
+
+### Draft `kind: "backend-tv"` (`fermix#121`, schema `fmx-tv-backend-v1`)
+
+Planned witness schema for native backend translation validation over a `BitVec 64` word model and
+an explicit stack-frame model:
+
+```json
+{
+  "schema": "fmx-tv-backend-v1",
+  "kind": "backend-tv",
+  "name": "add64_frame",
+  "functions": [
+    {
+      "name": "add64",
+      "wordBits": 64,
+      "frame": {
+        "maxStackBytes": 16,
+        "slots": [
+          {"slot": "arg0", "widthBits": 64, "offsetBytes": 0, "aligned": true}
+        ]
+      },
+      "instructions": [
+        {"op": "load64", "dst": "r0", "slot": "arg0"},
+        {"op": "add_wrapv", "dst": "r0", "lhs": "r0", "rhs": "r1"},
+        {"op": "ret", "value": "r0"}
+      ]
+    }
+  ]
+}
+```
+
+Draft field rules: `wordBits` must be `64`; every stack slot needs a non-empty `slot`, `widthBits == 64`,
+non-negative `offsetBytes` aligned to 8, and `aligned == true`; `frame.maxStackBytes` must be at least
+the end offset of every slot; instructions use the op set `load64`, `store64`, `add_wrapv`, `sub_wrapv`,
+`mul_wrapv`, `br_if`, `call`, `ret`, `trap`.
+
+### Draft `kind: "fcore-v2"` (`fermix#167`)
+
+Planned witness for F-Core v2 four-table well-formedness (type, function, symbol, and CFG/layout
+tables):
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "fcore-v2",
+  "source": "planned/four_tables.fmx",
+  "tables": {
+    "types": [{"id": 0, "name": "u64", "kind": "int", "widthBits": 64}],
+    "functions": [{"id": 0, "name": "f", "typeId": 0}],
+    "symbols": [{"id": 0, "name": "x", "typeId": 0}],
+    "blocks": [{"id": 0, "terminator": "return", "succs": []}]
+  }
+}
+```
+
+Draft invariants (to be formalized under `fermix#167`): all table `id`s are unique, every cross-table
+`typeId` reference resolves, at least one function and one block exist, and CFG successor references
+are closed within the block table.
+
+### Draft `kind: "simd-vec"` (`fermix#167`)
+
+Planned radix-independent SIMD witness over `Simd[T, N]` (`Vector T N` / `Fin N → BitVec w`-style
+lane vectors). **No floating-point associativity or distributivity axioms are permitted**, and all
+lane operations must be width-exact integer/bitwise semantics:
+
+```json
+{
+  "schema": "fmx-tv-v3",
+  "kind": "simd-vec",
+  "source": "planned/simd_kernel.fmx",
+  "elementType": "u32",
+  "laneWidthBits": 32,
+  "lanes": 4,
+  "ops": [
+    {"op": "add_wrapv", "lane": 0, "lhs": "a", "rhs": "b"},
+    {"op": "xor", "lane": 1, "lhs": "a", "rhs": "b"}
+  ]
+}
+```
+
+Draft field rules: `elementType` is one of `"u8"`, `"u16"`, `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"`,
+`"i64"`; `laneWidthBits` matches the element width; `lanes > 0`; every `op.lane` is in `[0, lanes)`;
+only width-exact integer/bitwise ops (`add_wrapv`, `sub_wrapv`, `mul_wrapv`, `and`, `or`, `xor`,
+`shl`, `shr`, `load`, `store`) are allowed — in particular no float reassociation rules.
+
+---

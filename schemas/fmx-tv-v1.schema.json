@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fermix-lang/fermix-formal/schemas/fmx-tv-v1.schema.json",
+  "title": "fmx-tv-v1 translation validation witness",
+  "type": "object",
+  "required": ["schema", "surface", "lowered"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "fmx-tv-v1"},
+    "name": {"type": "string"},
+    "surface": {"$ref": "#/$defs/SurfStmt"},
+    "lowered": {"$ref": "#/$defs/CoreStmt"}
+  },
+  "$defs": {
+    "nat": {"type": "integer", "minimum": 0},
+    "SurfStmt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": {"op": {"const": "skip"}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "builtinPrint"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "cond"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "builtinAssert"},
+            "cond": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "code"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "builtinPanic"},
+            "code": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "fnId"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "call"},
+            "fnId": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "varId", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "assign"},
+            "varId": {"$ref": "#/$defs/nat"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "varId", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "sinkReinit"},
+            "varId": {"$ref": "#/$defs/nat"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "s1", "s2"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "seq"},
+            "s1": {"$ref": "#/$defs/SurfStmt"},
+            "s2": {"$ref": "#/$defs/SurfStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "block"},
+            "body": {"$ref": "#/$defs/SurfStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "cond", "tBranch", "fBranch"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "ifThenElse"},
+            "cond": {"type": "boolean"},
+            "tBranch": {"$ref": "#/$defs/SurfStmt"},
+            "fBranch": {"$ref": "#/$defs/SurfStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "retOk"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "errCode"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "retErr"},
+            "errCode": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "defer"},
+            "body": {"$ref": "#/$defs/SurfStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "errdefer"},
+            "body": {"$ref": "#/$defs/SurfStmt"}
+          }
+        }
+      ]
+    },
+    "CoreStmt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": {"op": {"const": "skip"}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "builtinPrint"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "cond"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "builtinAssert"},
+            "cond": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "code"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "builtinPanic"},
+            "code": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "fnId"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "call"},
+            "fnId": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "varId", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "assign"},
+            "varId": {"$ref": "#/$defs/nat"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "varId", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "sinkReinit"},
+            "varId": {"$ref": "#/$defs/nat"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "s1", "s2"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "seq"},
+            "s1": {"$ref": "#/$defs/CoreStmt"},
+            "s2": {"$ref": "#/$defs/CoreStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "cond", "tBranch", "fBranch"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "ifThenElse"},
+            "cond": {"type": "boolean"},
+            "tBranch": {"$ref": "#/$defs/CoreStmt"},
+            "fBranch": {"$ref": "#/$defs/CoreStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "val"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "retOk"},
+            "val": {"type": "integer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "errCode"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "retErr"},
+            "errCode": {"type": "integer"}
+          }
+        }
+      ]
+    }
+  }
+}

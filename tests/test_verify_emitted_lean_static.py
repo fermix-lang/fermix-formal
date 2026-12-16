@@ -1,0 +1,215 @@
+"""Offline static-guard tests for `scripts/verify_emitted_lean.py` (Lean mocked)."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import socket
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+verifier = load_module("verify_emitted_lean", ROOT / "scripts" / "verify_emitted_lean.py")
+
+
+class StripAndMarkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        allowed = set(verifier.ALLOWED_AXIOMS)
+        self.assertEqual(allowed, {"propext", "Quot.sound", "Classical.choice"})
+        self.assertEqual(
+            verifier.SCHEMA_MARKER,
+            "-- fermix1 emit-lean schema: fmx-lean-v1",
+        )
+
+    def test_strip_comments_removes_line_and_nested_block_content(self) -> None:
+        src = (
+            "-- sorry admit native_decide\n"
+            "theorem t : True := trivial\n"
+            "/- outer /- inner sorry -/ tail -/\n"
+            "def ok := 1 -- axiom\n"
+        )
+        stripped = verifier.strip_comments(src)
+        self.assertNotIn("sorry", stripped)
+        self.assertNotIn("admit", stripped)
+        self.assertNotIn("native_decide", stripped)
+        self.assertNotIn("axiom", stripped)
+        self.assertIn("theorem t", stripped)
+        self.assertIn("def ok", stripped)
+
+
+class VerifyFileStaticTests(unittest.TestCase):
+    def _write(self, directory: Path, name: str, content: str) -> Path:
+        path = directory / name
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _run_verify(
+        self,
+        path: Path,
+        *,
+        returncode: int = 0,
+        stdout: str = "'obligation_0' does not depend on any axioms\n",
+        stderr: str = "",
+    ) -> tuple[int, Any]:
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        proc = SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+        with (
+            mock.patch.object(verifier.subprocess, "run", return_value=proc) as run_mock,
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            code = int(verifier.verify_file(path))
+        return code, run_mock
+
+    def test_valid_emitted_obligation_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "ok.lean",
+                f"{verifier.SCHEMA_MARKER}\n"
+                "theorem obligation_0 : True := trivial\n"
+                "#print axioms obligation_0\n",
+            )
+            code, run_mock = self._run_verify(path)
+            self.assertEqual(code, 0)
+            run_mock.assert_called_once()
+
+    def test_missing_marker_rejected_without_lean(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(Path(td), "nomarker.lean", "theorem t : True := trivial\n")
+            code, run_mock = self._run_verify(path)
+            self.assertEqual(code, 1)
+            run_mock.assert_not_called()
+
+    def test_forbidden_tokens_and_custom_axiom_rejected(self) -> None:
+        for token in ("sorry", "admit", "native_decide"):
+            with self.subTest(token=token), tempfile.TemporaryDirectory() as td:
+                path = self._write(
+                    Path(td),
+                    f"bad_{token}.lean",
+                    f"{verifier.SCHEMA_MARKER}\n"
+                    f"theorem obligation_0 : True := by {token}\n",
+                )
+                code, run_mock = self._run_verify(path)
+                self.assertEqual(code, 1)
+                run_mock.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "axiom.lean",
+                f"{verifier.SCHEMA_MARKER}\n"
+                "axiom cheat : False\n"
+                "theorem obligation_0 : True := trivial\n",
+            )
+            code, run_mock = self._run_verify(path)
+            self.assertEqual(code, 1)
+            run_mock.assert_not_called()
+
+    def test_import_statement_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "import.lean",
+                f"{verifier.SCHEMA_MARKER}\nimport Mathlib\n",
+            )
+            code, run_mock = self._run_verify(path)
+            self.assertEqual(code, 1)
+            run_mock.assert_not_called()
+
+    def test_forbidden_tokens_in_comments_are_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "comments.lean",
+                f"{verifier.SCHEMA_MARKER}\n"
+                "-- sorry admit native_decide axiom\n"
+                "/- sorry admit -/\n"
+                "theorem obligation_0 : True := trivial\n",
+            )
+            code, _ = self._run_verify(path)
+            self.assertEqual(code, 0)
+
+    def test_axiom_whitelist_accepts_allowed_and_rejects_extra(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "ax.lean",
+                f"{verifier.SCHEMA_MARKER}\n"
+                "theorem obligation_0 : True := trivial\n"
+                "#print axioms obligation_0\n",
+            )
+            code, _ = self._run_verify(
+                path,
+                stdout="'obligation_0' depends on axioms: [propext, Classical.choice]\n",
+            )
+            self.assertEqual(code, 0)
+
+            code, _ = self._run_verify(
+                path,
+                stdout="'obligation_0' depends on axioms: [propext, Lean.ofReduceBool]\n",
+            )
+            self.assertEqual(code, 1)
+
+            code, _ = self._run_verify(path, stdout="'obligation_0' depends on axioms: [sorryAx]\n")
+            self.assertEqual(code, 1)
+
+    def test_lean_failure_and_missing_audit_output_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "audit.lean",
+                f"{verifier.SCHEMA_MARKER}\ntheorem obligation_0 : True := trivial\n",
+            )
+            code, _ = self._run_verify(path, returncode=1, stdout="", stderr="error: bad")
+            self.assertEqual(code, 1)
+
+            code, _ = self._run_verify(path, stdout="no audit lines here\n")
+            self.assertEqual(code, 1)
+
+    def test_missing_file_and_cli_argc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            code, run_mock = self._run_verify(Path(td) / "missing.lean")
+            self.assertEqual(code, 1)
+            run_mock.assert_not_called()
+
+        with (
+            mock.patch.object(sys, "argv", ["verify_emitted_lean.py"]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(int(verifier.main()), 2)
+
+    def test_no_network_required(self) -> None:
+        # Keep a guard that this suite never reaches the network.
+        with (
+            mock.patch.object(socket, "socket", side_effect=AssertionError("network used")),
+            tempfile.TemporaryDirectory() as td,
+        ):
+            path = self._write(
+                Path(td),
+                "offline.lean",
+                f"{verifier.SCHEMA_MARKER}\ntheorem obligation_0 : True := trivial\n",
+            )
+            code, _ = self._run_verify(path)
+            self.assertEqual(code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

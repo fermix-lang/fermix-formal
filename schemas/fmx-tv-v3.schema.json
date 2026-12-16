@@ -1,0 +1,479 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fermix-lang/fermix-formal/schemas/fmx-tv-v3.schema.json",
+  "title": "fmx-tv-v3 translation validation witness",
+  "oneOf": [
+    {"$ref": "#/$defs/V3Cfg"},
+    {"$ref": "#/$defs/V3CoreIr"},
+    {"$ref": "#/$defs/V3C23"},
+    {"$ref": "#/$defs/V3FlattenAudit"},
+    {"$ref": "#/$defs/V3BorrowSlice"},
+    {"$ref": "#/$defs/V3SourceCrossCheck"}
+  ],
+  "$defs": {
+    "nat": {"type": "integer", "minimum": 0},
+    "lat": {"type": "integer", "minimum": 0, "maximum": 3},
+    "ParamMode": {"enum": ["byVal", "in", "inBorrow", "inout", "inoutBorrow"]},
+    "AccessMode": {
+      "enum": [
+        "byVal",
+        "in",
+        "inBorrow",
+        "inout",
+        "inoutBorrow",
+        "read",
+        "readSlice",
+        "mut",
+        "mutSlice"
+      ]
+    },
+    "V3Cfg": {
+      "type": "object",
+      "required": ["schema", "kind", "functions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v3"},
+        "kind": {"const": "cfg"},
+        "source": {"type": "string"},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/CfgFunction"}
+        }
+      }
+    },
+    "CfgSymbol": {
+      "type": "object",
+      "required": ["id", "name", "isDrop", "isUninitBuf", "bufLen"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/nat"},
+        "name": {"type": "string"},
+        "isDrop": {"type": "boolean"},
+        "isUninitBuf": {"type": "boolean"},
+        "bufLen": {"$ref": "#/$defs/nat"}
+      }
+    },
+    "CfgOp": {
+      "type": "object",
+      "required": ["op", "sym"],
+      "additionalProperties": false,
+      "properties": {
+        "op": {"enum": ["decl", "move", "assign", "use", "buf_fill", "buf_read"]},
+        "sym": {"$ref": "#/$defs/nat"}
+      }
+    },
+    "CfgBlock": {
+      "type": "object",
+      "required": [
+        "id",
+        "reachable",
+        "terminator",
+        "succs",
+        "moveIn",
+        "moveOut",
+        "initIn",
+        "initOut",
+        "ops"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/nat"},
+        "reachable": {"type": "boolean"},
+        "terminator": {"type": "string"},
+        "succs": {"type": "array", "items": {"$ref": "#/$defs/nat"}},
+        "moveIn": {"type": "array", "items": {"$ref": "#/$defs/lat"}},
+        "moveOut": {"type": "array", "items": {"$ref": "#/$defs/lat"}},
+        "initIn": {"type": "array", "items": {"$ref": "#/$defs/lat"}},
+        "initOut": {"type": "array", "items": {"$ref": "#/$defs/lat"}},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/CfgOp"}}
+      }
+    },
+    "CfgFunction": {
+      "type": "object",
+      "required": ["name", "entry", "symbols", "blocks"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "entry": {"$ref": "#/$defs/nat"},
+        "symbols": {"type": "array", "items": {"$ref": "#/$defs/CfgSymbol"}},
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/CfgBlock"}
+        }
+      }
+    },
+    "V3CoreIr": {
+      "type": "object",
+      "required": ["schema", "kind", "functions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v3"},
+        "kind": {"const": "core-ir"},
+        "source": {"type": "string"},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/CoreIrFunction"}
+        }
+      }
+    },
+    "CoreIrStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "pass",
+            "enumName",
+            "variantCount",
+            "coveredVariants",
+            "hasWildcard",
+            "exhaustive"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "pass": {"const": "match_enum"},
+            "enumName": {"type": "string"},
+            "variantCount": {"$ref": "#/$defs/nat"},
+            "coveredVariants": {"$ref": "#/$defs/nat"},
+            "hasWildcard": {"type": "boolean"},
+            "exhaustive": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "pass",
+            "fallibleCalls",
+            "catchHandlers",
+            "errPropagations",
+            "errDefersRunBeforeReturn"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "pass": {"const": "try_catch"},
+            "fallibleCalls": {"$ref": "#/$defs/nat"},
+            "catchHandlers": {"$ref": "#/$defs/nat"},
+            "errPropagations": {"$ref": "#/$defs/nat"},
+            "errDefersRunBeforeReturn": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "pass",
+            "closureName",
+            "capturedSyms",
+            "escaping",
+            "envStructFields"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "pass": {"const": "closure_env"},
+            "closureName": {"type": "string"},
+            "capturedSyms": {"type": "array", "items": {"type": "string"}},
+            "escaping": {"type": "boolean"},
+            "envStructFields": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "pass",
+            "templateName",
+            "typeArgs",
+            "instanceName",
+            "topoOrderIndex"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "pass": {"const": "monomorph"},
+            "templateName": {"type": "string"},
+            "typeArgs": {"type": "array", "items": {"type": "string"}},
+            "instanceName": {"type": "string"},
+            "topoOrderIndex": {"$ref": "#/$defs/nat"}
+          }
+        }
+      ]
+    },
+    "CoreIrFunction": {
+      "type": "object",
+      "required": [
+        "name",
+        "isGenericInstance",
+        "mangledName",
+        "loweringSteps",
+        "surfaceOpCount",
+        "coreOpCount"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "isGenericInstance": {"type": "boolean"},
+        "mangledName": {"type": "string"},
+        "loweringSteps": {"type": "array", "items": {"$ref": "#/$defs/CoreIrStep"}},
+        "surfaceOpCount": {"$ref": "#/$defs/nat"},
+        "coreOpCount": {"$ref": "#/$defs/nat"}
+      }
+    },
+    "V3C23": {
+      "type": "object",
+      "required": ["schema", "kind", "compilerFlags", "functions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v3"},
+        "kind": {"const": "c23-refinement"},
+        "source": {"type": "string"},
+        "compilerFlags": {"type": "array", "items": {"type": "string"}},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/C23Function"}
+        }
+      }
+    },
+    "StackFrameSpec": {
+      "type": "object",
+      "required": ["slot", "sizeBytes", "alignBytes", "initBeforeRead", "escapesFrame"],
+      "additionalProperties": false,
+      "properties": {
+        "slot": {"type": "string"},
+        "sizeBytes": {"$ref": "#/$defs/nat"},
+        "alignBytes": {"$ref": "#/$defs/nat"},
+        "initBeforeRead": {"type": "boolean"},
+        "escapesFrame": {"type": "boolean"}
+      }
+    },
+    "C23Op": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "coreOp", "c23Expr", "signedWrapDefined"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "arith_wrapv"},
+            "coreOp": {"type": "string"},
+            "c23Expr": {"type": "string"},
+            "signedWrapDefined": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "widthBytes",
+            "alignedRequired",
+            "boundsGuarded",
+            "nonOverlapping"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "memcpy_fixed"},
+            "widthBytes": {"$ref": "#/$defs/nat"},
+            "alignedRequired": {"type": "boolean"},
+            "boundsGuarded": {"type": "boolean"},
+            "nonOverlapping": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "checkedOrElided", "oobTraps"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "bounds_access"},
+            "checkedOrElided": {"type": "boolean"},
+            "oobTraps": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "slot", "initialized"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "stack_read"},
+            "slot": {"type": "string"},
+            "initialized": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "C23Function": {
+      "type": "object",
+      "required": [
+        "name",
+        "wrapvEnabled",
+        "stackFrames",
+        "ops",
+        "rawUnalignedDerefCount",
+        "signedOverflowUbCount",
+        "uninitReadCount",
+        "danglingEscapeCount"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "wrapvEnabled": {"type": "boolean"},
+        "stackFrames": {"type": "array", "items": {"$ref": "#/$defs/StackFrameSpec"}},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/C23Op"}},
+        "rawUnalignedDerefCount": {"$ref": "#/$defs/nat"},
+        "signedOverflowUbCount": {"$ref": "#/$defs/nat"},
+        "uninitReadCount": {"$ref": "#/$defs/nat"},
+        "danglingEscapeCount": {"$ref": "#/$defs/nat"}
+      }
+    },
+    "V3FlattenAudit": {
+      "type": "object",
+      "required": ["schema", "kind", "functions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v3"},
+        "kind": {"const": "flatten-audit"},
+        "source": {"type": "string"},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/FlattenFn"}
+        }
+      }
+    },
+    "EscapeState": {"enum": ["NoEscape", "ArgEscape", "GlobalEscape"]},
+    "FlattenSymbol": {
+      "type": "object",
+      "required": ["name", "escape"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "escape": {"$ref": "#/$defs/EscapeState"}
+      }
+    },
+    "FlattenFn": {
+      "type": "object",
+      "required": [
+        "name",
+        "flattenAnnotated",
+        "escapeMax",
+        "aliasingDisjoint",
+        "indirectCallCount",
+        "topIntervalCount",
+        "residualAssertCount",
+        "effectMask",
+        "symbols"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "flattenAnnotated": {"type": "boolean"},
+        "escapeMax": {"$ref": "#/$defs/EscapeState"},
+        "aliasingDisjoint": {"type": "boolean"},
+        "indirectCallCount": {"$ref": "#/$defs/nat"},
+        "topIntervalCount": {"$ref": "#/$defs/nat"},
+        "residualAssertCount": {"$ref": "#/$defs/nat"},
+        "effectMask": {"$ref": "#/$defs/nat"},
+        "symbols": {"type": "array", "items": {"$ref": "#/$defs/FlattenSymbol"}}
+      }
+    },
+    "V3BorrowSlice": {
+      "type": "object",
+      "required": ["schema", "kind", "functions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v3"},
+        "kind": {"const": "borrow-slice"},
+        "source": {"type": "string"},
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/BorrowSliceFn"}
+        }
+      }
+    },
+    "BorrowParamSpec": {
+      "type": "object",
+      "required": ["name", "mode", "sizeBytes", "mutated"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "mode": {"$ref": "#/$defs/ParamMode"},
+        "sizeBytes": {"$ref": "#/$defs/nat"},
+        "mutated": {"type": "boolean"}
+      }
+    },
+    "BorrowAccess": {
+      "type": "object",
+      "required": ["root", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "root": {"$ref": "#/$defs/nat"},
+        "mode": {"$ref": "#/$defs/AccessMode"}
+      }
+    },
+    "BorrowCallSiteSpec": {
+      "type": "object",
+      "required": ["callee", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "callee": {"type": "string"},
+        "args": {"type": "array", "items": {"$ref": "#/$defs/BorrowAccess"}}
+      }
+    },
+    "BorrowSliceViewSpec": {
+      "type": "object",
+      "required": ["name", "root", "kind", "escapesScope"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "root": {"$ref": "#/$defs/nat"},
+        "kind": {"enum": ["read", "readSlice", "mut", "mutSlice"]},
+        "escapesScope": {"type": "boolean"}
+      }
+    },
+    "BorrowSliceFn": {
+      "type": "object",
+      "required": ["name", "flattenAnnotated", "params", "callSites", "slices"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "flattenAnnotated": {"type": "boolean"},
+        "params": {"type": "array", "items": {"$ref": "#/$defs/BorrowParamSpec"}},
+        "callSites": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/BorrowCallSiteSpec"}
+        },
+        "slices": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/BorrowSliceViewSpec"}
+        }
+      }
+    },
+    "V3SourceCrossCheck": {
+      "type": "object",
+      "required": ["schema", "kind", "functions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v3"},
+        "kind": {"const": "source-cross-check"},
+        "source": {"type": "string"},
+        "allowedCallees": {"type": "array", "items": {"type": "string"}},
+        "functions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/CrossCheckFnSpec"}
+        }
+      }
+    },
+    "CrossCheckFnSpec": {
+      "type": "object",
+      "required": ["name", "flattenAnnotated"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "flattenAnnotated": {"type": "boolean"},
+        "paramModes": {"type": "array", "items": {"$ref": "#/$defs/ParamMode"}},
+        "guardCount": {"$ref": "#/$defs/nat"},
+        "deferCount": {"$ref": "#/$defs/nat"},
+        "returnCount": {"$ref": "#/$defs/nat"},
+        "topIntervalCount": {"$ref": "#/$defs/nat"}
+      }
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fermix-lang/fermix-formal/schemas/fmx-tv-backend-v1.schema.json",
+  "title": "fmx-tv-backend-v1 draft backend translation validation witness (fermix#121)",
+  "type": "object",
+  "required": ["schema", "kind", "functions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "fmx-tv-backend-v1"},
+    "kind": {"const": "backend-tv"},
+    "name": {"type": "string"},
+    "source": {"type": "string"},
+    "functions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/BackendFunction"}
+    }
+  },
+  "$defs": {
+    "nat": {"type": "integer", "minimum": 0},
+    "StackSlot": {
+      "type": "object",
+      "required": ["slot", "widthBits", "offsetBytes", "aligned"],
+      "additionalProperties": false,
+      "properties": {
+        "slot": {"type": "string", "minLength": 1},
+        "widthBits": {"const": 64},
+        "offsetBytes": {"$ref": "#/$defs/nat"},
+        "aligned": {"const": true}
+      }
+    },
+    "StackFrame": {
+      "type": "object",
+      "required": ["maxStackBytes", "slots"],
+      "additionalProperties": false,
+      "properties": {
+        "maxStackBytes": {"$ref": "#/$defs/nat"},
+        "slots": {"type": "array", "items": {"$ref": "#/$defs/StackSlot"}}
+      }
+    },
+    "Instruction": {
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "load64",
+            "store64",
+            "add_wrapv",
+            "sub_wrapv",
+            "mul_wrapv",
+            "br_if",
+            "call",
+            "ret",
+            "trap"
+          ]
+        },
+        "dst": {"type": "string"},
+        "lhs": {"type": "string"},
+        "rhs": {"type": "string"},
+        "slot": {"type": "string"},
+        "value": {"type": "string"},
+        "target": {"type": "string"},
+        "cond": {"type": "string"}
+      }
+    },
+    "BackendFunction": {
+      "type": "object",
+      "required": ["name", "wordBits", "frame", "instructions"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "wordBits": {"const": 64},
+        "frame": {"$ref": "#/$defs/StackFrame"},
+        "instructions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/Instruction"}
+        }
+      }
+    }
+  }
+}

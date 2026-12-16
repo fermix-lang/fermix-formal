@@ -12,6 +12,16 @@ This document specifies the two zero-external-dependency Lean 4 export contracts
   cross-checked by [bridge/verify_bridge.py](../bridge/verify_bridge.py) (aligned with
   [FermixFormal/CapKernelBridge.lean](../FermixFormal/CapKernelBridge.lean)).
 
+### Contract Boundary: `fmx-lean-v1` vs. `fmx-lean-v2`
+
+| Dimension | `fmx-lean-v1` (standalone proof obligation) | `fmx-lean-v2` (functional extraction bridge) |
+| :--- | :--- | :--- |
+| Purpose | Export one unresolved `static requires` contract as a self-contained Lean 4 theorem obligation. | Extract an executable 1-to-1 Lean 4 model of a pure-Fermix implementation and prove safety directly on it. |
+| Emitted artifact | Single standalone `.lean` file with header marker `-- fermix1 emit-lean schema: fmx-lean-v1`, zero `import`s, `#print axioms`. | Extracted `def`/`inductive`/`structure` block embedded between `-- BEGIN EXTRACTED` / `-- END EXTRACTED` markers inside a `FermixFormal/*` module. |
+| Producer / sync gate | `fermix1 emit-lean`; verified by [scripts/verify_emitted_lean.py](../scripts/verify_emitted_lean.py). | [bridge/fmx_to_lean.py](../bridge/fmx_to_lean.py) (`--sync` / `--check` drift gate); oracle via [bridge/verify_bridge.py](../bridge/verify_bridge.py). |
+| Trusted interface | Symbolic contract expression ↔ theorem statement `obligation_<id>` in `FermixObligation`. | Extracted Lean 4 definitions themselves (zero hand-transcribed gap); proofs live below the end marker. |
+| Kernel/axiom gate | `lean -D warningAsError=true`, zero `sorry`/`admit`/`native_decide`/custom `axiom`, axioms ⊆ `{propext, Quot.sound, Classical.choice}`. | Same zero-`sorry`/zero-custom-axiom discipline through `FermixFormalCore`, `AuditAxioms.lean`, `SpecCheck.lean`, and `nanoda`. |
+
 ## 1. Design Principles
 
 1. **Zero external dependencies**: Emitted `.lean` files MUST NOT `import` Mathlib or any external
@@ -108,6 +118,41 @@ the same namespace and operate directly on the extracted `def`s.
 | `s.len as u32`, `s[i]`, `&` | `(UInt32.ofNat s.size)`, `(s.getD (i).toNat 0)`, `&&&` |
 | `v.field = rhs` | `let v := { v with field := rhs }` |
 | `if cond { ... }` / `match scrut { Pat => { ... } }` | Pure Lean `if ... then ... else ...` / `match ... with` |
+
+#### 4.2.1 F-Core v2 Four-Table Mapping (Draft — `fermix#167`, not yet implemented)
+
+> **Draft status:** This subsection is a forward-looking mapping proposal for `fermix#167`. No
+> F-Core v2 table structures, extractor support, or soundness theorems have landed yet.
+
+Planned F-Core v2 lowering supplies four well-formed metadata tables that map into Lean 4 data types
+without external dependencies:
+
+| F-Core v2 table | Draft Lean 4 mapping | Intended well-formedness invariant |
+| :--- | :--- | :--- |
+| Type table | `inductive FCoreType` / `structure TypeEntry` indexed by `Nat` id | unique ids; fixed widths for integers; no unconstrained raw/float type escapes |
+| Function table | `structure FunctionEntry` with signature and table `typeId` references | every referenced `typeId` exists; entry/body linkage is closed |
+| Symbol table | `structure SymbolEntry` with SSA/local `symbolId`, `typeId`, drop/uninit flags | unique `symbolId` per function; every `typeId` resolves; drop/uninit flags agree with type table |
+| CFG / block-layout table | `structure BlockEntry` with successor list and terminator | at least one block; entry block exists; all successor block ids resolve; terminators match edge shape |
+
+The planned witness contract is sketched (as a draft) in
+[docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md) under `kind: "fcore-v2"`.
+
+#### 4.2.2 Radix-Independent `Simd[T, N]` Mapping (Draft — `fermix#167`, not yet implemented)
+
+> **Draft status:** Planned only; does not exist in `bridge/fmx_to_lean.py` or any verified module.
+
+Planned `Simd[T, N]` extraction is radix-independent and width-exact:
+
+- Represent lanes as `Vector T N` or equivalently `Fin N → BitVec w` (where `w` is the exact element
+  bit width for `T ∈ {u8, u16, u32, u64, i8, i16, i32, i64}`), avoiding any host-endianness or
+  machine-width assumption.
+- Lane operations are defined per-lane on `BitVec w` with explicit wrap/bitwise semantics
+  (`add_wrapv`, `sub_wrapv`, `mul_wrapv`, `and`, `or`, `xor`, `shl`, `shr`, `load`, `store`).
+- **Floating-point reassociation redline:** MUST NOT introduce floating-point associativity or
+  distributivity axioms (or any custom `axiom`) to justify SIMD vectorization. Only kernel-proved
+  laws over `{propext, Quot.sound, Classical.choice}` are admissible.
+- The planned draft schema appears under `kind: "simd-vec"` in
+  [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md).
 
 ### 4.3 Reference Bridge & Verification Gate (`fmx-lean-v2`)
 

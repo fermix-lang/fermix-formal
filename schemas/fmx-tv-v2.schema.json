@@ -1,0 +1,276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fermix-lang/fermix-formal/schemas/fmx-tv-v2.schema.json",
+  "title": "fmx-tv-v2 translation validation witness",
+  "oneOf": [
+    {"$ref": "#/$defs/V2Drop"},
+    {"$ref": "#/$defs/V2Bce"},
+    {"$ref": "#/$defs/V2CursorBce"}
+  ],
+  "$defs": {
+    "nat": {"type": "integer", "minimum": 0},
+    "NopOrSkip": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": {"op": {"const": "nop"}}
+        },
+        {
+          "type": "object",
+          "required": ["op"],
+          "additionalProperties": false,
+          "properties": {"op": {"const": "skip"}}
+        }
+      ]
+    },
+    "DropSurfStmt": {
+      "oneOf": [
+        {"$ref": "#/$defs/NopOrSkip"},
+        {
+          "type": "object",
+          "required": ["op", "varId"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["varDecl", "sinkMove", "overwrite"]},
+            "varId": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "s1", "s2"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "seq"},
+            "s1": {"$ref": "#/$defs/DropSurfStmt"},
+            "s2": {"$ref": "#/$defs/DropSurfStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "cond", "t", "e"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "branch"},
+            "cond": {"type": "boolean"},
+            "t": {"$ref": "#/$defs/DropSurfStmt"},
+            "e": {"$ref": "#/$defs/DropSurfStmt"}
+          }
+        }
+      ]
+    },
+    "DropCoreStmt": {
+      "oneOf": [
+        {"$ref": "#/$defs/NopOrSkip"},
+        {
+          "type": "object",
+          "required": ["op", "varId"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["flagSet", "flagClear", "ifFlagDrop"]},
+            "varId": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "s1", "s2"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "seq"},
+            "s1": {"$ref": "#/$defs/DropCoreStmt"},
+            "s2": {"$ref": "#/$defs/DropCoreStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "cond", "t", "e"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "branch"},
+            "cond": {"type": "boolean"},
+            "t": {"$ref": "#/$defs/DropCoreStmt"},
+            "e": {"$ref": "#/$defs/DropCoreStmt"}
+          }
+        }
+      ]
+    },
+    "BceSurfStmt": {
+      "oneOf": [
+        {"$ref": "#/$defs/NopOrSkip"},
+        {
+          "type": "object",
+          "required": ["op", "idx", "len"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "checkedIdx"},
+            "idx": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "bound", "len"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["guardedLoop", "checkedLoop"]},
+            "bound": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "bound", "len", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "ifBoundLeLen"},
+            "bound": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"},
+            "body": {"$ref": "#/$defs/BceSurfStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "s1", "s2"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "seq"},
+            "s1": {"$ref": "#/$defs/BceSurfStmt"},
+            "s2": {"$ref": "#/$defs/BceSurfStmt"}
+          }
+        }
+      ]
+    },
+    "BceCoreStmt": {
+      "oneOf": [
+        {"$ref": "#/$defs/NopOrSkip"},
+        {
+          "type": "object",
+          "required": ["op", "idx", "len"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "checkedIdx"},
+            "idx": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "idx"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "uncheckedIdx"},
+            "idx": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "bound", "len"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["guardedUncheckedLoop", "checkedLoop"]},
+            "bound": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "bound"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "uncheckedLoop"},
+            "bound": {"$ref": "#/$defs/nat"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "bound", "len", "body"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "ifBoundLeLen"},
+            "bound": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"},
+            "body": {"$ref": "#/$defs/BceCoreStmt"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "s1", "s2"],
+          "additionalProperties": false,
+          "properties": {
+            "op": {"const": "seq"},
+            "s1": {"$ref": "#/$defs/BceCoreStmt"},
+            "s2": {"$ref": "#/$defs/BceCoreStmt"}
+          }
+        }
+      ]
+    },
+    "V2Drop": {
+      "type": "object",
+      "required": ["schema", "kind", "surface", "lowered"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v2"},
+        "kind": {"const": "drop"},
+        "name": {"type": "string"},
+        "surface": {"$ref": "#/$defs/DropSurfStmt"},
+        "lowered": {"$ref": "#/$defs/DropCoreStmt"}
+      }
+    },
+    "V2Bce": {
+      "type": "object",
+      "required": ["schema", "kind", "surface", "lowered"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v2"},
+        "kind": {"const": "bce"},
+        "name": {"type": "string"},
+        "surface": {"$ref": "#/$defs/BceSurfStmt"},
+        "lowered": {"$ref": "#/$defs/BceCoreStmt"}
+      }
+    },
+    "V2CursorBce": {
+      "type": "object",
+      "required": ["schema", "kind", "guard", "accesses"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "fmx-tv-v2"},
+        "kind": {"const": "cursor-bce"},
+        "name": {"type": "string"},
+        "guard": {
+          "type": "object",
+          "required": ["pos", "margin", "len"],
+          "additionalProperties": false,
+          "properties": {
+            "pos": {"$ref": "#/$defs/nat"},
+            "margin": {"$ref": "#/$defs/nat"},
+            "len": {"$ref": "#/$defs/nat"}
+          }
+        },
+        "accesses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["op", "offset", "width", "elided"],
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "enum": [
+                  "idx",
+                  "load_u16_le",
+                  "load_u32_le",
+                  "load_u64_le",
+                  "copy_8",
+                  "copy_16"
+                ]
+              },
+              "offset": {"$ref": "#/$defs/nat"},
+              "width": {"type": "integer", "minimum": 1},
+              "elided": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    }
+  }
+}
