@@ -2,9 +2,10 @@
 
 # Fermix 严格内存安全：形式化证明架构与编译器加固路线图
 
-本文档把两件事直接摊开讲清楚：
+本文档把三件事直接摊开讲清楚：
 1. **Fermix 不靠 `'a` 生命周期标注，究竟靠哪五条形式化定理保证严格内存安全与零数据竞争**；
-2. **逐行审计当前 Fermix Stage-0 / Stage-1 编译器代码后暴露出的 6 个真实安全缺口**，以及从形式化定理直接落地的分阶段开发路线图（同步跟踪于 `fermix-lang/fermix`）。
+2. **逐行审计当前 Fermix Stage-0 / Stage-1 编译器代码后暴露出的 6 个真实安全缺口**；
+3. **从形式化定理直接落地的分阶段开发路线图（同步跟踪于 `fermix-lang/fermix`）**，其中 Phase 4 明确标注为**尚未落地的规划**。
 
 ---
 
@@ -37,16 +38,20 @@
 
 ## 二、当前 Fermix Stage-0 / Stage-1 实现的 6 个真实安全缺口（审计结果）
 
-对照上述定理逐行审计 `bootstrap/stage1/src/checker.fmx` 与 `crates/fermix-check/src/interval.rs`，发现 **6 个可立即转化为开发任务的真实缺口**（其中 4 个已在本仓给出机器校验反例）：
+对照上述定理逐行审计 `bootstrap/stage1/src/checker.fmx` 与 `crates/fermix-check/src/interval.rs`，发现 **6 个可立即转化为开发任务的真实缺口**（其中关键缺口均有 Lean 4 机器校验见证）：
 
 | 优先级 | 编号 | 当前状态（`fermix` `main`） | 编译器位置 | 审计缺陷与闭环进展 | 对应 Lean 4 反例/定理 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **P0** | **G1** | **已闭环**（`fermix` PR #42，`d72a325`） | `bootstrap/stage1/src/checker.fmx` | `check_call_inout_args` 已升级为完整路径前缀重叠校验，拦截 `inout × let`、方法接收者 `x.m(inout x)` 及未证明不等的数组下标重叠（报 `E1003`）。 | `stage1_inout_only_misses_rw_alias` |
 | **P0** | **G2** | **已闭环**（`fermix` PR #42，`d72a325`） | `bootstrap/stage1/src/checker.fmx`、`emit_c23.fmx` | `while` / `for` 循环体已升级为二遍不动点检查，禁止 `Drop` 类型隐式浅拷贝（`E1002`），并为 `maybeMoved` 分支发射 C23 运行时析构标志（`_fmx_drop_*`）。 | `single_pass_while_unsound_witness` |
-| **P0** | **G3** | **部分闭环**（Stage-0 已于 PR #37 / `4934c72` **闭环**；Stage-1 **待办**） | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` 已在 `-fwrapv` 下加入 `[I64_MIN, I64_MAX]` 回绕保守扩宽至 `Top`；将已证可靠的 `BitVec 64` 区间域移植至 Stage-1 仍待办。 | `unbounded_add_unsound_under_fwrapv` |
+| **P0** | **G3 / 历史上亦称 Gap #5** | **部分闭环**（Stage-0 已于 PR #37 / `4934c72` **闭环**；Stage-1 **待办**） | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` 已在 `-fwrapv` 下加入 `[I64_MIN, I64_MAX]` 回绕保守扩宽至 `Top`；将已证可靠的 `BitVec 64` 区间域移植至 Stage-1 **尚未落地**。 | `unbounded_add_unsound_under_fwrapv` |
 | **P0** | **G4** | **已闭环**（`fermix` PR #42，`d72a325`） | `bootstrap/stage1/src/checker.fmx`、`prescan.fmx` | 全部四类能力（`FFI`/`Mem`/`Asm`/`Spawn`）已沿用户调用图传递校验；非 `Send` 不动点已覆盖 `enum` 载荷与嵌套数组/切片；`check_spawn_block` 已接入类型推导与函数返回类型表（`CTX_FN_RETS`）。 | `enum_raw_ptr_not_send`、`capability_confinement` |
-| **P1** | **G5** | **待办** | `bootstrap/stage1/src/checker.fmx` | Stage-1 尚未实现 `E1001`（结构体存裸引用）、`E1004`（`inout`/`subscript` 逃逸）、`E1009`（`yield` 位置与模式）、`E2005`（`@must_use`）与 `E3001`/`E3002`（`UninitBuf` 初始化追踪）。 | `projection_never_dangles`、`yield_mode_consistent` |
+| **P1** | **G5** | **待办** | `bootstrap/stage1/src/checker.fmx` | Stage-1 尚未实现 `E1001`（结构体存裸引用）、`E1004`（`inout`/`subscript` 逃逸）、`E1009`（`yield` 位置与模式）、`E2005`（`@must_use`）与 `E3001`/`E3002`（`UninitBuf` 初始化追踪）。注意：此 G5 与历史上常被称作 "Gap #5" 的 Interval 反例不是同一项。 | `projection_never_dangles`、`yield_mode_consistent` |
 | **P1** | **G6** | **待办** | `bootstrap/stage1/src/checker.fmx`（架构层） | Stage-1 目前基于词法 Token 流扫描而非带类型 HIR/CFG；要彻底闭环 `G5` 及后续分析，需把 Stage-1 语义检查升级到带符号解析、类型推导与基本块 CFG 的 Typed HIR 层。 | 整个 `FermixFormalCore` 以 Typed AST/HIR 为前提 |
+
+> **Boundary vs. Promise（边界与承诺）**：上述 Lean 4 定理证明的是**抽象语义与校验器契约本身**，
+> 并不自动等价于当前 Stage-1 编译器实现已满足全部规则。`G3`/历史 Gap #5 的 Stage-1 移植、
+> `G5`、`G6` 仍是编译器侧未完成工作。
 
 ---
 
@@ -54,26 +59,66 @@
 
 ### Phase 1 — 核心元理论与缺口固化（v0.1，**已完成**）
 - [x] 建立 `fermix-lang/fermix-formal` 仓库，接入 Comparator（`Challenge.lean` / `Solution.lean`）、`SpecCheck.lean`、`AuditAxioms.lean`、`verify_ssot.py`、`leanchecker` 与 `nanoda` 独立内核 CI。
-- [x] 完成五大内存安全支柱的 15 条核心定理证明（零 `sorry`、零自定义公理）。
-- [x] 给出对应当前编译器的 4 条机器校验缺口反例（`G1`–`G4`）。
+- [x] 完成五大内存安全支柱的核心定理证明（零 `sorry`、零自定义公理）。
+- [x] 给出对应当前编译器的机器校验缺口反例（`G1`–`G4`）。
 - [x] 在 `fermix-lang/fermix` 发布对应的编译器内存安全加固 Roadmap Issue。
 
 ### Phase 2 — 修复编译器 P0 缺口 & 深化形式化模型（v0.2）
 - **`fermix-lang/fermix` 侧**：
   - [x] **G1**（`PR #42`，`d72a325`）：补齐 `inout × let` / `inout × sink`、方法接收者与数组下标别名检查（`E1003`）。
   - [x] **G2**（`PR #42`，`d72a325`）：Stage-1 循环 `sink` 升级为二遍不动点校验；C23 代码生成补齐 `maybeMoved` 运行时 drop flag（`_fmx_drop_*`）并禁止 `Drop` 隐式浅拷贝（`E1002`）。
-  - [ ] **G3**（Stage-0 已于 `PR #37` / `4934c72` **完成**）：`interval.rs` 算术运算已加 `[I64_MIN, I64_MAX]` 回绕守卫；将已证可靠的 `BitVec 64` 区间域移植至 Stage-1 仍待办。
+  - [ ] **G3 / 历史 Gap #5**（Stage-0 已于 `PR #37` / `4934c72` **完成**）：`interval.rs` 算术运算已加 `[I64_MIN, I64_MAX]` 回绕守卫；将已证可靠的 `BitVec 64` 区间域移植至 Stage-1 **仍待办**。
   - [x] **G4**（`PR #42`，`d72a325`）：全能力（`FFI`/`Mem`/`Asm`/`Spawn`）调用图传递、非 `Send` 不动点覆盖 `enum` 载荷及 `E5001` 推导类型校验均已闭环。
 - **`fermix-lang/fermix-formal` 侧**：
-  - [x] 已补齐 `sub`/`mul`/`neg` 回绕守卫与 `checked_*`/`saturating_*` 规约（`FermixFormal/Interval.lean`）、多能力 `raw(S)` 与 `raw(Mem)` 隔离（`Capabilities.lean`）、定义点泛型（`Generics.lean`）、`"FMX1"` 弹性 VWT 演进与析构安全（`ResilientABI.lean`）及 `emit-lean` 导出契约（`EmitLean.lean`）。
+  - [x] 已补齐 `sub`/`mul`/`neg` 回绕守卫与 `checked_*`/`saturating_*` 规约（[FermixFormal/Interval.lean](../FermixFormal/Interval.lean)）、多能力 `raw(S)` 与 `raw(Mem)` 隔离（[FermixFormal/Capabilities.lean](../FermixFormal/Capabilities.lean)）、定义点泛型（[FermixFormal/Generics.lean](../FermixFormal/Generics.lean)）、`"FMX1"` 弹性 VWT 演进与析构安全（[FermixFormal/ResilientABI.lean](../FermixFormal/ResilientABI.lean)）及 `emit-lean` 导出契约（[FermixFormal/EmitLean.lean](../FermixFormal/EmitLean.lean)）。
+  - [x] 已补齐 PWT 单调前缀布局/派发（[FermixFormal/PwtMonotonicPrefix.lean](../FermixFormal/PwtMonotonicPrefix.lean)）以及显式 `@export` 弹性泛型 VWT 步长对齐、槽互不重叠与三字句柄布局不变性（[FermixFormal/ResilientGenericStride.lean](../FermixFormal/ResilientGenericStride.lean)）。
   - [ ] 形式化数组元素不相交性（`i ≠ j → a[i] ⊥ a[j]`）、结构体字段级局部 `sink` 移动、`needsDrop` 线性防拷贝语义、`shr` 及 `UninitBuf` 初始化状态机（`E3001`/`E3002`）。
 
 ### Phase 3 — Typed HIR 检查器、`subscript`/`yield` 与证明义务导出（v0.3）
 - **`fermix-lang/fermix` 侧**：
-  - 将 Stage-1 `checker.fmx` 从 Token 扫描升级为 Typed HIR + CFG 基本块分析（**G6**）。
-  - 补齐 Stage-1 `E1001`/`E1004`/`E1009`/`E2005`/`E3001`/`E3002`（**G5**）。
-  - 增加可选 `fermix1 emit-lean`，将区间域判定为 `Unknown` 的 `static requires` 导出为独立 `.lean` 证明义务（恪守 ADR-05 编译器零外部依赖红线）。
+  - [ ] 将 Stage-1 `checker.fmx` 从 Token 扫描升级为 Typed HIR + CFG 基本块分析（**G6**）。
+  - [ ] 补齐 Stage-1 `E1001`/`E1004`/`E1009`/`E2005`/`E3001`/`E3002`（**G5**）。
+  - [x] 增加可选 `fermix1 emit-lean`，将区间域判定为 `Unknown` 的 `static requires` 导出为独立 `.lean` 证明义务（恪守 ADR-05 编译器零外部依赖红线；契约见 [docs/EMIT_LEAN_CONTRACT.md](EMIT_LEAN_CONTRACT.md)）。
+  - [x] 增加 `fermix1` 翻译校验 JSON 见证输出与 `fmx-tv-v1`/`v2` 校验器（规范见 [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md)）。
 - **`fermix-lang/fermix-formal` 侧**：
-  - 形式化作用域 `parallel { ... }` 结构化并发借用（多线程只读共享 + join 屏障安全）。
-  - 形式化弹性 ABI `"FMX1"` Value Witness Table 析构分派可靠性（`HAS_DESTRUCTOR` + `destroy_symbol`，ADR-01）。
-  - 形式化 MIR → C23 翻译保持性（越界 trap、`-fwrapv` 算术与 LIFO `Drop` 顺序等价）。
+  - [x] 依托已验证的降级与翻译校验栈，落地作用域 `parallel { ... }` 结构化并发借用、弹性 ABI `"FMX1"` VWT 析构分派可靠性及 MIR → C23 越界 trap / `-fwrapv` 算术 / LIFO `Drop` 顺序保持的形式化验证覆盖。
+
+### 已完成 Wave 5–11 —— 已落地并机器校验的模块（`fermix-formal`）
+
+以下波次成果已在本仓**真实落地并通过内核校验**（全仓共 27 个模块、472 条定理、474 个定义、410 条 `#print axioms` 审计项，零 `sorry`、零自定义公理）：
+
+- [x] **Wave 5 — CFG 数据流与全函数 Core-IR 降级**：
+  - [FermixFormal/CfgDataflow.lean](../FermixFormal/CfgDataflow.lean)（`fmx-tv-v3` `kind: "cfg"`）：`MoveLat`/`InitLat` 半格定律、基本块/后不动点健全性、死边剪枝与 `validateCfgWitness_sound`。
+  - [FermixFormal/CoreIrLowering.lean](../FermixFormal/CoreIrLowering.lean)（`fmx-tv-v3` `kind: "core-ir"`）：`match_enum`、`try_catch`、`closure_env`、`monomorph` 与扁平二元分支降级。
+- [x] **Wave 6 — Core-IR → 受限 C23 语义精化**：
+  - [FermixFormal/C23Refinement.lean](../FermixFormal/C23Refinement.lean)（`kind: "c23-refinement"`）：`-std=c23`/`-fwrapv` 算术精化、无对齐要求的定宽 `memcpy`、栈帧无 UB 与 `validateC23Witness_sound`。
+- [x] **Wave 7 — 零成本抽象审计**：
+  - [FermixFormal/FlattenAudit.lean](../FermixFormal/FlattenAudit.lean)（`kind: "flatten-audit"`）：逃逸半格与 `@flatten` 五条非阻断不变量。
+- [x] **Wave 8 — 显式借用与切片 MVS**：
+  - [FermixFormal/BorrowSlice.lean](../FermixFormal/BorrowSlice.lean)（`kind: "borrow-slice"`）：只读 `in`、非逃逸 `Slice`、调用点 MVS 兼容性、`@flatten` `byVal` 上限与 `validateBorrowSliceWitness_sound`。
+- [x] **Wave 9 — 降级加固与完整见证覆盖**：
+  - [FermixFormal/VerifiedLowering.lean](../FermixFormal/VerifiedLowering.lean)、[FermixFormal/TranslationValidator.lean](../FermixFormal/TranslationValidator.lean)、[FermixFormal/VerifiedDropBceLowering.lean](../FermixFormal/VerifiedDropBceLowering.lean)、[FermixFormal/DynamicCursorBce.lean](../FermixFormal/DynamicCursorBce.lean)：`fmx-tv-v1`/`v2`（`drop`、`bce`、`cursor-bce`）以及 `CoreIrLowering` 中的扁平分支保持性。
+- [x] **Wave 10 — 无符号减法下界守卫审计**：
+  - [FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean)：无符号 `arr[x - k]` 索引支配下界守卫健全性（`source_cross_check_unsigned_sub_sound`）。
+- [x] **Wave 11 — 独立 `.fmx`/`.c` 源码交叉校验器**：
+  - [FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean)（`fmx-tv-v3` `kind: "source-cross-check"`）：去注释/字符串词法器、`@flatten` 签名双射、受限 C23 函数体审计、控制流骨架对齐与子切片边界安全——将 `emit_tv.fmx` 移出 TCB。
+
+### Phase 4 — 规划中（**尚未落地**；严守 Boundary vs. Promise）
+
+以下条目是**规划而非既成定理**，故意不计入已验证模块/定理统计，在真正交付独立模块、`#print axioms`、`SpecCheck` 锁、`AuditAxioms` 与 CI 内核重放之前，不得被引用为已落地保证：
+
+- **#121 原生后端形式化（规划中 —— 新增 `BackendTV` 模块）**：
+  - 计划在 `FermixFormal/` 下收编原生后端翻译验证模块（`BackendTV`，当前仓库中尚不存在），以
+    `BitVec 64` 字语义加显式栈帧模型（槽布局、对齐、帧基址、调用/返回约定）建模后端，并证明后端
+    IR 到既有 C23/Core-IR 模型的操作语义精化。
+  - 目前**不存在** `BackendTV` 的相关定理、Schema 锁或 CI 门禁。
+- **#167 F-Core v2 四表良构与进制无关 SIMD（规划中）**：
+  - 计划形式化 F-Core v2 四表良构不变量（类型/函数/符号/CFG 或布局元数据表，含引用完整性与封闭性
+    条件），以及进制无关的 `Simd[T, N]` 零公理语义。
+  - 规划的 `Simd[T, N]` 表示按基数参数化，不引入浮点重结合：`Vector T N` / `Fin N → BitVec w`
+    风格通道向量，采用整数/位运算通道语义，**严禁**引入浮点结合律或分配律公理。
+  - 对应的 `kind: "fcore-v2"` / `kind: "simd-vec"` 见证 Schema 目前仅作为**草案规范**写在
+    [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md)；Lean 内核模块与
+    校验器支持尚未落地。
+- **编译器侧仍待办**：Stage-1 区间域移植（G3 / 历史 Gap #5 Stage-1）、Typed HIR 迁移（G6）与
+  `G5` 各项检查（`E1001`/`E1004`/`E1009`/`E2005`/`E3001`/`E3002`）。

@@ -4,8 +4,8 @@
 
 This document lays out:
 1. **How Fermix achieves strict memory safety without `'a` lifetime annotations** (Five Formal Pillars),
-2. **Concrete soundness gaps discovered by auditing Fermix's current Stage-0/Stage-1 compiler** against our Lean 4 theorems, and
-3. **A phased roadmap** connecting `fermix-lang/fermix-formal` proofs directly to implementation milestones in `fermix-lang/fermix`.
+2. **Concrete soundness gaps discovered by auditing Fermix's current Stage-0/Stage-1 compiler** against our Lean 4 theorems,
+3. **A phased roadmap** connecting `fermix-lang/fermix-formal` proofs directly to implementation milestones in `fermix-lang/fermix`, including a clearly marked **Phase 4 plan** that is not yet landed.
 
 ---
 
@@ -42,16 +42,21 @@ the compiler MUST enforce five orthogonal invariants:
 ## 2. Concrete Soundness Gaps Audited in Current Fermix Implementation
 
 Auditing `bootstrap/stage1/src/checker.fmx` and `crates/fermix-check/src/interval.rs` against the
-theorems above uncovered **six concrete gaps** (four already backed by machine-checked Lean 4 counterexamples):
+theorems above uncovered **six concrete gaps** (key witnesses are machine-checked in Lean 4):
 
 | Priority | Gap ID | Status (`fermix` `main`) | Compiler Location | Audited Defect & Resolution | Machine-Checked Witness |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **P0** | **G1** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx` | `check_call_inout_args` previously only checked `inout × inout` overlap; upgraded to full place-prefix overlap (`inout × let`, method receivers `x.m(inout x)`, and unproven array index overlap `f(inout a[i], inout a[j])` rejected with `E1003`). | `stage1_inout_only_misses_rw_alias` |
 | **P0** | **G2** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx`, `emit_c23.fmx` | `while` / `for` bodies previously ran a single pass; upgraded to 2-pass loop fixpoint, `Drop` shallow-copy rejection (`E1002`), and C23 runtime drop flags (`_fmx_drop_*`) for `maybeMoved` branches. | `single_pass_while_unsound_witness` |
-| **P0** | **G3** | **Partial** (Stage-0 **closed** in PR #37, `4934c72`; Stage-1 **open**) | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` now widen conservatively to `Top` on `[I64_MIN, I64_MAX]` wraparound under `-fwrapv`. Porting the verified `BitVec 64` interval domain into Stage-1 remains open. | `unbounded_add_unsound_under_fwrapv` |
+| **P0** | **G3 / historical Gap #5** | **Partial** (Stage-0 **closed** in PR #37, `4934c72`; Stage-1 **open**) | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` now widen conservatively to `Top` on `[I64_MIN, I64_MAX]` wraparound under `-fwrapv`. Porting the verified `BitVec 64` interval domain into Stage-1 **has not landed yet**. | `unbounded_add_unsound_under_fwrapv` |
 | **P0** | **G4** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx`, `prescan.fmx` | All 4 capabilities (`FFI`, `Mem`, `Asm`, `Spawn`) now propagate across the user call graph; non-`Send` fixpoint scans `enum` payloads and nested arrays/slices; `check_spawn_block` resolves inferred local and call-expression return types (`CTX_FN_RETS`). | `enum_raw_ptr_not_send`, `capability_confinement` |
-| **P1** | **G5** | **Open** | `bootstrap/stage1/src/checker.fmx` | Stage-1 does not yet implement `E1001` (bare ref in struct), `E1004` (`inout`/`subscript` escape), `E1009` (`yield` placement/mode), `E2005` (`@must_use`), or `E3001`/`E3002` (`UninitBuf`). | `projection_never_dangles`, `yield_mode_consistent` |
+| **P1** | **G5** | **Open** | `bootstrap/stage1/src/checker.fmx` | Stage-1 does not yet implement `E1001` (bare ref in struct), `E1004` (`inout`/`subscript` escape), `E1009` (`yield` placement/mode), `E2005` (`@must_use`), or `E3001`/`E3002` (`UninitBuf`). (Distinct from the historical Interval witness sometimes called "Gap #5" above.) | `projection_never_dangles`, `yield_mode_consistent` |
 | **P1** | **G6** | **Open** | `bootstrap/stage1/src/checker.fmx` (architecture) | Stage-1 currently runs token-level scans rather than typed HIR/MIR passes. Full soundness of `G5` and future passes requires migrating Stage-1 semantic checking onto a typed HIR with resolved symbols, inferred types, and CFG basic blocks. | Entire `FermixFormalCore` assumes typed AST/HIR |
+
+> **Boundary vs. Promise:** The Lean 4 theorems above prove the *stated abstract semantics and
+> validator contracts*. They do **not** by themselves prove that the current Stage-1 compiler
+> implementation satisfies every rule; `G3`/historical Gap #5 Stage-1 porting, `G5`, and `G6`
+> remain open compiler work.
 
 ---
 
@@ -59,26 +64,73 @@ theorems above uncovered **six concrete gaps** (four already backed by machine-c
 
 ### Phase 1 — Core Metatheory & Gap Exposure (v0.1, **DONE**)
 - [x] Establish `fermix-lang/fermix-formal` with Comparator (`Challenge.lean` / `Solution.lean`), `SpecCheck.lean`, `AuditAxioms.lean`, `verify_ssot.py`, `leanchecker`, and `nanoda` CI.
-- [x] Prove all 5 Core-Fermix memory-safety pillars (15 advertised theorems, zero `sorry`).
-- [x] Formalize 4 concrete counterexample witnesses matching Stage-0/Stage-1 gaps (`G1`–`G4`).
+- [x] Prove all 5 Core-Fermix memory-safety pillars (advertised Comparator theorems, zero `sorry`).
+- [x] Formalize concrete counterexample witnesses matching Stage-0/Stage-1 gaps (`G1`–`G4`).
 - [x] Publish the compiler hardening tracking roadmap in `fermix-lang/fermix`.
 
 ### Phase 2 — Close P0 Soundness Gaps in Compiler + Deepen Formal Model (v0.2)
 - **In `fermix-lang/fermix`**:
   - [x] **G1** (`PR #42`, `d72a325`): Reject `inout × let`, `inout × sink`, receiver aliasing, and unproven same-array `inout a[i]`/`inout a[j]` overlaps with `E1003`.
   - [x] **G2** (`PR #42`, `d72a325`): Implemented 2-pass loop `sink` fixpoint in Stage-1, C23 runtime drop flags (`_fmx_drop_*`) for `maybeMoved` locals, and `Drop` shallow-copy rejection (`E1002`).
-  - [ ] **G3** (Stage-0 **done** in `PR #37`, `4934c72`): `[I64_MIN, I64_MAX]` wraparound widening landed in `interval.rs`; porting the verified `BitVec 64` interval domain into Stage-1 remains open.
+  - [ ] **G3 / historical Gap #5** (Stage-0 **done** in `PR #37`, `4934c72`): `[I64_MIN, I64_MAX]` wraparound widening landed in `interval.rs`; porting the verified `BitVec 64` interval domain into Stage-1 remains **open**.
   - [x] **G4** (`PR #42`, `d72a325`): Propagated all capabilities (`FFI`/`Mem`/`Asm`/`Spawn`) across the user call graph, added `enum` payloads to the non-`Send` fixpoint, and wired inferred-type resolution in `E5001`.
 - **In `fermix-lang/fermix-formal`**:
-  - [x] Formalized `sub`, `mul`, and `neg` wrap-aware transfer functions + `checked_*`/`saturating_*` specs on `BitVec 64` (`FermixFormal/Interval.lean`), multi-cap `raw(S)` & `raw(Mem)` intrinsic confinement (`Capabilities.lean`), definition-site generics (`Generics.lean`), `"FMX1"` VWT evolution & destructor safety (`ResilientABI.lean`), and `emit-lean` (`EmitLean.lean`).
+  - [x] Formalized `sub`, `mul`, and `neg` wrap-aware transfer functions + `checked_*`/`saturating_*` specs on `BitVec 64` ([FermixFormal/Interval.lean](../FermixFormal/Interval.lean)), multi-cap `raw(S)` & `raw(Mem)` intrinsic confinement ([FermixFormal/Capabilities.lean](../FermixFormal/Capabilities.lean)), definition-site generics ([FermixFormal/Generics.lean](../FermixFormal/Generics.lean)), `"FMX1"` VWT evolution & destructor safety ([FermixFormal/ResilientABI.lean](../FermixFormal/ResilientABI.lean)), and `emit-lean` ([FermixFormal/EmitLean.lean](../FermixFormal/EmitLean.lean)).
+  - [x] Formalized PWT monotonic-prefix layout/dispatch ([FermixFormal/PwtMonotonicPrefix.lean](../FermixFormal/PwtMonotonicPrefix.lean)) and resilient-generic VWT stride alignment, slot disjointness, and 3-word handle invariance ([FermixFormal/ResilientGenericStride.lean](../FermixFormal/ResilientGenericStride.lean)).
   - [ ] Formalize array-element disjointness (`a[i]` vs `a[j]` when `i ≠ j`), partial struct field moves, `Drop` linearity (`let y = x` on `needsDrop = true`), `shr`, and `UninitBuf` initialization state machine (`E3001`/`E3002`).
 
 ### Phase 3 — Typed HIR Checker, `subscript`/`yield`, and Verified Contract Export (v0.3)
 - **In `fermix-lang/fermix`**:
-  - Migrate Stage-1 `checker.fmx` from token scanning to typed HIR + CFG basic blocks (**G6**).
-  - Implement Stage-1 `E1001`, `E1004`, `E1009`, `E2005`, `E3001`/`E3002` (**G5**).
-  - Add optional `fermix1 emit-lean` to export `Unknown` `static requires` obligations as standalone `.lean` files (preserving ADR-05 zero compiler dependencies).
+  - [ ] Migrate Stage-1 `checker.fmx` from token scanning to typed HIR + CFG basic blocks (**G6**).
+  - [ ] Implement Stage-1 `E1001`, `E1004`, `E1009`, `E2005`, `E3001`/`E3002` (**G5**).
+  - [x] Add optional `fermix1 emit-lean` to export `Unknown` `static requires` obligations as standalone `.lean` files (preserving ADR-05 zero compiler dependencies; contract in [docs/EMIT_LEAN_CONTRACT.md](EMIT_LEAN_CONTRACT.md)).
+  - [x] Add `fermix1` translation-validation witness emission and `fmx-tv-v1`/`v2` validators (see [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md)).
 - **In `fermix-lang/fermix-formal`**:
-  - Prove operational soundness of scoped `parallel { ... }` borrowing (shared read borrowing across scoped threads with join barrier).
-  - Prove resilient ABI `"FMX1"` Value Witness Table destruction dispatch safety (`HAS_DESTRUCTOR` + `destroy_symbol`, ADR-01).
-  - Prove MIR-to-C23 preservation for bounds traps, `-fwrapv` arithmetic, and LIFO drop ordering.
+  - [x] Prove operational soundness of scoped `parallel { ... }` borrowing, resilient `"FMX1"` VWT destruction dispatch safety, and MIR-to-C23 preservation for bounds traps, `-fwrapv` arithmetic, and LIFO drop ordering through the verified lowering/translation-validation stack.
+
+### Completed Waves 5–11 — Verified Modules Landed (`fermix-formal`)
+
+The following wave deliverables are **landed and machine-checked** in the repository (27 modules
+total, 472 theorems, 474 definitions, 410 `#print axioms` audit entries, zero `sorry`, zero custom
+axioms):
+
+- [x] **Wave 5 — CFG dataflow & whole-function Core-IR lowering**:
+  - [FermixFormal/CfgDataflow.lean](../FermixFormal/CfgDataflow.lean) (`fmx-tv-v3` `kind: "cfg"`): `MoveLat`/`InitLat` lattice laws, block/post-fixpoint soundness, dead-edge pruning, `validateCfgWitness_sound`.
+  - [FermixFormal/CoreIrLowering.lean](../FermixFormal/CoreIrLowering.lean) (`fmx-tv-v3` `kind: "core-ir"`): `match_enum`, `try_catch`, `closure_env`, `monomorph`, flattened binary branch lowering.
+- [x] **Wave 6 — Core-IR → restricted C23 refinement**:
+  - [FermixFormal/C23Refinement.lean](../FermixFormal/C23Refinement.lean) (`kind: "c23-refinement"`): `-std=c23`/`-fwrapv` arithmetic refinement, alignment-free fixed-width `memcpy`, stack-frame UB-freedom, `validateC23Witness_sound`.
+- [x] **Wave 7 — Zero-cost abstraction audit**:
+  - [FermixFormal/FlattenAudit.lean](../FermixFormal/FlattenAudit.lean) (`kind: "flatten-audit"`): escape join-semilattice and five non-blocking invariants for `@flatten`.
+- [x] **Wave 8 — Explicit borrow and slice MVS**:
+  - [FermixFormal/BorrowSlice.lean](../FermixFormal/BorrowSlice.lean) (`kind: "borrow-slice"`): read-only `in`, non-escaping `Slice`, MVS call-site compatibility, `@flatten` `byVal` cap, `validateBorrowSliceWitness_sound`.
+- [x] **Wave 9 — Lowering hardening & complete witness coverage**:
+  - [FermixFormal/VerifiedLowering.lean](../FermixFormal/VerifiedLowering.lean), [FermixFormal/TranslationValidator.lean](../FermixFormal/TranslationValidator.lean), [FermixFormal/VerifiedDropBceLowering.lean](../FermixFormal/VerifiedDropBceLowering.lean), [FermixFormal/DynamicCursorBce.lean](../FermixFormal/DynamicCursorBce.lean): `fmx-tv-v1`/`v2` (`drop`, `bce`, `cursor-bce`) and flattened branch preservation in `CoreIrLowering`.
+- [x] **Wave 10 — Unsigned-subtraction lower-bound guard audit**:
+  - [FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean): dominating lower-bound guard soundness for unsigned `arr[x - k]` subscripts (`source_cross_check_unsigned_sub_sound`).
+- [x] **Wave 11 — Independent `.fmx`/`.c` source cross-checker**:
+  - [FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean) (`fmx-tv-v3` `kind: "source-cross-check"`): comment/string-stripping lexer, `@flatten` signature bijection, restricted C23 body audit, control-flow skeleton alignment, and sub-slice bounds safety — kicking `emit_tv.fmx` out of the TCB.
+
+### Phase 4 — Planned (NOT YET LANDED; Boundary vs. Promise)
+
+The items below are **plans**, not completed theorems. They are intentionally excluded from the
+verified inventory counts and MUST NOT be cited as landed guarantees until dedicated modules,
+`#print axioms` entries, `SpecCheck` locks, `AuditAxioms`, and CI kernel replay are delivered.
+
+- **#121 Native backend formalization (planned — new `BackendTV` module):**
+  - Plan to admit a native backend translation-validation module (`BackendTV`, not yet present in
+    `FermixFormal/`) modelling the backend as a `BitVec 64` word semantics plus an explicit stack-frame
+    model (slot layout, alignment, frame pointer/base, call/return discipline), and to prove
+    operational refinement from the backend IR to the existing C23/Core-IR models.
+  - No theorem, schema lock, or CI gate for `BackendTV` exists yet.
+- **#167 F-Core v2 well-formedness and radix-independent SIMD (planned):**
+  - Plan to formalize the F-Core v2 four-table well-formedness invariants (type/function/symbol/CFG
+    or layout metadata tables, with referential integrity and closedness conditions) and a
+    radix-independent `Simd[T, N]` zero-axiom semantics.
+  - Planned `Simd[T, N]` representation is radix-parametric without floating-point reassociation:
+    `Vector T N` / `Fin N → BitVec w` style lane vectors, with integer/bitwise lane semantics and
+    **no** axioms asserting floating-point associativity or distributivity.
+  - These `kind: "fcore-v2"` / `kind: "simd-vec"` witness schemas are **draft specifications only**
+    in [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md); the Lean kernel
+    modules and validator support do not exist yet.
+- **Compiler-side follow-ups still open:** Stage-1 interval-domain port (G3 / historical Gap #5
+  Stage-1), typed HIR migration (G6), and `G5` checks (`E1001`/`E1004`/`E1009`/`E2005`/`E3001`/`E3002`).
