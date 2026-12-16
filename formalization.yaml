@@ -5,20 +5,22 @@ project:
   name: "Core-Fermix Memory Safety Metatheory (Lean 4 Formalization)"
   description: >-
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
-    and static-contract soundness guarantees of the Fermix systems programming language
-    (SPEC v0.2, ADR-01 through ADR-13).  Covers eight verified modules: (1) structural `Send`
-    and `Drop` classification (proving `Send` types contain no raw pointers and exposing
-    Stage-1's enum payload gap); (2) Mutable Value Semantics (MVS) Law of Exclusivity
-    (`inout` vs `inout` and `inout` vs `let`), flow-sensitive `sink` ownership with loop
-    fixpoint soundness, and deterministic LIFO `Drop`; (3) two's-complement `BitVec 64`
-    (`-fwrapv`) interval and bitwise mask narrowing soundness, full wrap-guarded arithmetic
-    (`add`/`sub`/`mul`/`neg`), and `checked_*`/`saturating_*` specifications; (4) transitive
-    `using(...)` capability confinement, generalized multi-capability `raw(S)` blocks,
-    raw-pointer/MMIO `raw(Mem)` intrinsic confinement, and disjoint thread-ownership
-    preservation under `sink` transfer; (5) `'a`-free 2-level lexical `subscript`/`yield`
-    non-escaping projection soundness; (6) ADR-02 definition-site generic bound soundness;
-    (7) `"FMX1"` `resilient struct` Value Witness Table layout-evolution and destructor safety;
-    and (8) standalone `fermix1 emit-lean` (`fmx-lean-v1`) proof-obligation export soundness.
+    static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
+    language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
+    Spans 25 verified modules under `FermixFormal/` (432 theorems including 33 comparator exports
+    in `FermixFormal/Basic.lean`, and 416 `def` declarations, zero `sorry`, zero custom axioms):
+    structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
+    flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
+    `BitVec 64` (`-fwrapv`) interval and bitwise mask narrowing, wrap-guarded arithmetic, and
+    `checked_*`/`saturating_*` specs; transitive `using(...)`, multi-capability `raw(S)`, and
+    `raw(Mem)` confinement with disjoint thread-ownership transfer; non-escaping `subscript`/`yield`
+    projections, lexical closures, and read-only `in` / `Slice` MVS borrowing; ADR-02 definition-site
+    generics; `"FMX1"` `resilient struct` Value Witness Table layout evolution; `fmx-lean-v1`
+    proof-obligation export and `fmx-lean-v2` pure-Fermix functional extraction bridge; weak-memory
+    atomics and SMP revocation; `fermix-os` kernel subsystems (`vmm`/`spsc`/`pmm`) and supply-chain
+    dependency DAGs; F-Core BCE, verified `defer`/`errdefer`/`Drop`-flag/dynamic-cursor-BCE lowering,
+    CFG dataflow, Core-IR lowering, restricted C23 refinement, zero-cost flatten audit, and
+    independent `.fmx`/`.c` source cross-checking (`fmx-tv-v1`/`v2`/`v3`).
   authors:
     - name: "Su MingKai"
       github: "3y3y3y-huaiji"
@@ -63,31 +65,38 @@ classification:
   arxiv: ["cs.PL", "cs.LO"]
 
 sources:
-  - title: "Fermix v0.2 Language Specification and Architecture Decision Records"
+  - title: "Fermix v1.0.0-beta.1 Language Specification, ABI 1.0.0-beta.1 (FMX1), and Architecture Decision Records"
     id: "https://github.com/fermix-lang/fermix"
     type: "web post"
     relationship: background
-    note: "Target language specification (SPEC.md, docs/DECISIONS.md ADR-01..ADR-13) and Stage-0/Stage-1 compiler implementations audited by this formalization."
+    note: "Target language specification (SPEC.md, ABI 1.0.0-beta.1 / FMX1, docs/DECISIONS.md ADR-01..ADR-13) and Stage-0/Stage-1 compiler implementations audited by this formalization."
 
 related_formalizations: []
 
 status:
   scope: >-
-    Formalized in v0.2: Core-Fermix structural `Send` soundness, field-granular MVS Law of
-    Exclusivity, flow-sensitive `sink` ownership with loop-invariant fixpoint, LIFO `Drop`
-    zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise mask narrowing (`&&&`, `|||`,
-    `^^^`), complete wrap-guarded interval arithmetic (`add`/`sub`/`mul`/`neg`), explicit
-    `checked_*` and `saturating_*` arithmetic specs, dual-track `where` comparison soundness,
-    transitive `using(...)` and multi-capability `raw(S)` confinement, `raw(Mem)` intrinsic
-    confinement for raw pointers and volatile MMIO, 2-thread disjoint ownership under `sink`,
-    2-level lexical `subscript`/`yield` non-escaping projections, ADR-02 definition-site
-    generic bound soundness, `"FMX1"` `resilient struct` Value Witness Table layout-evolution
-    and destructor dispatch safety, `fermix1 emit-lean` (`fmx-lean-v1`) proof-obligation export
-    soundness, and four machine-checked counterexample witnesses corresponding to Stage-0/Stage-1
-    compiler gaps.
-    Not yet formalized (tracked on roadmap): full MIR-to-C23 compilation correctness,
-    array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
-    and relaxed memory atomics.
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 25 verified modules
+    (432 theorems including 33 comparator exports, 416 `def` declarations): Core-Fermix structural
+    `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
+    loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
+    mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
+    (`add`/`sub`/`mul`/`neg`), explicit `checked_*` and `saturating_*` arithmetic specs, dual-track
+    `where` comparison soundness, transitive `using(...)` and multi-capability `raw(S)` confinement,
+    `raw(Mem)` intrinsic confinement for raw pointers and volatile MMIO, 2-thread disjoint ownership
+    under `sink`, 2-level lexical `subscript`/`yield` non-escaping projections, non-escaping lexical
+    closures, explicit read-only `in` borrowing and non-escaping `Slice` MVS semantics, ADR-02
+    definition-site generic bound soundness, `"FMX1"` `resilient struct` Value Witness Table
+    layout-evolution and destructor dispatch safety, `fermix1 emit-lean` (`fmx-lean-v1`)
+    proof-obligation export soundness, `fmx-lean-v2` pure-Fermix functional extraction bridge
+    (`CapKernelBridge`), release/acquire atomics and SMP revocation, `fermix-os` kernel subsystems
+    (`vmm`/`spsc`/`pmm`), package dependency DAG & supply-chain confinement, F-Core bulk-slice and
+    dynamic cursor-guard BCE, verified `defer`/`errdefer`/`Drop`-flag lowering, CFG basic-block
+    abstract interpretation, Surface HIR → Core-IR lowering, restricted C23 semantic refinement,
+    zero-cost flatten audit, independent `.fmx`/`.c` source cross-checking (`fmx-tv-v1`/`v2`/`v3`),
+    and machine-checked counterexample witnesses corresponding to historical compiler gaps.
+    Not yet formalized (tracked on roadmap): full interprocedural MIR-to-C23 compilation correctness,
+    dynamic array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
+    and full C11/C23 relaxed memory atomics.
   sorry_count: 0
   sorry_in_definitions: 0
   axioms: []
@@ -109,11 +118,13 @@ automation:
 
 fidelity:
   divergences: >-
-    This formalization models Core-Fermix (intraprocedural ownership, field-path exclusivity,
-    64-bit two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)`
-    intrinsic confinement, 2-level lexical projections, exclusive thread-heap transfer, ADR-02
-    definition-site generics, `"FMX1"` VWT layout evolution, and `emit-lean` obligations).
-    Divergences between the idealized sound rules and the current Stage-0/Stage-1 compiler are
+    This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1")
+    across 25 verified modules (intraprocedural ownership, field-path exclusivity, 64-bit
+    two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
+    confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
+    exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
+    `fmx-lean-v1`/`fmx-lean-v2` proof & extraction bridges, and `fmx-tv-v1`/`v2`/`v3` translation
+    validation). Divergences between the idealized sound rules and compiler implementations are
     explicitly formalized as counterexample witnesses and tracked in `docs/ROADMAP.md` and
     `fermix-lang/fermix`.
 
