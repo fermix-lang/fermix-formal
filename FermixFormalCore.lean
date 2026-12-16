@@ -25,6 +25,8 @@ import FermixFormal.FlattenAudit
 import FermixFormal.BorrowSlice
 import FermixFormal.SourceCrossCheck
 import FermixFormal.BackendTV
+import FermixFormal.FCoreV2
+import FermixFormal.SimdVec
 import FermixFormal.Basic
 
 /-!

@@ -518,3 +518,38 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.BackendTV.tail_rec_loop_sound
 #print axioms FermixFormal.BackendTV.leaf_omit_fp_sound
 #print axioms FermixFormal.BackendTV.leaf_omit_fp_refines_framed
+
+-- FermixFormal.FCoreV2 (fermix#167 F-Core v2 four-table schema, layouts, Load/Store, E6002 ABI)
+#print axioms FermixFormal.FCoreV2.alignUp_dvd
+#print axioms FermixFormal.FCoreV2.alignUp_ge
+#print axioms FermixFormal.FCoreV2.alignUp_lt
+#print axioms FermixFormal.FCoreV2.maxFieldAlign_pos
+#print axioms FermixFormal.FCoreV2.frozen_layout_fields_disjoint_and_aligned
+#print axioms FermixFormal.FCoreV2.opaque_vwt_hides_internal_offsets
+#print axioms FermixFormal.FCoreV2.resilient_layout_evolution_preserves_handle
+#print axioms FermixFormal.FCoreV2.simd_byval_ret_export_c_rejected_e6002
+#print axioms FermixFormal.FCoreV2.simd_byval_param_export_c_rejected_e6002
+#print axioms FermixFormal.FCoreV2.simd_in_resilient_struct_rejected_e6002
+#print axioms FermixFormal.FCoreV2.simd_byval_abi_rejected_e6002
+#print axioms FermixFormal.FCoreV2.evalExprRel_eq_evalExpr
+#print axioms FermixFormal.FCoreV2.fcore_v2_expr_eval_deterministic
+#print axioms FermixFormal.FCoreV2.fcore_v2_load_store_sound
+#print axioms FermixFormal.FCoreV2.fcore_v2_module_valid_witness
+
+-- FermixFormal.SimdVec (fermix#167 radix-agnostic SimdVec, pow2 chunk+tail lowering, AVX2 cap discharge)
+#print axioms FermixFormal.SimdVec.joinLane_splitLane
+#print axioms FermixFormal.SimdVec.splitLane_joinLane
+#print axioms FermixFormal.SimdVec.pow2_chunk_plus_tail_partition
+#print axioms FermixFormal.SimdVec.reassemble_lower_id
+#print axioms FermixFormal.SimdVec.chunk_tail_map_unary_equiv
+#print axioms FermixFormal.SimdVec.chunk_tail_map_equiv
+#print axioms FermixFormal.SimdVec.chunk_tail_core_ops_equiv
+#print axioms FermixFormal.SimdVec.non_pow2_partition_counts_witness
+#print axioms FermixFormal.SimdVec.non_pow2_vec3_k4_witness
+#print axioms FermixFormal.SimdVec.non_pow2_vec5_k4_witness
+#print axioms FermixFormal.SimdVec.non_pow2_vec9_k8_witness
+#print axioms FermixFormal.SimdVec.non_pow2_vec27_k8_witness
+#print axioms FermixFormal.SimdVec.execSafe_true
+#print axioms FermixFormal.SimdVec.cpu_has_cap_discharge_sound
+#print axioms FermixFormal.SimdVec.if_cpu_has_avx2_discharges_then_branch
+#print axioms FermixFormal.SimdVec.else_branch_avx2_not_discharged_witness
