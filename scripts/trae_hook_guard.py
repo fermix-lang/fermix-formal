@@ -47,19 +47,25 @@ from typing import Any, Callable
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 SESSION_START_CONTEXT = (
-    "[fermix-formal Redlines & 4-Lane Trae Claiming Protocol]\n"
-    "1. Proof Redlines: zero `sorry` (except `Challenge.lean` statements), zero `admit`, "
-    "zero `native_decide`, zero custom `axiom`. All proofs in `FermixFormal/*.lean`, "
-    "`FermixFormalCore.lean`, `Solution.lean`, and `SpecCheck.lean` must be pure Lean 4 "
-    "kernel proofs using only `{propext, Quot.sound, Classical.choice}` with "
-    "`-KwarningAsError=true`. Never weaken `Challenge.lean` or `SpecCheck.lean` locks.\n"
-    "2. 4-Lane Trae Claiming: pick only `agent:ready` issues, claim with `lane:agent-N` "
-    "(`lane:agent-1..4`) + `status:in-progress` before editing, respect `track:no-seed`, "
-    "and NEVER touch `human:architecture` issues.\n"
-    "3. Protected Paths & Local Gates: never edit root `TODO.md`, `.trae/**`, "
+    "[fermix-formal Redlines & 4-Lane Trae Agent Protocol]\n"
+    "1. Claim Lock & Git Discipline: pick only `agent:ready` issues, claim with "
+    "`lane:agent-N,status:in-progress` (`lane:agent-1..4`) before editing, respect "
+    "`track:no-seed`, and NEVER touch `human:architecture` issues. Never push to "
+    "`main`; strictly enforce 1 issue = 1 branch = 1 PR.\n"
+    "2. Pure-Kernel Lean 4 Redline: zero `sorry` (except `Challenge.lean` statements), "
+    "zero custom `axiom`, zero `admit`, zero `native_decide`, zero `unsafe`, and zero "
+    "`@[extern]` (standard axioms `{propext, Quot.sound, Classical.choice}` only, "
+    "`-KwarningAsError=true`). Never weaken `Challenge.lean` or `SpecCheck.lean` locks; "
+    "verify with `lake build` and `leanchecker`.\n"
+    "3. PR Format Gate: Conventional Commits English title; `## 简体中文` BEFORE "
+    "`## Summary`; include `Closes #<N>` (or `Refs: #<N>` / `Tracking: none`); and "
+    "`## Verification` with `- [x]` items.\n"
+    "4. Protected Paths & Local Gates: never edit root `TODO.md`, `.trae/**`, "
     "`.github/workflows/**`, `lakefile.lean`, `lakefile.toml`, `lean-toolchain`, or "
-    "`scripts/**` in unattended runs; stage files by explicit name and pass "
-    "`check_no_secrets.py --tree`, `verify_ssot.py`, and guard unit tests before pushing."
+    "`scripts/**` in unattended runs; pass `check_no_secrets.py --tree`, "
+    "`verify_ssot.py`, and guard unit tests before pushing.\n"
+    "5. Stop Discipline: once the PR is open, CI is green, and the working tree is "
+    "clean/pushed, stop immediately to release the lane slot."
 )
 
 PROTECTED_EXACT_PATHS = frozenset(
@@ -316,16 +322,28 @@ def fetch_github_tracker_via_api(
             head_q = urllib.parse.quote(f"{owner}:{norm_branch}", safe="")
             pr_url = (
                 f"https://api.github.com/repos/{urllib.parse.quote(owner)}/"
-                f"{urllib.parse.quote(repo)}/pulls?state=open&head={head_q}"
+                f"{urllib.parse.quote(repo)}/pulls?state=all&head={head_q}"
             )
             prs = fetch_json(pr_url, headers, 5.0)
-            if isinstance(prs, list) and prs and isinstance(prs[0], dict) and prs[0].get("number"):
-                pr = prs[0]
-                return {
-                    "source": f"PR #{pr['number']}",
-                    "tracker_kind": "pr",
-                    "body": str(pr.get("body") or ""),
-                }
+            if isinstance(prs, list):
+                valid_prs = [p for p in prs if isinstance(p, dict) and p.get("number")]
+                if valid_prs:
+                    def _api_pr_state(item: dict[str, Any]) -> str:
+                        if item.get("merged_at"):
+                            return "MERGED"
+                        raw_state = str(item.get("state") or "").strip().upper()
+                        if raw_state in ("OPEN", "MERGED", "CLOSED"):
+                            return raw_state
+                        return "OPEN"
+
+                    priority = {"OPEN": 0, "MERGED": 1, "CLOSED": 2}
+                    pr = min(valid_prs, key=lambda p: priority.get(_api_pr_state(p), 3))
+                    return {
+                        "source": f"PR #{pr['number']}",
+                        "tracker_kind": "pr",
+                        "pr_state": _api_pr_state(pr),
+                        "body": str(pr.get("body") or ""),
+                    }
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             pass
 
@@ -408,7 +426,7 @@ def resolve_tracking_context(cwd: str) -> dict[str, Any]:
 def fetch_github_tracker(cwd: str) -> dict[str, str] | None:
     try:
         res = subprocess.run(
-            ["gh", "pr", "view", "--json", "number,body"],
+            ["gh", "pr", "view", "--json", "number,body,state"],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -417,9 +435,11 @@ def fetch_github_tracker(cwd: str) -> dict[str, str] | None:
         )
         pr = json.loads(res.stdout)
         if isinstance(pr, dict) and pr.get("number"):
+            pr_state = str(pr.get("state") or "OPEN").strip().upper()
             return {
                 "source": f"PR #{pr['number']}",
                 "tracker_kind": "pr",
+                "pr_state": pr_state,
                 "body": str(pr.get("body") or ""),
             }
     except (subprocess.SubprocessError, ValueError, OSError):
@@ -502,6 +522,13 @@ CI_FAILURE_CONCLUSIONS: frozenset[str] = frozenset(
         "ERROR",
     }
 )
+CI_SUCCESS_CONCLUSIONS: frozenset[str] = frozenset(
+    {
+        "SUCCESS",
+        "NEUTRAL",
+        "SKIPPED",
+    }
+)
 CI_PENDING_STATES: frozenset[str] = frozenset(
     {
         "QUEUED",
@@ -512,19 +539,109 @@ CI_PENDING_STATES: frozenset[str] = frozenset(
         "EXPECTED",
     }
 )
+_CI_TIMESTAMP_KEYS: tuple[str, ...] = (
+    "completedAt",
+    "completed_at",
+    "startedAt",
+    "started_at",
+    "updatedAt",
+    "updated_at",
+    "createdAt",
+    "created_at",
+)
+
+
+def _parse_ci_timestamp(raw: Any) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
+def _ci_item_latest_timestamp(item: dict[str, Any]) -> float | None:
+    best: float | None = None
+    for key in _CI_TIMESTAMP_KEYS:
+        ts = _parse_ci_timestamp(item.get(key))
+        if ts is not None and (best is None or ts > best):
+            best = ts
+    return best
+
+
+def _ci_item_numeric_id(item: dict[str, Any]) -> int | None:
+    raw_id = item.get("id")
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return raw_id
+    if isinstance(raw_id, str) and raw_id.strip().isdigit():
+        return int(raw_id.strip())
+    return None
+
+
+def _select_latest_ci_item(entries: list[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
+    if len(entries) == 1:
+        return entries[0][1]
+
+    enriched: list[tuple[int, dict[str, Any], float | None, int | None]] = [
+        (idx, item, _ci_item_latest_timestamp(item), _ci_item_numeric_id(item))
+        for idx, item in entries
+    ]
+    if any(ts is not None for _, _, ts, _ in enriched):
+        winner = max(
+            enriched,
+            key=lambda e: (
+                1 if e[2] is not None else 0,
+                e[2] if e[2] is not None else float("-inf"),
+                e[3] if e[3] is not None else -1,
+                e[0],
+            ),
+        )
+        return winner[1]
+
+    if any(num_id is not None for _, _, _, num_id in enriched):
+        winner = max(
+            enriched,
+            key=lambda e: (
+                1 if e[3] is not None else 0,
+                e[3] if e[3] is not None else -1,
+                e[0],
+            ),
+        )
+        return winner[1]
+
+    # Without timestamps or numeric IDs, prefer non-CANCELLED runs over superseded
+    # CANCELLED runs (especially SUCCESS/NEUTRAL/SKIPPED), then prefer later entries.
+    def _no_ts_rank(entry: tuple[int, dict[str, Any], float | None, int | None]) -> tuple[int, int]:
+        idx, item, _, _ = entry
+        conclusion = str(item.get("conclusion") or "").upper()
+        state = str(item.get("state") or "").upper()
+        is_cancelled = conclusion == "CANCELLED" or state == "CANCELLED"
+        return (0 if is_cancelled else 1, idx)
+
+    return max(enriched, key=_no_ts_rank)[1]
 
 
 def classify_ci_rollup(items: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
-    """Return (failed_names, pending_names) from GitHub check-run/status items."""
-    failed: list[str] = []
-    pending: list[str] = []
-    for item in items:
+    """Return deduplicated (failed_names, pending_names) from GitHub check-run/status items."""
+    grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, item in enumerate(items):
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or item.get("context") or "unnamed-check").strip()
-        status = str(item.get("status") or "").upper()
-        conclusion = str(item.get("conclusion") or "").upper()
-        state = str(item.get("state") or "").upper()
+        grouped.setdefault(name, []).append((idx, item))
+
+    failed: list[str] = []
+    pending: list[str] = []
+    for name, entries in grouped.items():
+        latest = _select_latest_ci_item(entries)
+        status = str(latest.get("status") or "").upper()
+        conclusion = str(latest.get("conclusion") or "").upper()
+        state = str(latest.get("state") or "").upper()
+        if conclusion in CI_SUCCESS_CONCLUSIONS or state in CI_SUCCESS_CONCLUSIONS:
+            continue
         if conclusion in CI_FAILURE_CONCLUSIONS or state in CI_FAILURE_CONCLUSIONS:
             failed.append(name)
         elif (
@@ -615,16 +732,19 @@ def check_pr_ci_status(
         pr_label = "当前提交"
         rollup: list[dict[str, Any]] | None = None
 
+        pr_state = ""
         if pr_data is not None:
             state = str(pr_data.get("state") or "").upper()
+            pr_state = state
             if state != "OPEN":
-                return {"ok": True}
+                return {"ok": True, "pr_state": state}
             pr_num = pr_data.get("number")
             pr_label = f"PR #{pr_num}"
             pr_head = str(pr_data.get("headRefOid") or "").strip()
             if local_head and pr_head and local_head != pr_head:
                 return {
                     "ok": False,
+                    "pr_state": "OPEN",
                     "summary": (
                         f"{pr_label} 远端 HEAD ({pr_head[:12]}) 与本地 HEAD ({local_head[:12]}) "
                         "不一致，请先推送最新提交并等待 CI 检查"
@@ -637,16 +757,19 @@ def check_pr_ci_status(
             rollup = _fetch_commit_ci_via_public_rest(cwd, local_head)
 
         if rollup is None:
-            return {"ok": True}
+            return {"ok": True, "pr_state": pr_state} if pr_state else {"ok": True}
 
         failed, pending = classify_ci_rollup(rollup)
         if failed:
             names = ", ".join(failed[:5])
             extra = f" (+{len(failed) - 5} more)" if len(failed) > 5 else ""
-            return {
+            result: dict[str, Any] = {
                 "ok": False,
                 "summary": f"{pr_label} 有 {len(failed)} 项 CI 检查失败：{names}{extra}",
             }
+            if pr_state:
+                result["pr_state"] = pr_state
+            return result
 
         if pending and block_on_pending:
             remaining = deadline - _time.monotonic()
@@ -655,12 +778,15 @@ def check_pr_ci_status(
                 continue
             names = ", ".join(pending[:5])
             extra = f" (+{len(pending) - 5} more)" if len(pending) > 5 else ""
-            return {
+            result = {
                 "ok": False,
                 "summary": f"{pr_label} 仍有 {len(pending)} 项 CI 检查运行/排队中：{names}{extra}",
             }
+            if pr_state:
+                result["pr_state"] = pr_state
+            return result
 
-        return {"ok": True}
+        return {"ok": True, "pr_state": pr_state} if pr_state else {"ok": True}
 
 
 def evaluate_stop_hook(
@@ -669,6 +795,7 @@ def evaluate_stop_hook(
     now: datetime | str | None = None,
     source: str = "",
     tracker_kind: str = "issue",
+    pr_state: str = "",
     git_state: dict[str, bool] | None = None,
     gate_result: dict[str, Any] | None = None,
     ci_state: dict[str, Any] | None = None,
@@ -676,6 +803,12 @@ def evaluate_stop_hook(
     resolved_now = resolve_hook_now(now)
     window = get_trae_schedule_window(resolved_now)
     if window["mode"] == "peak":
+        return {"decision": "allow"}
+
+    resolved_pr_state = (pr_state or "").strip().upper()
+    if not resolved_pr_state and isinstance(ci_state, dict):
+        resolved_pr_state = str(ci_state.get("pr_state") or "").strip().upper()
+    if resolved_pr_state == "MERGED":
         return {"decision": "allow"}
 
     sync = git_state or {"dirty": False, "unpushed": False}
@@ -697,6 +830,15 @@ def evaluate_stop_hook(
                     "请本地复现修复并推送确认变绿后再暂停。"
                 ),
             }
+        return {"decision": "allow"}
+
+    git_clean = not sync.get("dirty") and not sync.get("unpushed")
+    gate_ok = gate_result is not None and bool(gate_result.get("ok"))
+    ci_ok = ci_state is not None and bool(ci_state.get("ok"))
+    pr_is_open = resolved_pr_state == "OPEN" or (
+        tracker_kind == "pr" and resolved_pr_state == ""
+    )
+    if pr_is_open and git_clean and gate_ok and ci_ok:
         return {"decision": "allow"}
 
     pending = extract_pending_tracker_tasks(tracker_body, tracker_kind)
@@ -784,7 +926,12 @@ def main(argv: list[str] | None = None) -> int:
         body = tracker["body"] if tracker else ""
         source = tracker["source"] if tracker else ""
         tracker_kind = tracker["tracker_kind"] if tracker else "issue"
+        pr_state = str(tracker.get("pr_state") or "").upper() if tracker else ""
         git_state = get_git_sync_state(cwd)
+
+        if pr_state == "MERGED":
+            sys.stdout.write(json.dumps(format_stop_output({"decision": "allow"})) + "\n")
+            return 0
 
         if window["mode"] == "wrap_up":
             ci_state = check_pr_ci_status(cwd, block_on_pending=False)
@@ -793,20 +940,26 @@ def main(argv: list[str] | None = None) -> int:
                 now=now,
                 source=source,
                 tracker_kind=tracker_kind,
+                pr_state=pr_state,
                 git_state=git_state,
                 ci_state=ci_state,
             )
             sys.stdout.write(json.dumps(format_stop_output(verdict), ensure_ascii=False) + "\n")
             return 0
 
-        pre_check = evaluate_stop_hook(
-            body, now=now, source=source, tracker_kind=tracker_kind
-        )
-        if pre_check["decision"] == "block":
-            sys.stdout.write(
-                json.dumps(format_stop_output(pre_check), ensure_ascii=False) + "\n"
+        if not pr_state and tracker_kind != "pr":
+            pre_check = evaluate_stop_hook(
+                body,
+                now=now,
+                source=source,
+                tracker_kind=tracker_kind,
+                pr_state=pr_state,
             )
-            return 0
+            if pre_check["decision"] == "block":
+                sys.stdout.write(
+                    json.dumps(format_stop_output(pre_check), ensure_ascii=False) + "\n"
+                )
+                return 0
 
         should_run_gate = os.environ.get("TRAE_HOOK_SKIP_LOCAL_GATE") != "1" and (
             git_state["dirty"] or git_state["unpushed"] or bool(tracker)
@@ -818,6 +971,7 @@ def main(argv: list[str] | None = None) -> int:
             now=now,
             source=source,
             tracker_kind=tracker_kind,
+            pr_state=pr_state,
             git_state=git_state,
             gate_result=gate_result,
             ci_state=ci_state,
