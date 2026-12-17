@@ -3,6 +3,7 @@ import FermixFormal.MVS
 import FermixFormal.E2AnfExclusivity
 import FermixFormal.Interval
 import FermixFormal.Capabilities
+import FermixFormal.CapAttenuation
 import FermixFormal.Projection
 import FermixFormal.Generics
 import FermixFormal.ResilientABI

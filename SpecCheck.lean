@@ -2646,3 +2646,57 @@ example :
   exampleSegments_wx_and_disjoint
 
 end SpecCheck.Elf64Wx
+
+/-! ## `FermixFormal.CapAttenuation` (`fermix#209`) -/
+
+namespace SpecCheck.CapAttenuation
+
+open FermixFormal.CapAttenuation
+
+example : SigAlgClass.coreHybrid.isCoreKernelEligible = true := by decide
+example : SigAlgClass.corePq.isCoreKernelEligible = true := by decide
+example : SigAlgClass.coreRootHash.isCoreKernelEligible = true := by decide
+example : SigAlgClass.legacyClassical.isCoreKernelEligible = false := by decide
+example : SigAlgClass.extensionNonCore.isCoreKernelEligible = false := by decide
+example : SigAlgClass.rejectedOrUnsigned.isCoreKernelEligible = false := by decide
+example (p : Cap) (ev : TrustEvidence) (r : Cap) :
+    attenuate p ev r = Cap.inter (Cap.inter p (ceiling ev)) r := rfl
+example (p : Cap) (ev : TrustEvidence) (r : Cap) :
+    Cap.le (attenuate p ev r) p :=
+  attenuate_le_parent p ev r
+example (p : Cap) (hops : List (TrustEvidence × Cap)) :
+    Cap.le (attenuateChain p hops) p :=
+  attenuateChain_le_parent p hops
+example (p : Cap) (hops : List (TrustEvidence × Cap))
+    (htaint : ∃ h ∈ hops, h.1.hasUntrustedAsm = true) :
+    Cap.le (attenuateChain p hops) untrustedAsmCeiling :=
+  attenuateChain_untrusted_asm_collapse p hops htaint
+example {a b : Nat} (hne : a ≠ b) :
+    Scope.inter (.guest a) (.guest b) = .none :=
+  scope_inter_cross_guest hne
+example (p : Cap) (ev : TrustEvidence) (r : Cap) {a b : Nat}
+    (hp : p.scope = .guest a) (hr : r.scope = .guest b) (hne : a ≠ b) :
+    (attenuate p ev r).scope = .none :=
+  attenuate_cross_guest_request_none p ev r hp hr hne
+example (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (h : (!ev.isCoreSigned || ev.hasUntrustedAsm) = true) :
+    ((attenuate p ev r).perm &&& Perm.RING0_EXEC) = 0#64 ∧
+    ((attenuate p ev r).perm &&& Perm.BRIDGE_CTL) = 0#64 :=
+  attenuate_ring0_bridge_isolated p ev r h
+example (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (halg : ev.sigAlg = .extensionNonCore) :
+    ((attenuate p ev r).perm &&& Perm.RING0_EXEC) = 0#64 ∧
+    ((attenuate p ev r).perm &&& Perm.BRIDGE_CTL) = 0#64 :=
+  attenuate_extension_non_core_no_ring0_bridge p ev r halg
+example (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (halg : ev.sigAlg = .legacyClassical) :
+    ((attenuate p ev r).perm &&& Perm.RING0_EXEC) = 0#64 ∧
+    ((attenuate p ev r).perm &&& Perm.BRIDGE_CTL) = 0#64 :=
+  attenuate_legacy_classical_no_ring0_bridge p ev r halg
+example (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (halg : ev.sigAlg = .rejectedOrUnsigned) :
+    ((attenuate p ev r).perm &&& Perm.RING0_EXEC) = 0#64 ∧
+    ((attenuate p ev r).perm &&& Perm.BRIDGE_CTL) = 0#64 :=
+  attenuate_rejected_or_unsigned_no_ring0_bridge p ev r halg
+
+end SpecCheck.CapAttenuation
