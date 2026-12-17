@@ -20,15 +20,26 @@ post-quantum / hybrid signing eligibility gate specified in `fermix-lang/fermix#
      `corePq` (`0x0002` `ML-DSA-65`), and `coreRootHash` (`0x0004` `SLH-DSA-SHA2-128s`,
      `0x0006` `SLH-DSA-SM3-128s`) are kernel-eligible (`isCoreKernelEligible = true`).
    - Low-privilege legacy classical interop (`legacyClassical`: `0x0101` `ECDSA-P256-Raw`,
-     `0x0102` `RSA-PSS-3072` in the `0x0100–0x01FF` band for legacy HSM/TPM/enterprise),
-     org/compliance extensions (`extensionNonCore`: `0x8000–0xFFFF`), and rejected/unknown/
-     unsigned artifacts (`rejectedOrUnsigned`) are strictly ineligible
+     `0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw` in the `0x0100–0x01FF` band for legacy
+     HSM/TPM/enterprise/UKet infrastructure),
+     org/compliance extensions (`extensionNonCore`: `0x8000–0xFFFF` org/private slots), and
+     rejected/unknown/unsigned artifacts (`rejectedOrUnsigned`) are strictly ineligible
      (`isCoreKernelEligible = false`, stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B).
+   - Fail-closed admission: whenever `!ev.sigValid` or `ev.sigAlg = .rejectedOrUnsigned`,
+     `ceiling ev = Cap.bot` (`⟨Perm.empty, Scope.none⟩`). All ceiling outputs mask out the
+     reserved unnamed permission bits `8..63` (`Perm.reservedMask`).
    - Untrusted `raw(Asm)` collapses the ceiling to `(COMPUTE | IPC_BOUNDED, Scope.none)`.
+   - Numeric `UInt16 → SigAlgClass` (`classifySigAlg`) and `UInt8 → HashAlg`
+     (`classifyHashAlg`) classifiers map every reserved/unassigned ID fail-closed to
+     `.rejectedOrUnsigned`.
 5. **Machine-verified security theorems (zero `sorry`, zero custom axioms)**:
    - `attenuate_le_parent` & `attenuateChain_le_parent`: single-hop and multi-hop monotonicity.
    - `attenuateChain_untrusted_asm_collapse`: transitive `raw(Asm)` taint collapse across any hop.
    - `scope_inter_cross_guest` & `attenuate_cross_guest_*_none`: cross-guest scope orthogonality.
+   - `ceiling_fail_closed_bot`, `attenuate_invalid_sig_eq_bot`,
+     `attenuate_rejected_or_unsigned_eq_bot`: fail-closed rejection to `Cap.bot`.
+   - `ceiling_perm_reserved_clear` & `attenuate_perm_reserved_clear`: reserved bits `8..63`
+     are unconditionally cleared from ceiling and attenuation outputs.
    - `attenuate_ring0_bridge_isolated` & corollaries: Ring 0 / Bridge strong isolation, including
      unconditional rejection of `extensionNonCore`, `rejectedOrUnsigned`, and invalid signatures
      even from a `(Perm.all, Scope.global)` parent.
@@ -76,6 +87,16 @@ def all : Perm := ~~~(0#64)
 /-- Union of all 8 named `#209` permission bits (`0xFF`). -/
 def allNamed : Perm :=
   RING0_EXEC ||| BRIDGE_CTL ||| GUEST_MEM ||| IO ||| NET ||| FS ||| IPC_BOUNDED ||| COMPUTE
+
+/-- Reserved unnamed upper permission bits `8..63` (`~~~0xFF`). -/
+def reservedMask : Perm := ~~~allNamed
+
+/-- Masking to the 8 named permission bits clears every reserved bit `8..63`. -/
+theorem and_allNamed_reservedMask (m : Perm) :
+    ((m &&& allNamed) &&& reservedMask) = 0#64 := by
+  rw [BitVec.and_assoc]
+  have h : (allNamed &&& reservedMask) = 0#64 := by decide
+  rw [h, BitVec.and_zero]
 
 /-- Meet (bitwise intersection) of two permission masks. -/
 def inter (a b : Perm) : Perm := a &&& b
@@ -340,9 +361,10 @@ inductive SigAlgClass where
   | corePq
   /-- `0x0004` (`SLH-DSA-SHA2-128s`) / `0x0006` (`SLH-DSA-SM3-128s`) (core kernel-eligible). -/
   | coreRootHash
-  /-- `0x0101` (`ECDSA-P256-Raw`) / `0x0102` (`RSA-PSS-3072`) in the `0x0100–0x01FF` band:
-  plain classical low-privilege interop tier for legacy HSM/TPM/enterprise infrastructure
-  (never kernel/bridge eligible; strictly stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B). -/
+  /-- `0x0101` (`ECDSA-P256-Raw`) / `0x0102` (`RSA-PSS-3072`) / `0x0103` (`SM2-SM3-Raw`)
+  in the `0x0100–0x01FF` band: plain classical low-privilege interop tier for legacy
+  HSM/TPM/enterprise/UKet infrastructure (never kernel/bridge eligible; strictly stripped of
+  `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B). -/
   | legacyClassical
   /-- `0x8000–0xFFFF`: Organization/compliance extension plugin (never kernel-eligible). -/
   | extensionNonCore
@@ -360,6 +382,42 @@ def SigAlgClass.isCoreKernelEligible : SigAlgClass → Bool
   | .legacyClassical => false
   | .extensionNonCore => false
   | .rejectedOrUnsigned => false
+
+/-- Inline digest algorithm classification under ABI `1.0.0-beta.2` (`hash_id : u8`). -/
+inductive HashAlg where
+  /-- `0x01`: `SHA-256` (international default). -/
+  | sha256
+  /-- `0x02`: `SM3` (GB/T 32905 / ISO/IEC 10118-3). -/
+  | sm3
+  /-- Unknown, unassigned, or policy-disallowed hash IDs fail closed. -/
+  | rejectedOrUnsigned
+  deriving DecidableEq, Repr, BEq
+
+/-- Whether a hash algorithm ID is accepted by the core inline digest registry. -/
+def HashAlg.isAccepted : HashAlg → Bool
+  | .sha256 => true
+  | .sm3 => true
+  | .rejectedOrUnsigned => false
+
+/-- Numeric `hash_id : u8` classifier; reserved/unassigned IDs fail closed. -/
+def classifyHashAlg (id : UInt8) : HashAlg :=
+  if id.toNat = 0x01 then .sha256
+  else if id.toNat = 0x02 then .sm3
+  else .rejectedOrUnsigned
+
+/-- Numeric `alg_id : u16` classifier for the ABI `1.0.0-beta.2` (`FMX1`) inline signing
+registry; reserved, unassigned, or excluded IDs fail closed to `.rejectedOrUnsigned`. -/
+def classifySigAlg (id : UInt16) : SigAlgClass :=
+  if id.toNat = 0x0002 then .corePq
+  else if id.toNat = 0x0003 then .coreHybrid
+  else if id.toNat = 0x0004 then .coreRootHash
+  else if id.toNat = 0x0005 then .coreHybrid
+  else if id.toNat = 0x0006 then .coreRootHash
+  else if id.toNat = 0x0101 then .legacyClassical
+  else if id.toNat = 0x0102 then .legacyClassical
+  else if id.toNat = 0x0103 then .legacyClassical
+  else if 0x8000 ≤ id.toNat then .extensionNonCore
+  else .rejectedOrUnsigned
 
 /-- Evidence attached to a capability-attenuation hop (no relaxed/bypass mode). -/
 structure TrustEvidence where
@@ -382,16 +440,21 @@ def privilegedKernelMask : Perm :=
   Perm.RING0_EXEC ||| Perm.BRIDGE_CTL
 
 /-- Trust-evidence capability ceiling:
+- Invalid signatures (`!ev.sigValid`) and `rejectedOrUnsigned` artifacts fail closed to `Cap.bot`.
 - Untrusted `raw(Asm)` collapses to `(COMPUTE | IPC_BOUNDED, Scope.none)`.
-- Valid core PQ/hybrid signature grants up to `ev.declaredCaps`.
-- Otherwise, `RING0_EXEC` and `BRIDGE_CTL` are unconditionally stripped. -/
+- Valid core PQ/hybrid signature grants up to `ev.declaredCaps`, masked to named bits `0..7`.
+- Otherwise, `RING0_EXEC` and `BRIDGE_CTL` are unconditionally stripped.
+- Every returned permission mask clears reserved upper bits `8..63` (`Perm.reservedMask`). -/
 def ceiling (ev : TrustEvidence) : Cap :=
-  if ev.hasUntrustedAsm then
+  if !ev.sigValid || ev.sigAlg = .rejectedOrUnsigned then
+    Cap.bot
+  else if ev.hasUntrustedAsm then
     untrustedAsmCeiling
   else if ev.isCoreSigned then
-    ev.declaredCaps
+    ⟨ev.declaredCaps.perm &&& Perm.allNamed, ev.declaredCaps.scope⟩
   else
-    ⟨ev.declaredCaps.perm &&& ~~~privilegedKernelMask, ev.declaredCaps.scope⟩
+    ⟨(ev.declaredCaps.perm &&& ~~~privilegedKernelMask) &&& Perm.allNamed,
+      ev.declaredCaps.scope⟩
 
 /-- Single-hop capability attenuation operator: `p ∩ ceiling(ev) ∩ r`. -/
 def attenuate (p : Cap) (ev : TrustEvidence) (r : Cap) : Cap :=
@@ -439,10 +502,16 @@ theorem attenuateChain_le_parent (p : Cap) (hops : List (TrustEvidence × Cap)) 
 theorem attenuate_untrusted_asm_le (p : Cap) (ev : TrustEvidence) (r : Cap)
     (hasm : ev.hasUntrustedAsm = true) :
     Cap.le (attenuate p ev r) untrustedAsmCeiling := by
-  have hceil : ceiling ev = untrustedAsmCeiling := by
-    simp [ceiling, hasm]
-  rw [← hceil]
-  exact attenuate_le_ceiling p ev r
+  have hceil : Cap.le (ceiling ev) untrustedAsmCeiling := by
+    unfold ceiling
+    by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true
+    · simp only [hfail, ↓reduceIte]
+      exact Cap.bot_le untrustedAsmCeiling
+    · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = false :=
+        Bool.eq_false_iff.mpr hfail
+      simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasm]
+      exact Cap.le_refl untrustedAsmCeiling
+  exact Cap.le_trans (attenuate_le_ceiling p ev r) hceil
 
 /-- **Theorem 2 (Transitive `raw(Asm)` Taint Collapse)**:
 If any hop in `hops` has `hasUntrustedAsm = true`, the entire chain collapses to at most
@@ -521,18 +590,200 @@ theorem attenuateChain_none_scope_absorbs (p : Cap) (hops : List (TrustEvidence 
   rw [hp] at hs
   exact Scope.le_none_iff.mp hs
 
-/-! ### 5.4 Ring 0 / Bridge Strong Isolation & Non-Core Crypto Rejection -/
+/-! ### 5.4 Fail-Closed Ceiling, Reserved-Bit Masking & Numeric Band Classification -/
+
+/-- Fail-closed ceiling: invalid signatures and `rejectedOrUnsigned` artifacts return
+`Cap.bot` (`⟨Perm.empty, Scope.none⟩`) regardless of `hasUntrustedAsm` or declared caps. -/
+theorem ceiling_fail_closed_bot (ev : TrustEvidence)
+    (h : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true) :
+    ceiling ev = Cap.bot := by
+  unfold ceiling
+  simp [h]
+
+/-- Invalid signature (`sigValid = false`) forces `ceiling ev = Cap.bot`. -/
+theorem ceiling_invalid_sig_bot (ev : TrustEvidence) (hinv : ev.sigValid = false) :
+    ceiling ev = Cap.bot := by
+  apply ceiling_fail_closed_bot
+  simp [hinv]
+
+/-- `rejectedOrUnsigned` algorithm class forces `ceiling ev = Cap.bot`. -/
+theorem ceiling_rejected_or_unsigned_bot (ev : TrustEvidence)
+    (halg : ev.sigAlg = .rejectedOrUnsigned) :
+    ceiling ev = Cap.bot := by
+  apply ceiling_fail_closed_bot
+  simp [halg]
+
+/-- Every ceiling output clears the reserved unnamed permission bits `8..63`. -/
+theorem ceiling_perm_reserved_clear (ev : TrustEvidence) :
+    ((ceiling ev).perm &&& Perm.reservedMask) = 0#64 := by
+  unfold ceiling
+  by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true
+  · simp only [hfail, ↓reduceIte]
+    decide
+  · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = false :=
+      Bool.eq_false_iff.mpr hfail
+    by_cases hasm : ev.hasUntrustedAsm = true
+    · simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasm]
+      decide
+    · have hasmF : ev.hasUntrustedAsm = false := Bool.eq_false_iff.mpr hasm
+      by_cases hcore : ev.isCoreSigned = true
+      · simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasmF, hcore]
+        exact Perm.and_allNamed_reservedMask ev.declaredCaps.perm
+      · have hcoreF : ev.isCoreSigned = false := Bool.eq_false_iff.mpr hcore
+        simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasmF, hcoreF]
+        exact Perm.and_allNamed_reservedMask
+          (ev.declaredCaps.perm &&& ~~~privilegedKernelMask)
+
+/-- Every attenuation output clears reserved unnamed permission bits `8..63`. -/
+theorem attenuate_perm_reserved_clear (p : Cap) (ev : TrustEvidence) (r : Cap) :
+    ((attenuate p ev r).perm &&& Perm.reservedMask) = 0#64 :=
+  Perm.disjoint_of_le (attenuate_le_ceiling p ev r).1 (ceiling_perm_reserved_clear ev)
+
+/-- Fail-closed attenuation: invalid/unsigned evidence collapses any attenuation to `Cap.bot`. -/
+theorem attenuate_fail_closed_eq_bot (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (h : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true) :
+    attenuate p ev r = Cap.bot := by
+  have hle_bot : Cap.le (attenuate p ev r) Cap.bot := by
+    rw [← ceiling_fail_closed_bot ev h]
+    exact attenuate_le_ceiling p ev r
+  exact Cap.le_antisymm hle_bot (Cap.bot_le _)
+
+/-- Attenuation with an invalid signature always yields `Cap.bot`. -/
+theorem attenuate_invalid_sig_eq_bot (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (hinv : ev.sigValid = false) :
+    attenuate p ev r = Cap.bot :=
+  attenuate_fail_closed_eq_bot p ev r (by simp [hinv])
+
+/-- Attenuation with a `rejectedOrUnsigned` algorithm always yields `Cap.bot`. -/
+theorem attenuate_rejected_or_unsigned_eq_bot (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (halg : ev.sigAlg = .rejectedOrUnsigned) :
+    attenuate p ev r = Cap.bot :=
+  attenuate_fail_closed_eq_bot p ev r (by simp [halg])
+
+/-- `hash_id = 0x01` classifies as SHA-256. -/
+theorem classifyHashAlg_01 : classifyHashAlg 0x01 = .sha256 := by decide
+
+/-- `hash_id = 0x02` classifies as SM3. -/
+theorem classifyHashAlg_02 : classifyHashAlg 0x02 = .sm3 := by decide
+
+/-- Any unassigned `hash_id` fails closed to `.rejectedOrUnsigned`. -/
+theorem classifyHashAlg_unassigned_fail_closed (id : UInt8)
+    (h1 : id.toNat ≠ 0x01) (h2 : id.toNat ≠ 0x02) :
+    classifyHashAlg id = .rejectedOrUnsigned := by
+  simp [classifyHashAlg, h1, h2]
+
+/-- Reserved/out-of-band `hash_id` values fail closed. -/
+theorem classifyHashAlg_reserved_fail_closed (id : UInt8)
+    (h : id.toNat < 0x01 ∨ 0x02 < id.toNat) :
+    classifyHashAlg id = .rejectedOrUnsigned := by
+  have h1 : id.toNat ≠ 0x01 := by rcases h with h | h <;> omega
+  have h2 : id.toNat ≠ 0x02 := by rcases h with h | h <;> omega
+  exact classifyHashAlg_unassigned_fail_closed id h1 h2
+
+/-- A rejected hash ID is never accepted by the core registry. -/
+theorem HashAlg.rejected_not_accepted :
+    HashAlg.rejectedOrUnsigned.isAccepted = false := rfl
+
+/-- `0x0002` (`ML-DSA-65`) classifies as core PQ. -/
+theorem classifySigAlg_0002 : classifySigAlg 0x0002 = .corePq := by decide
+
+/-- `0x0003` (`Ed25519 + ML-DSA-65`) classifies as core hybrid. -/
+theorem classifySigAlg_0003 : classifySigAlg 0x0003 = .coreHybrid := by decide
+
+/-- `0x0004` (`SLH-DSA-SHA2-128s`) classifies as core root-hash. -/
+theorem classifySigAlg_0004 : classifySigAlg 0x0004 = .coreRootHash := by decide
+
+/-- `0x0005` (`SM2(SM3) + ML-DSA-65`) classifies as core hybrid. -/
+theorem classifySigAlg_0005 : classifySigAlg 0x0005 = .coreHybrid := by decide
+
+/-- `0x0006` (`SLH-DSA-SM3-128s`) classifies as core root-hash. -/
+theorem classifySigAlg_0006 : classifySigAlg 0x0006 = .coreRootHash := by decide
+
+/-- `0x0101` (`ECDSA-P256-Raw`) classifies as legacy classical. -/
+theorem classifySigAlg_0101 : classifySigAlg 0x0101 = .legacyClassical := by decide
+
+/-- `0x0102` (`RSA-PSS-3072`) classifies as legacy classical. -/
+theorem classifySigAlg_0102 : classifySigAlg 0x0102 = .legacyClassical := by decide
+
+/-- `0x0103` (`SM2-SM3-Raw`) classifies as legacy classical. -/
+theorem classifySigAlg_0103 : classifySigAlg 0x0103 = .legacyClassical := by decide
+
+/-- `0x0103` (`SM2-SM3-Raw`) is strictly ineligible for Ring 0 / Bridge. -/
+theorem classifySigAlg_0103_not_core_eligible :
+    (classifySigAlg 0x0103).isCoreKernelEligible = false := by decide
+
+/-- Every org/private extension ID in `0x8000–0xFFFF` classifies as `extensionNonCore`. -/
+theorem classifySigAlg_extensionBand (id : UInt16) (h : 0x8000 ≤ id.toNat) :
+    classifySigAlg id = .extensionNonCore := by
+  have h2 : id.toNat ≠ 0x0002 := by omega
+  have h3 : id.toNat ≠ 0x0003 := by omega
+  have h4 : id.toNat ≠ 0x0004 := by omega
+  have h5 : id.toNat ≠ 0x0005 := by omega
+  have h6 : id.toNat ≠ 0x0006 := by omega
+  have h101 : id.toNat ≠ 0x0101 := by omega
+  have h102 : id.toNat ≠ 0x0102 := by omega
+  have h103 : id.toNat ≠ 0x0103 := by omega
+  simp [classifySigAlg, h2, h3, h4, h5, h6, h101, h102, h103, h]
+
+/-- Any org/private extension ID is ineligible for Ring 0 / Bridge. -/
+theorem classifySigAlg_extension_not_core_eligible (id : UInt16)
+    (h : 0x8000 ≤ id.toNat) :
+    (classifySigAlg id).isCoreKernelEligible = false := by
+  rw [classifySigAlg_extensionBand id h]
+  rfl
+
+/-- All reserved/unassigned `alg_id` bands (`0x0000–0x0001`, `0x0007–0x0100`,
+`0x0104–0x01FF`, `0x0200–0x7FFF`) fail closed to `.rejectedOrUnsigned`. -/
+theorem classifySigAlg_unassigned_fail_closed (id : UInt16)
+    (h : id.toNat < 0x0002 ∨
+         (0x0007 ≤ id.toNat ∧ id.toNat < 0x0101) ∨
+         (0x0104 ≤ id.toNat ∧ id.toNat < 0x0200) ∨
+         (0x0200 ≤ id.toNat ∧ id.toNat < 0x8000)) :
+    classifySigAlg id = .rejectedOrUnsigned := by
+  have h2 : id.toNat ≠ 0x0002 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h3 : id.toNat ≠ 0x0003 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h4 : id.toNat ≠ 0x0004 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h5 : id.toNat ≠ 0x0005 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h6 : id.toNat ≠ 0x0006 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h101 : id.toNat ≠ 0x0101 := by
+    rcases h with h | ⟨_, h⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h102 : id.toNat ≠ 0x0102 := by
+    rcases h with h | ⟨_, h⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h103 : id.toNat ≠ 0x0103 := by
+    rcases h with h | ⟨_, h⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have hlo : ¬(0x8000 ≤ id.toNat) := by
+    rcases h with h | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> omega
+  simp [classifySigAlg, h2, h3, h4, h5, h6, h101, h102, h103, hlo]
+
+/-- Every unassigned/reserved algorithm ID is ineligible for Ring 0 / Bridge. -/
+theorem classifySigAlg_unassigned_not_core_eligible (id : UInt16)
+    (h : id.toNat < 0x0002 ∨
+         (0x0007 ≤ id.toNat ∧ id.toNat < 0x0101) ∨
+         (0x0104 ≤ id.toNat ∧ id.toNat < 0x0200) ∨
+         (0x0200 ≤ id.toNat ∧ id.toNat < 0x8000)) :
+    (classifySigAlg id).isCoreKernelEligible = false := by
+  rw [classifySigAlg_unassigned_fail_closed id h]
+  rfl
+
+/-! ### 5.5 Ring 0 / Bridge Strong Isolation & Non-Core Crypto Rejection -/
 
 private theorem stripped_mask_disjoint_ring0 (m : Perm) :
-    ((m &&& ~~~privilegedKernelMask) &&& Perm.RING0_EXEC) = 0#64 := by
-  rw [BitVec.and_assoc]
-  have h : (~~~privilegedKernelMask &&& Perm.RING0_EXEC) = 0#64 := by decide
+    (((m &&& ~~~privilegedKernelMask) &&& Perm.allNamed) &&& Perm.RING0_EXEC) = 0#64 := by
+  rw [BitVec.and_assoc, BitVec.and_assoc]
+  have h : (~~~privilegedKernelMask &&& (Perm.allNamed &&& Perm.RING0_EXEC)) = 0#64 := by
+    decide
   rw [h, BitVec.and_zero]
 
 private theorem stripped_mask_disjoint_bridge (m : Perm) :
-    ((m &&& ~~~privilegedKernelMask) &&& Perm.BRIDGE_CTL) = 0#64 := by
-  rw [BitVec.and_assoc]
-  have h : (~~~privilegedKernelMask &&& Perm.BRIDGE_CTL) = 0#64 := by decide
+    (((m &&& ~~~privilegedKernelMask) &&& Perm.allNamed) &&& Perm.BRIDGE_CTL) = 0#64 := by
+  rw [BitVec.and_assoc, BitVec.and_assoc]
+  have h : (~~~privilegedKernelMask &&& (Perm.allNamed &&& Perm.BRIDGE_CTL)) = 0#64 := by
+    decide
   rw [h, BitVec.and_zero]
 
 /-- Whenever evidence is not core-signed or carries untrusted `raw(Asm)`, the ceiling
@@ -541,15 +792,23 @@ theorem ceiling_strips_ring0_bridge (ev : TrustEvidence)
     (h : (!ev.isCoreSigned || ev.hasUntrustedAsm) = true) :
     ((ceiling ev).perm &&& Perm.RING0_EXEC) = 0#64 ∧
     ((ceiling ev).perm &&& Perm.BRIDGE_CTL) = 0#64 := by
-  unfold ceiling
-  by_cases hasm : ev.hasUntrustedAsm = true
-  · simp only [hasm, ↓reduceIte]
+  by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true
+  · rw [ceiling_fail_closed_bot ev hfail]
     exact ⟨by decide, by decide⟩
-  · have hasmF : ev.hasUntrustedAsm = false := Bool.eq_false_iff.mpr hasm
-    simp only [hasmF, Bool.or_false, Bool.not_eq_true'] at h
-    simp only [hasmF, Bool.false_eq_true, ↓reduceIte, h]
-    exact ⟨stripped_mask_disjoint_ring0 ev.declaredCaps.perm,
-           stripped_mask_disjoint_bridge ev.declaredCaps.perm⟩
+  · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = false :=
+      Bool.eq_false_iff.mpr hfail
+    unfold ceiling
+    by_cases hasm : ev.hasUntrustedAsm = true
+    · simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasm]
+      exact ⟨by decide, by decide⟩
+    · have hasmF : ev.hasUntrustedAsm = false := Bool.eq_false_iff.mpr hasm
+      have hcoreF : ev.isCoreSigned = false := by
+        cases hcs : ev.isCoreSigned
+        · rfl
+        · simp [hcs, hasmF] at h
+      simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasmF, hcoreF]
+      exact ⟨stripped_mask_disjoint_ring0 ev.declaredCaps.perm,
+             stripped_mask_disjoint_bridge ev.declaredCaps.perm⟩
 
 /-- **Theorem 4 (Ring 0 / Bridge Strong Isolation)**:
 For any parent capability `p` (including `(Perm.all, Scope.global)`) and any request `r`,
@@ -576,8 +835,8 @@ theorem attenuate_ring0_bridge_bits_false (p : Cap) (ev : TrustEvidence) (r : Ca
     simpa [Perm.BRIDGE_CTL] using h1
 
 /-- Corollary 4a: Low-privilege legacy classical interop tier (`0x0101` `ECDSA-P256-Raw`,
-`0x0102` `RSA-PSS-3072`, `legacyClassical`) can never obtain `RING0_EXEC` or
-`BRIDGE_CTL`, even with `sigValid = true` and `p = Cap.top` (capped at Ring 3-B). -/
+`0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw`, `legacyClassical`) can never obtain
+`RING0_EXEC` or `BRIDGE_CTL`, even with `sigValid = true` and `p = Cap.top` (capped at Ring 3-B). -/
 theorem attenuate_legacy_classical_no_ring0_bridge
     (p : Cap) (ev : TrustEvidence) (r : Cap)
     (halg : ev.sigAlg = .legacyClassical) :
@@ -596,7 +855,7 @@ theorem attenuate_extension_non_core_no_ring0_bridge
   apply attenuate_ring0_bridge_isolated p ev r
   simp [TrustEvidence.isCoreSigned, halg, SigAlgClass.isCoreKernelEligible]
 
-/-- Corollary 4b: Rejected classical (P-256 / standalone Ed25519 / RSA / SM2), unknown, or
+/-- Corollary 4c: Rejected classical (P-256 / standalone Ed25519 / RSA / SM2), unknown, or
 unsigned artifacts (`rejectedOrUnsigned`) can never obtain `RING0_EXEC` or `BRIDGE_CTL`. -/
 theorem attenuate_rejected_or_unsigned_no_ring0_bridge
     (p : Cap) (ev : TrustEvidence) (r : Cap)
@@ -606,7 +865,7 @@ theorem attenuate_rejected_or_unsigned_no_ring0_bridge
   apply attenuate_ring0_bridge_isolated p ev r
   simp [TrustEvidence.isCoreSigned, halg, SigAlgClass.isCoreKernelEligible]
 
-/-- Corollary 4c: An invalid signature (`sigValid = false`) can never obtain `RING0_EXEC`
+/-- Corollary 4d: An invalid signature (`sigValid = false`) can never obtain `RING0_EXEC`
 or `BRIDGE_CTL`, even when claiming a core PQ/hybrid algorithm. -/
 theorem attenuate_invalid_sig_no_ring0_bridge
     (p : Cap) (ev : TrustEvidence) (r : Cap)
@@ -616,7 +875,7 @@ theorem attenuate_invalid_sig_no_ring0_bridge
   apply attenuate_ring0_bridge_isolated p ev r
   simp [TrustEvidence.isCoreSigned, hinv]
 
-/-- Corollary 4d: Explicit specialization to the maximal root parent `(Perm.all, Scope.global)`. -/
+/-- Corollary 4e: Explicit specialization to the maximal root parent `(Perm.all, Scope.global)`. -/
 theorem attenuate_top_untrusted_no_ring0_bridge
     (ev : TrustEvidence) (r : Cap)
     (h : (!ev.isCoreSigned || ev.hasUntrustedAsm) = true) :
@@ -640,8 +899,9 @@ theorem coreHybrid_kernel_eligible_witness :
     out.scope = .global := by
   decide
 
-/-- Negative witness: a valid `legacyClassical` (`0x0101` `ECDSA-P256-Raw` / `0x0102` `RSA-PSS-3072`)
-artifact cannot retain `RING0_EXEC` or `BRIDGE_CTL` even from `Cap.top` (capped at Ring 3-B). -/
+/-- Negative witness: a valid `legacyClassical` (`0x0101` `ECDSA-P256-Raw`,
+`0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw`) artifact cannot retain `RING0_EXEC` or
+`BRIDGE_CTL` even from `Cap.top` (capped at Ring 3-B). -/
 theorem legacyClassical_rejected_for_ring0_witness :
     let ev : TrustEvidence :=
       { sigAlg := .legacyClassical
@@ -652,6 +912,41 @@ theorem legacyClassical_rejected_for_ring0_witness :
     Perm.lacks out.perm Perm.RING0_EXEC = true ∧
     Perm.lacks out.perm Perm.BRIDGE_CTL = true ∧
     Perm.has out.perm Perm.COMPUTE = true := by
+  decide
+
+/-- Numeric-ID witness: `0x0103` (`SM2-SM3-Raw`) classifies as legacy classical, remains
+strictly capped below Ring 0 / Bridge, and cannot retain reserved upper bits `8..63`. -/
+theorem sm2Sm3Raw_0103_rejected_for_ring0_witness :
+    let ev : TrustEvidence :=
+      { sigAlg := classifySigAlg 0x0103
+      , sigValid := true
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top }
+    let out := attenuate Cap.top ev Cap.top
+    Perm.lacks out.perm Perm.RING0_EXEC = true ∧
+    Perm.lacks out.perm Perm.BRIDGE_CTL = true ∧
+    Perm.has out.perm Perm.COMPUTE = true ∧
+    (out.perm &&& Perm.reservedMask) = 0#64 := by
+  decide
+
+/-- Fail-closed witness: invalid signature evidence returns `Cap.bot`. -/
+theorem invalid_sig_fail_closed_witness :
+    let ev : TrustEvidence :=
+      { sigAlg := .coreHybrid
+      , sigValid := false
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top }
+    ceiling ev = Cap.bot ∧ attenuate Cap.top ev Cap.top = Cap.bot := by
+  decide
+
+/-- Fail-closed witness: `rejectedOrUnsigned` evidence returns `Cap.bot`. -/
+theorem rejected_or_unsigned_fail_closed_witness :
+    let ev : TrustEvidence :=
+      { sigAlg := .rejectedOrUnsigned
+      , sigValid := true
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top }
+    ceiling ev = Cap.bot ∧ attenuate Cap.top ev Cap.top = Cap.bot := by
   decide
 
 /-- Negative witness: a valid `extensionNonCore` (`0x8000–0xFFFF`) org plugin cannot retain

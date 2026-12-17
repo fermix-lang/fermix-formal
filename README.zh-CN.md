@@ -9,7 +9,7 @@
 
 基于零外部依赖 **Lean v4.36.0** 构建的 [Fermix](https://github.com/fermix-lang/fermix) 编程语言
 内存安全、零数据竞争并发与静态契约可靠性（Soundness）机器校验形式化仓库（对齐
-`fermix v1.0.0-beta.1`、`ABI 1.0.0-beta.1`（`FMX1`）、`SPEC.md` 与 ADR-01 至 ADR-13）。
+`fermix v1.0.0-beta.1`、`ABI 1.0.0-beta.2`（`FMX1`）、`SPEC.md` 与 ADR-01 至 ADR-13）。
 
 > **核心定位**：把“Fermix 如何做到无 `'a` 生命周期标注的严格内存安全”用 Lean 4 内核定理讲透，
 > 同时用**机器校验反例（Counterexample Witnesses）**精准暴露当前 Stage-0 / Stage-1 编译器
@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（38 个模块、772 条定理（702 条公有 / 70 条私有辅助）/ 676 个定义、672 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
+## 已验证的核心形式化模块（38 个模块、802 条定理（732 条公有 / 70 条私有辅助）/ 680 个定义、702 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -43,10 +43,10 @@
 | [FermixFormal/MVS.lean](FermixFormal/MVS.lean) | MVS 独占律、流敏感 `sink` 与 LIFO `Drop` | `exclusivity_forbids_rw_and_ww_alias`、`sink_flow_soundness`、`lifo_drop_sound`；**缺口 #1 反例** `stage1_inout_only_misses_rw_alias`（`f(inout x, x)`）与 **缺口 #2 反例** `single_pass_while_unsound_witness`（`while` 循环体内 `sink` 外层变量）（均已于 `fermix` PR #42 / `d72a325` **闭环**） |
 | [FermixFormal/Interval.lean](FermixFormal/Interval.lean) | `BitVec 64`（`-fwrapv`）区间域、显式溢出算术与双轨 `where`（ADR-04 / 12 / 13，F1） | `bit_and_nonneg_sound`、`bit_and_bounds_elim`、`bit_and_interval_sound`、`bit_or_nonneg_sound`、`bit_xor_nonneg_sound`、`add_wrap_sound`、`sub_wrap_sound`、`mul_wrap_sound`、`neg_wrap_sound`、`checked_*_spec`、`saturating_*_spec`、`eval_cmp_sound`、`unsigned_sub_const_sound`、`unsigned_sub_const_shifted_of_ge`、`unsigned_sub_const_top_of_lt`、`unsigned_sub_underflow_bug8_witness`；**缺口 #5 / 路线图 G3 反例** `unbounded_add_unsound_under_fwrapv`（`I64_MAX + 1` 回绕为负；Stage-0 `interval.rs` 已于 `fermix` PR #37 / `4934c72` **闭环**，Stage-1 区间域移植**待办**） |
 | [FermixFormal/Capabilities.lean](FermixFormal/Capabilities.lean) | 传递式 `using(...)`、多能力 `raw(S)`、裸指针/MMIO 隔离与零数据竞争并发（ADR-09 / 12，F2） | `capability_confinement`、`main_lacks_privileged_caps`、`multi_cap_confinement`、`pure_safe_no_raw_ptr_or_mmio`、`send_sink_preserves_disjoint_ownership`、`disjoint_owned_no_cross_thread_alias` |
-| [FermixFormal/CapAttenuation.lean](FermixFormal/CapAttenuation.lean) | 单调能力衰减格（`C = Perm × Scope`）与核心后量子/混合签名准入门控（`fermix#209`） | `attenuate_le_parent`、`attenuateChain_le_parent`、`attenuateChain_untrusted_asm_collapse`、`attenuateChain_untrusted_asm_strips_all_privileged`、`scope_inter_cross_guest`、`attenuate_cross_guest_request_none`、`attenuate_cross_guest_ceiling_none`、`attenuate_ring0_bridge_isolated`、`attenuate_legacy_classical_no_ring0_bridge`、`attenuate_extension_non_core_no_ring0_bridge`、`attenuate_rejected_or_unsigned_no_ring0_bridge`、`coreHybrid_kernel_eligible_witness`、`extensionNonCore_rejected_for_ring0_witness`、`multihop_raw_asm_taint_witness`、`cross_guest_isolation_witness` |
+| [FermixFormal/CapAttenuation.lean](FermixFormal/CapAttenuation.lean) | 单调能力衰减格（`C = Perm × Scope`）与核心后量子/混合签名准入门控（`fermix#209`，ABI `1.0.0-beta.2` `FMX1`） | `attenuate_le_parent`、`attenuateChain_le_parent`、`attenuateChain_untrusted_asm_collapse`、`attenuateChain_untrusted_asm_strips_all_privileged`、`scope_inter_cross_guest`、`attenuate_cross_guest_request_none`、`attenuate_cross_guest_ceiling_none`、`ceiling_fail_closed_bot`、`attenuate_invalid_sig_eq_bot`、`attenuate_rejected_or_unsigned_eq_bot`、`ceiling_perm_reserved_clear`、`attenuate_perm_reserved_clear`、`classifySigAlg_0103`、`classifySigAlg_unassigned_fail_closed`、`classifyHashAlg_reserved_fail_closed`、`attenuate_ring0_bridge_isolated`、`attenuate_legacy_classical_no_ring0_bridge`、`attenuate_extension_non_core_no_ring0_bridge`、`attenuate_rejected_or_unsigned_no_ring0_bridge`、`coreHybrid_kernel_eligible_witness`、`extensionNonCore_rejected_for_ring0_witness`、`multihop_raw_asm_taint_witness`、`cross_guest_isolation_witness` |
 | [FermixFormal/Projection.lean](FermixFormal/Projection.lean) | 非逃逸 `subscript`/`yield` 双层词法域（ADR-03） | `projected_cannot_escape`、`yield_mode_consistent`、`projection_never_dangles` |
 | [FermixFormal/Generics.lean](FermixFormal/Generics.lean) | 定义点泛型约束健全性（ADR-02，F3） | `definition_site_generic_soundness` |
-| [FermixFormal/ResilientABI.lean](FermixFormal/ResilientABI.lean) | `"FMX1"` 弹性结构体 VWT 布局演进与析构安全（`ABI 1.0.0-beta.1`，ADR-01，F3） | `vwt_evolution_field_access_safe`、`vwt_evolution_destructor_safe`、`vwt_reorder_and_add_field_safe`、`vwt_phase0_zero_padding_layout`、`vwt_phase0_hardened_iff`（对齐 `fermix#138` Phase 0 `abi_minor` + `proof_alg` + 零初始化 `reserved[2]`） |
+| [FermixFormal/ResilientABI.lean](FermixFormal/ResilientABI.lean) | `"FMX1"` 弹性结构体 VWT 布局演进与析构安全（`ABI 1.0.0-beta.2`，ADR-01，F3） | `vwt_evolution_field_access_safe`、`vwt_evolution_destructor_safe`、`vwt_reorder_and_add_field_safe`、`vwt_phase0_zero_padding_layout`、`vwt_phase0_hardened_iff`（对齐 `fermix#138` Phase 0 `abi_minor` + `proof_alg` + 零初始化 `reserved[2]`） |
 | [FermixFormal/PwtMonotonicPrefix.lean](FermixFormal/PwtMonotonicPrefix.lean) | `"FMX1"` 单调前缀协议见证表（PWT）零填充布局、子类型演进与默认回退派发（`fermix#138` Phase 1 P4） | `pwt_header_zero_padding_layout`、`pwt_slot_in_bounds_iff`、`prefixSub_refl`、`prefixSub_trans`、`prefixSub_preserves_slot`、`prefixSub_append_valid`、`pwt_dispatch_sound`、`pwt_hot_upgrade_v1_0_to_v1_1_witness` |
 | [FermixFormal/ResilientGenericStride.lean](FermixFormal/ResilientGenericStride.lean) | 显式 `@export` 弹性泛型 VWT 步长对齐、元素槽互不重叠、容量边界安全与三字句柄布局不变性（`fermix#138` Phase 2 G3） | `alignedStride_spec`、`elem_slots_disjoint`、`elem_slots_no_shared_byte`、`capacity_bounded_index_safe`、`generic_buf_handle_lp64_zero_padding`、`generic_buf_handle_layout_invariant`、`resilient_t_v1_0_to_v1_1_witness`、`naive_raw_size_stride_misaligned_witness` |
 | [FermixFormal/EmitLean.lean](FermixFormal/EmitLean.lean) | `fermix1 emit-lean` 静态契约证明义务导出契约（`fmx-lean-v1`，F4） | `emit_lean_discharge_sound`、`emit_lean_proven_implies_obligation_holds`、`emit_lean_unknown_needs_export`（[docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md)、[scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py)） |
