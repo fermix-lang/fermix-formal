@@ -2698,5 +2698,26 @@ example (p : Cap) (ev : TrustEvidence) (r : Cap)
     ((attenuate p ev r).perm &&& Perm.RING0_EXEC) = 0#64 ∧
     ((attenuate p ev r).perm &&& Perm.BRIDGE_CTL) = 0#64 :=
   attenuate_rejected_or_unsigned_no_ring0_bridge p ev r halg
+example (ev : TrustEvidence) (hinv : ev.sigValid = false) :
+    ceiling ev = Cap.bot :=
+  ceiling_invalid_sig_bot ev hinv
+example (ev : TrustEvidence) (halg : ev.sigAlg = .rejectedOrUnsigned) :
+    ceiling ev = Cap.bot :=
+  ceiling_rejected_or_unsigned_bot ev halg
+example (p : Cap) (ev : TrustEvidence) (r : Cap) :
+    ((attenuate p ev r).perm &&& Perm.reservedMask) = 0#64 :=
+  attenuate_perm_reserved_clear p ev r
+example : classifySigAlg 0x0103 = .legacyClassical := by decide
+example : classifySigAlg 0x0103 = .legacyClassical ∧
+    (classifySigAlg 0x0103).isCoreKernelEligible = false := by decide
+example : classifyHashAlg 0x01 = .sha256 := by decide
+example : classifyHashAlg 0x02 = .sm3 := by decide
+example : classifyHashAlg 0x00 = .rejectedOrUnsigned := by decide
+example (id : UInt16) (h : 0x8000 ≤ id.toNat) :
+    classifySigAlg id = .extensionNonCore :=
+  classifySigAlg_extensionBand id h
+example (id : UInt8) (h : id.toNat < 0x01 ∨ 0x02 < id.toNat) :
+    classifyHashAlg id = .rejectedOrUnsigned :=
+  classifyHashAlg_reserved_fail_closed id h
 
 end SpecCheck.CapAttenuation

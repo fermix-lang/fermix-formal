@@ -6,9 +6,9 @@ project:
   description: >-
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
-    language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 38 verified modules under `FermixFormal/` (772 theorems — 702 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 676 `def` declarations, and 672 `#print axioms` audit entries,
+    language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.2 / "FMX1", SPEC.md, ADR-01 through ADR-13).
+    Spans 38 verified modules under `FermixFormal/` (802 theorems — 732 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 680 `def` declarations, and 702 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -89,19 +89,19 @@ classification:
   arxiv: ["cs.PL", "cs.LO"]
 
 sources:
-  - title: "Fermix v1.0.0-beta.1 Language Specification, ABI 1.0.0-beta.1 (FMX1), and Architecture Decision Records"
+  - title: "Fermix v1.0.0-beta.1 Language Specification, ABI 1.0.0-beta.2 (FMX1), and Architecture Decision Records"
     id: "https://github.com/fermix-lang/fermix"
     type: "web post"
     relationship: background
-    note: "Target language specification (SPEC.md, ABI 1.0.0-beta.1 / FMX1, docs/DECISIONS.md ADR-01..ADR-13) and Stage-0/Stage-1 compiler implementations audited by this formalization."
+    note: "Target language specification (SPEC.md, ABI 1.0.0-beta.2 / FMX1, docs/DECISIONS.md ADR-01..ADR-13) and Stage-0/Stage-1 compiler implementations audited by this formalization."
 
 related_formalizations: []
 
 status:
   scope: >-
-    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 38 verified modules
-    (772 theorems — 702 public, including 33 comparator exports — 676 `def` declarations,
-    672 `#print axioms` audit entries): Core-Fermix structural
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1") across 38 verified modules
+    (802 theorems — 732 public, including 33 comparator exports — 680 `def` declarations,
+    702 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -161,8 +161,8 @@ automation:
 
 fidelity:
   divergences: >-
-    This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1")
-    across 38 verified modules (772 theorems — 702 public — 676 `def` declarations, 672 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1")
+    across 38 verified modules (802 theorems — 732 public — 680 `def` declarations, 702 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
@@ -486,4 +486,4 @@ alignment:
       lean: "FermixFormal.CapAttenuation.attenuate_ring0_bridge_isolated"
       module: "FermixFormal.CapAttenuation"
       status: "proved"
-      note: "Bounded meet-semilattice C = Perm × Scope with multi-hop monotonicity, transitive raw(Asm) taint collapse, cross-guest scope orthogonality, and Ring 0/Bridge strong isolation rejecting non-core/unsigned artifacts."
+      note: "Bounded meet-semilattice C = Perm × Scope with multi-hop monotonicity, transitive raw(Asm) taint collapse, cross-guest scope orthogonality, fail-closed Cap.bot ceiling for invalid/rejectedOrUnsigned evidence, reserved perm bits 8..63 masking, numeric UInt16/UInt8 ABI 1.0.0-beta.2 registry classifiers (0x0103 SM2-SM3-Raw legacyClassical), and Ring 0/Bridge strong isolation rejecting non-core/unsigned artifacts."
