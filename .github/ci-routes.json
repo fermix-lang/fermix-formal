@@ -1,0 +1,92 @@
+{
+  "schema": "fermix-ci-routes-v1",
+  "always_full_events": [
+    "push",
+    "merge_group",
+    "workflow_dispatch"
+  ],
+  "always_full_paths": [
+    ".github/ci-routes.json",
+    ".github/workflows/lean_build.yml",
+    ".github/workflows/independent-kernel.yml",
+    ".github/workflows/guards.yml",
+    ".github/workflows/pr-governance.yml"
+  ],
+  "known_top_level_paths": [
+    ".gitattributes",
+    ".githooks",
+    ".github",
+    ".gitignore",
+    ".trae",
+    ".zenodo.json",
+    "AGENTS.md",
+    "AuditAxioms.lean",
+    "CITATION.cff",
+    "Challenge.lean",
+    "FermixFormal",
+    "FermixFormal.lean",
+    "FermixFormalCore.lean",
+    "LICENSE",
+    "LICENSE-MULAN",
+    "README.md",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "Solution.lean",
+    "SpecCheck.lean",
+    "TvCli.lean",
+    "bridge",
+    "comparator.json",
+    "docs",
+    "formalization.yaml",
+    "lake-manifest.json",
+    "lakefile.lean",
+    "lean-toolchain",
+    "schemas",
+    "scripts",
+    "tests",
+    "tools"
+  ],
+  "lanes": {
+    "governance": {
+      "description": "Always-on secret, layout, SSOT, and governance checks",
+      "always_run": true,
+      "patterns": []
+    },
+    "lean_build": {
+      "description": "Lean 4 build, axiom audit, comparator targets, translation validator, bridge oracle, and leanchecker replay",
+      "patterns": [
+        "*.lean",
+        "FermixFormal/**",
+        "lakefile.lean",
+        "lakefile.*",
+        "lean-toolchain",
+        "lake-manifest.json",
+        "comparator.json",
+        "formalization.yaml",
+        "bridge/**",
+        "schemas/**",
+        "scripts/**",
+        "tests/**",
+        "tools/**"
+      ]
+    },
+    "docs_and_tools": {
+      "description": "Documentation, citation metadata, schemas, scripts, tests, and tooling",
+      "patterns": [
+        "README.md",
+        "README.zh-CN.md",
+        "AGENTS.md",
+        "SECURITY.md",
+        "LICENSE*",
+        ".zenodo.json",
+        "CITATION.cff",
+        "docs/**",
+        "schemas/**",
+        "scripts/**",
+        "tests/**",
+        "tools/**",
+        ".github/**"
+      ]
+    }
+  }
+}
