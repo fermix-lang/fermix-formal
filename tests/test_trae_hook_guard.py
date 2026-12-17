@@ -270,6 +270,27 @@ class StopHookScheduleAndGateTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
 
+    def test_ci_watchman_blocks_failing_ci_and_classifies_rollup(self) -> None:
+        failed, pending = guard.classify_ci_rollup(
+            [
+                {"name": "CI Build", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"name": "Lint", "status": "IN_PROGRESS", "conclusion": ""},
+                {"name": "Docs", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            ]
+        )
+        self.assertEqual(failed, ["CI Build"])
+        self.assertEqual(pending, ["Lint"])
+
+        verdict = guard.evaluate_stop_hook(
+            "- [x] done",
+            now="2026-12-16T22:00:00+08:00",
+            git_state={"dirty": False, "unpushed": False},
+            gate_result={"ok": True},
+            ci_state={"ok": False, "summary": "PR #1 有 1 项 CI 检查失败：CI Build"},
+        )
+        self.assertEqual(verdict["decision"], "block")
+        self.assertIn("CI Build", verdict["reason"])
+
 class CliSmokeTests(unittest.TestCase):
     def test_cli_session_start_and_pre_tool_use_and_stop(self) -> None:
         script = str(ROOT / "scripts" / "trae_hook_guard.py")
