@@ -20,7 +20,7 @@ post-quantum / hybrid signing eligibility gate specified in `fermix-lang/fermix#
      `corePq` (`0x0002` `ML-DSA-65`), and `coreRootHash` (`0x0004` `SLH-DSA-SHA2-128s`,
      `0x0006` `SLH-DSA-SM3-128s`) are kernel-eligible (`isCoreKernelEligible = true`).
    - Low-privilege legacy classical interop (`legacyClassical`: `0x0101` `ECDSA-P256-Raw`,
-     `0x0102` `RSA-PSS-3072` in the `0x0100–0x01FF` band for legacy HSM/TPM/enterprise),
+     `0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw` in the `0x0100–0x01FF` band for legacy HSM/TPM/UKey/enterprise),
      org/compliance extensions (`extensionNonCore`: `0x8000–0xFFFF`), and rejected/unknown/
      unsigned artifacts (`rejectedOrUnsigned`) are strictly ineligible
      (`isCoreKernelEligible = false`, stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B).
@@ -340,7 +340,7 @@ inductive SigAlgClass where
   | corePq
   /-- `0x0004` (`SLH-DSA-SHA2-128s`) / `0x0006` (`SLH-DSA-SM3-128s`) (core kernel-eligible). -/
   | coreRootHash
-  /-- `0x0101` (`ECDSA-P256-Raw`) / `0x0102` (`RSA-PSS-3072`) in the `0x0100–0x01FF` band:
+  /-- `0x0101` (`ECDSA-P256-Raw`) / `0x0102` (`RSA-PSS-3072`) / `0x0103` (`SM2-SM3-Raw`) in the `0x0100–0x01FF` band:
   plain classical low-privilege interop tier for legacy HSM/TPM/enterprise infrastructure
   (never kernel/bridge eligible; strictly stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B). -/
   | legacyClassical
@@ -576,7 +576,7 @@ theorem attenuate_ring0_bridge_bits_false (p : Cap) (ev : TrustEvidence) (r : Ca
     simpa [Perm.BRIDGE_CTL] using h1
 
 /-- Corollary 4a: Low-privilege legacy classical interop tier (`0x0101` `ECDSA-P256-Raw`,
-`0x0102` `RSA-PSS-3072`, `legacyClassical`) can never obtain `RING0_EXEC` or
+`0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw`, `legacyClassical`) can never obtain `RING0_EXEC` or
 `BRIDGE_CTL`, even with `sigValid = true` and `p = Cap.top` (capped at Ring 3-B). -/
 theorem attenuate_legacy_classical_no_ring0_bridge
     (p : Cap) (ev : TrustEvidence) (r : Cap)
@@ -640,7 +640,7 @@ theorem coreHybrid_kernel_eligible_witness :
     out.scope = .global := by
   decide
 
-/-- Negative witness: a valid `legacyClassical` (`0x0101` `ECDSA-P256-Raw` / `0x0102` `RSA-PSS-3072`)
+/-- Negative witness: a valid `legacyClassical` (`0x0101` `ECDSA-P256-Raw` / `0x0102` `RSA-PSS-3072` / `0x0103` `SM2-SM3-Raw`)
 artifact cannot retain `RING0_EXEC` or `BRIDGE_CTL` even from `Cap.top` (capped at Ring 3-B). -/
 theorem legacyClassical_rejected_for_ring0_witness :
     let ev : TrustEvidence :=
