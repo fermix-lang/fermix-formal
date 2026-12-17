@@ -15,6 +15,8 @@ on:
       - 'docs/**'
       - 'LICENSE*'
       - 'AGENTS.md'
+  merge_group:
+    types: [ checks_requested ]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +27,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  route:
+    name: CI Manifest Route
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      reason: ${{ steps.route.outputs.reason }}
+      lanes_json: ${{ steps.route.outputs.lanes-json }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Evaluate CI routes manifest
+        id: route
+        uses: fermix-lang/.github/.github/actions/ci-route@325862f938b82b5dc14fe4426dae9304e1e900ab # main
+        with:
+          manifest: .github/ci-routes.json
+
   guards:
     name: Secret and layout gate
     runs-on: ubuntu-latest
@@ -67,17 +90,23 @@ jobs:
 
   build:
     name: Build and Verify
-    needs: [guards, classify]
-    if: needs.classify.outputs.lean == 'true'
+    needs: [guards, classify, route]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Skip notice (Lean build lane not selected)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build != true
+        run: |
+          echo "CI Manifest Route mode=${{ needs.route.outputs.mode }} (${{ needs.route.outputs.reason }}): skipping heavy Lean build steps."
+
       - name: Checkout repository
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install elan
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           curl -sSfL --retry 5 --retry-connrefused https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
@@ -85,29 +114,35 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify Lean & Lake Toolchain
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           lean --version
           lake --version
 
       - name: Lean build (all audited targets)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck fmx-tv
 
       - name: Translation validator CLI self-test & unit tests
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           lake exe fmx-tv --self-test
           python3 -m unittest discover -s tests -p 'test_fmx_tv.py' -v
 
       - name: Lean build (audit module)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           lake env lean -D warningAsError=true AuditAxioms.lean
 
       - name: Comparator targets (Solution & Challenge)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           lake build Solution
           lake build Challenge
 
       - name: Core source gate (no sorry/admit/native_decide/axiom)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
@@ -138,21 +173,26 @@ jobs:
           PY
 
       - name: Verify root library surface
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: lake env lean -D warningAsError=true FermixFormal.lean
 
       - name: Kernel Axioms Verification
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
 
       - name: SpecCheck (definition, statement and witness lock)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           lake env lean -D warningAsError=true SpecCheck.lean
 
       - name: Implementation-to-formal bridge sync & 20,000-vector oracle
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           python3 bridge/verify_bridge.py
 
       - name: actionlint
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true || fromJSON(needs.route.outputs.lanes_json).docs_and_tools == true
         run: |
           set -euo pipefail
           curl -sSfL --retry 5 --retry-connrefused -o "$RUNNER_TEMP/actionlint.tar.gz" \
@@ -161,6 +201,7 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
 
       - name: Kernel replay (leanchecker)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           set -euo pipefail
           mapfile -t core_files < <(LC_ALL=C find FermixFormal -maxdepth 1 -type f -name '*.lean' | LC_ALL=C sort)
