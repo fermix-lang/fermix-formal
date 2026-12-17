@@ -641,3 +641,68 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.WheelInvariants.query_complete
 #print axioms FermixFormal.WheelInvariants.query_sound_and_complete
 #print axioms FermixFormal.WheelInvariants.interval_pool_concrete_witness
+
+-- FermixFormal.SimdVec (splat broadcast and integer reduce_add chunk+tail equivalence)
+#print axioms FermixFormal.SimdVec.lowerToChunkTail_splat
+#print axioms FermixFormal.SimdVec.reassemble_chunkTailSplat
+#print axioms FermixFormal.SimdVec.chunk_tail_splat_mul_equiv
+#print axioms FermixFormal.SimdVec.sumRange_congr
+#print axioms FermixFormal.SimdVec.sumFrom_zero
+#print axioms FermixFormal.SimdVec.sumRange_add
+#print axioms FermixFormal.SimdVec.sumFrom_add
+#print axioms FermixFormal.SimdVec.sumRange_chunks
+#print axioms FermixFormal.SimdVec.chunkTailReduceAdd_lower
+
+-- FermixFormal.SimdPow2TailEquiv (maximal pow2 splat and reduce_add equivalence)
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_splat_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_splat_mul_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_chunk_tail_reduce_add_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_broadcast_reduce_pipeline_equiv
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_reduce_add_vec7_witness
+#print axioms FermixFormal.SimdPow2TailEquiv.max_pow2_reduce_add_vec31_witness
+
+-- FermixFormal.E2AnfExclusivity (E2 suffix .inout./.sink. ANF exclusivity)
+#print axioms FermixFormal.E2AnfExclusivity.suffix_resolve_eq_prefix_toPrefix
+#print axioms FermixFormal.E2AnfExclusivity.suffix_resolve_eq_prefix
+#print axioms FermixFormal.E2AnfExclusivity.desugar_suffix_args_eq_prefix
+#print axioms FermixFormal.E2AnfExclusivity.anfBindingsAux_length
+#print axioms FermixFormal.E2AnfExclusivity.anfBindingsAux_getElem_temp
+#print axioms FermixFormal.E2AnfExclusivity.anfBindingsAux_getElem_source
+#print axioms FermixFormal.E2AnfExclusivity.anfDesugar_bindings_left_to_right
+#print axioms FermixFormal.E2AnfExclusivity.suffix_anf_equiv_prefix_anf
+#print axioms FermixFormal.E2AnfExclusivity.suffix_exclusive_iff_prefix
+#print axioms FermixFormal.E2AnfExclusivity.suffix_inout_no_alias_conflict
+#print axioms FermixFormal.E2AnfExclusivity.suffix_sink_move_sequence_eq_prefix
+#print axioms FermixFormal.E2AnfExclusivity.execMoves_append
+#print axioms FermixFormal.E2AnfExclusivity.execMoves_preserves_other
+#print axioms FermixFormal.E2AnfExclusivity.execMoves_preserves_none
+#print axioms FermixFormal.E2AnfExclusivity.execMoves_contains_none
+#print axioms FermixFormal.E2AnfExclusivity.execMoves_nodup_live
+#print axioms FermixFormal.E2AnfExclusivity.execMoves_double_move_fails
+#print axioms FermixFormal.E2AnfExclusivity.suffix_sink_no_double_free
+#print axioms FermixFormal.E2AnfExclusivity.suffix_sink_repeated_move_rejected
+#print axioms FermixFormal.E2AnfExclusivity.suffix_annotation_resolution_witness
+#print axioms FermixFormal.E2AnfExclusivity.suffix_inout_alias_rejected_witness
+
+-- FermixFormal.Elf64Wx (ELF64 multi-PT_LOAD alignment, W^X and disjointness)
+#print axioms FermixFormal.Elf64Wx.pageAlignedBool_iff
+#print axioms FermixFormal.Elf64Wx.wxSafeBool_iff
+#print axioms FermixFormal.Elf64Wx.mkRx_wx_safe
+#print axioms FermixFormal.Elf64Wx.mkRo_wx_safe
+#print axioms FermixFormal.Elf64Wx.mkRw_wx_safe
+#print axioms FermixFormal.Elf64Wx.mkRwx_violates_wx
+#print axioms FermixFormal.Elf64Wx.isCanonicalPerm_wx_safe
+#print axioms FermixFormal.Elf64Wx.checkWxAll_sound
+#print axioms FermixFormal.Elf64Wx.checkPageAligned_sound
+#print axioms FermixFormal.Elf64Wx.disjointIntervalsBool_iff
+#print axioms FermixFormal.Elf64Wx.checkNonOverlapping_sound
+#print axioms FermixFormal.Elf64Wx.DisjointIntervals.symm
+#print axioms FermixFormal.Elf64Wx.NonOverlapping.disjoint_getElem
+#print axioms FermixFormal.Elf64Wx.checkSegments_sound
+#print axioms FermixFormal.Elf64Wx.elf64_wx_invariant
+#print axioms FermixFormal.Elf64Wx.elf64_segments_disjoint
+#print axioms FermixFormal.Elf64Wx.elf64_segments_page_aligned
+#print axioms FermixFormal.Elf64Wx.exampleSegments_check
+#print axioms FermixFormal.Elf64Wx.exampleSegments_wx_and_disjoint
+#print axioms FermixFormal.Elf64Wx.rwx_segment_rejected
+#print axioms FermixFormal.Elf64Wx.overlapping_segments_rejected
