@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.1 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 37 verified modules under `FermixFormal/` (703 theorems — 635 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 648 `def` declarations, and 605 `#print axioms` audit entries,
+    Spans 38 verified modules under `FermixFormal/` (772 theorems — 702 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 676 `def` declarations, and 672 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -47,6 +47,7 @@ project:
     - "FermixFormal/E2AnfExclusivity.lean"
     - "FermixFormal/Interval.lean"
     - "FermixFormal/Capabilities.lean"
+    - "FermixFormal/CapAttenuation.lean"
     - "FermixFormal/Projection.lean"
     - "FermixFormal/Generics.lean"
     - "FermixFormal/ResilientABI.lean"
@@ -98,9 +99,9 @@ related_formalizations: []
 
 status:
   scope: >-
-    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 37 verified modules
-    (703 theorems — 635 public, including 33 comparator exports — 648 `def` declarations,
-    605 `#print axioms` audit entries): Core-Fermix structural
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1") across 38 verified modules
+    (772 theorems — 702 public, including 33 comparator exports — 676 `def` declarations,
+    672 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -133,6 +134,8 @@ status:
     (`E2AnfExclusivity`), scalar broadcast (`splat`) and integer `reduce_add` chunk+tail
     equivalence for non-power-of-two `Simd[T, N]` (`SimdVec`/`SimdPow2TailEquiv`), and
     page-aligned native ELF64 multi-`PT_LOAD` W^X and non-overlap invariants (`Elf64Wx`),
+    monotonic capability attenuation lattice `C = Perm × Scope` and core PQ/hybrid signing
+    eligibility isolation (`CapAttenuation`),
     and machine-checked counterexample witnesses corresponding to historical compiler gaps.
     Not yet formalized (tracked on roadmap): full interprocedural MIR-to-C23 compilation correctness,
     dynamic array-index aliasing (`inout a[i]` vs `inout a[j]`), partial struct field moves,
@@ -159,7 +162,7 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.1 ("FMX1")
-    across 37 verified modules (703 theorems — 635 public — 648 `def` declarations, 605 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 38 verified modules (772 theorems — 702 public — 676 `def` declarations, 672 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
@@ -479,3 +482,8 @@ alignment:
       module: "FermixFormal.Elf64Wx"
       status: "proved"
       note: "Page-aligned R-X/R--/RW- PT_LOAD segments strictly satisfy !(W && X) and have pairwise non-overlapping virtual address intervals."
+    - source: "fermix#209 monotonic capability attenuation lattice (C = Perm × Scope) and PQ/hybrid signing eligibility gate"
+      lean: "FermixFormal.CapAttenuation.attenuate_ring0_bridge_isolated"
+      module: "FermixFormal.CapAttenuation"
+      status: "proved"
+      note: "Bounded meet-semilattice C = Perm × Scope with multi-hop monotonicity, transitive raw(Asm) taint collapse, cross-guest scope orthogonality, and Ring 0/Bridge strong isolation rejecting non-core/unsigned artifacts."
