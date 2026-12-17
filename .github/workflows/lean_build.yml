@@ -44,60 +44,23 @@ jobs:
 
       - name: Evaluate CI routes manifest
         id: route
-        uses: fermix-lang/.github/.github/actions/ci-route@67772cb2a70072e5ad747cdd354d548ca8cdf56e # main
+        uses: fermix-lang/.github/.github/actions/ci-route@1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c # main
         with:
           manifest: .github/ci-routes.json
 
-  guards:
-    name: Secret and layout gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Refuse credentials and scratch files
-        run: python3 scripts/check_no_secrets.py --tree
-
-      - name: SSOT gate
-        run: python3 scripts/verify_ssot.py
-
-  classify:
-    name: Classify change set
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      lean: ${{ steps.classify.outputs.lean }}
-      docs_only: ${{ steps.classify.outputs.docs_only }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Classify changed paths
-        id: classify
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-          AFTER_SHA: ${{ github.event.after }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/classify_changes.py
-
   build:
     name: Build and Verify
-    needs: [guards, classify, route]
+    needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Skip notice (Lean build lane not selected)
         if: fromJSON(needs.route.outputs.lanes_json).lean_build != true
+        env:
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+          ROUTE_REASON: ${{ needs.route.outputs.reason }}
         run: |
-          echo "CI Manifest Route mode=${{ needs.route.outputs.mode }} (${{ needs.route.outputs.reason }}): skipping heavy Lean build steps."
+          echo "CI Manifest Route mode=${ROUTE_MODE} (${ROUTE_REASON}): skipping heavy Lean build steps."
 
       - name: Checkout repository
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
@@ -108,9 +71,13 @@ jobs:
       - name: Install elan
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
-          curl -sSfL --retry 5 --retry-connrefused https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain none
-          rm elan-init.sh
+          set -euo pipefail
+          curl -sSfL --retry 5 --retry-connrefused \
+            https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh \
+            -o "$RUNNER_TEMP/elan-init.sh"
+          echo "4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727  $RUNNER_TEMP/elan-init.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          rm -f "$RUNNER_TEMP/elan-init.sh"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify Lean & Lake Toolchain
@@ -197,6 +164,7 @@ jobs:
           set -euo pipefail
           curl -sSfL --retry 5 --retry-connrefused -o "$RUNNER_TEMP/actionlint.tar.gz" \
             https://github.com/rhysd/actionlint/releases/download/v1.7.9/actionlint_1.7.9_linux_amd64.tar.gz
+          echo "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
 

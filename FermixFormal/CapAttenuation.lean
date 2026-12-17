@@ -25,13 +25,14 @@ post-quantum / hybrid signing eligibility gate specified in `fermix-lang/fermix#
      org/compliance extensions (`extensionNonCore`: `0x8000–0xFFFF` org/private slots), and
      rejected/unknown/unsigned artifacts (`rejectedOrUnsigned`) are strictly ineligible
      (`isCoreKernelEligible = false`, stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B).
-   - Fail-closed admission: whenever `!ev.sigValid` or `ev.sigAlg = .rejectedOrUnsigned`,
-     `ceiling ev = Cap.bot` (`⟨Perm.empty, Scope.none⟩`). All ceiling outputs mask out the
-     reserved unnamed permission bits `8..63` (`Perm.reservedMask`).
+   - Fail-closed admission: whenever `!ev.sigValid`, `ev.sigAlg = .rejectedOrUnsigned`, or
+     the `(alg_id, hash_id)` binding is incompatible / the declared `hashAlg` disagrees with
+     `hash_id`, `ceiling ev = Cap.bot` (`⟨Perm.empty, Scope.none⟩`). All ceiling outputs mask
+     out the reserved unnamed permission bits `8..63` (`Perm.reservedMask`).
    - Untrusted `raw(Asm)` collapses the ceiling to `(COMPUTE | IPC_BOUNDED, Scope.none)`.
-   - Numeric `UInt16 → SigAlgClass` (`classifySigAlg`) and `UInt8 → HashAlg`
-     (`classifyHashAlg`) classifiers map every reserved/unassigned ID fail-closed to
-     `.rejectedOrUnsigned`.
+   - Numeric `UInt16 → SigAlgClass` (`classifySigAlg`), `UInt8 → HashAlg`
+     (`classifyHashAlg`), and `algHashCompatible : UInt16 → UInt8 → Bool` classifiers map
+     every reserved/unassigned ID or cross-family `(alg_id, hash_id)` pair fail-closed.
 5. **Machine-verified security theorems (zero `sorry`, zero custom axioms)**:
    - `attenuate_le_parent` & `attenuateChain_le_parent`: single-hop and multi-hop monotonicity.
    - `attenuateChain_untrusted_asm_collapse`: transitive `raw(Asm)` taint collapse across any hop.
@@ -419,13 +420,49 @@ def classifySigAlg (id : UInt16) : SigAlgClass :=
   else if 0x8000 ≤ id.toNat then .extensionNonCore
   else .rejectedOrUnsigned
 
+/-- Allowed `(alg_id, hash_id)` bindings mirroring `ALLOWED_HASH_IDS` in the `#209` ABI
+registry: SM3-only families reject SHA-256 transcripts and SHA-256-only families reject SM3,
+preventing cross-hash downgrade. Every unknown algorithm/hash pair fails closed. -/
+def algHashCompatible (algId : UInt16) (hashId : UInt8) : Bool :=
+  if algId.toNat = 0x0002 then
+    hashId.toNat = 0x01 || hashId.toNat = 0x02
+  else if algId.toNat = 0x0003 then
+    hashId.toNat = 0x01 || hashId.toNat = 0x02
+  else if algId.toNat = 0x0004 then
+    hashId.toNat = 0x01
+  else if algId.toNat = 0x0005 then
+    hashId.toNat = 0x02
+  else if algId.toNat = 0x0006 then
+    hashId.toNat = 0x02
+  else if algId.toNat = 0x0101 then
+    hashId.toNat = 0x01
+  else if algId.toNat = 0x0102 then
+    hashId.toNat = 0x01
+  else if algId.toNat = 0x0103 then
+    hashId.toNat = 0x02
+  else
+    false
+
 /-- Evidence attached to a capability-attenuation hop (no relaxed/bypass mode). -/
 structure TrustEvidence where
   sigAlg : SigAlgClass
   sigValid : Bool
   hasUntrustedAsm : Bool
   declaredCaps : Cap
+  /-- Raw `alg_id : u16` from the inline signing envelope. -/
+  algId : UInt16 := 0x0003
+  /-- Raw `hash_id : u8` from the inline signing envelope. -/
+  hashId : UInt8 := 0x01
+  /-- Classified inline digest algorithm; must agree with `hashId`. -/
+  hashAlg : HashAlg := .sha256
   deriving DecidableEq, Repr, BEq
+
+/-- Fail-closed `(alg_id, hash_id, hashAlg)` binding check: the classified `hashAlg` must be
+accepted, must match `hash_id`, and `(alg_id, hash_id)` must be an allowed registry pair. -/
+def TrustEvidence.algHashBound (ev : TrustEvidence) : Bool :=
+  ev.hashAlg.isAccepted &&
+  decide (ev.hashAlg = classifyHashAlg ev.hashId) &&
+  algHashCompatible ev.algId ev.hashId
 
 /-- A hop is core-signed iff its signature verified and uses a kernel-eligible PQ/hybrid algorithm. -/
 def TrustEvidence.isCoreSigned (ev : TrustEvidence) : Bool :=
@@ -446,7 +483,7 @@ def privilegedKernelMask : Perm :=
 - Otherwise, `RING0_EXEC` and `BRIDGE_CTL` are unconditionally stripped.
 - Every returned permission mask clears reserved upper bits `8..63` (`Perm.reservedMask`). -/
 def ceiling (ev : TrustEvidence) : Cap :=
-  if !ev.sigValid || ev.sigAlg = .rejectedOrUnsigned then
+  if !ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound then
     Cap.bot
   else if ev.hasUntrustedAsm then
     untrustedAsmCeiling
@@ -504,10 +541,10 @@ theorem attenuate_untrusted_asm_le (p : Cap) (ev : TrustEvidence) (r : Cap)
     Cap.le (attenuate p ev r) untrustedAsmCeiling := by
   have hceil : Cap.le (ceiling ev) untrustedAsmCeiling := by
     unfold ceiling
-    by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true
+    by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = true
     · simp only [hfail, ↓reduceIte]
       exact Cap.bot_le untrustedAsmCeiling
-    · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = false :=
+    · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = false :=
         Bool.eq_false_iff.mpr hfail
       simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasm]
       exact Cap.le_refl untrustedAsmCeiling
@@ -595,7 +632,7 @@ theorem attenuateChain_none_scope_absorbs (p : Cap) (hops : List (TrustEvidence 
 /-- Fail-closed ceiling: invalid signatures and `rejectedOrUnsigned` artifacts return
 `Cap.bot` (`⟨Perm.empty, Scope.none⟩`) regardless of `hasUntrustedAsm` or declared caps. -/
 theorem ceiling_fail_closed_bot (ev : TrustEvidence)
-    (h : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true) :
+    (h : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = true) :
     ceiling ev = Cap.bot := by
   unfold ceiling
   simp [h]
@@ -617,10 +654,10 @@ theorem ceiling_rejected_or_unsigned_bot (ev : TrustEvidence)
 theorem ceiling_perm_reserved_clear (ev : TrustEvidence) :
     ((ceiling ev).perm &&& Perm.reservedMask) = 0#64 := by
   unfold ceiling
-  by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true
+  by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = true
   · simp only [hfail, ↓reduceIte]
     decide
-  · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = false :=
+  · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = false :=
       Bool.eq_false_iff.mpr hfail
     by_cases hasm : ev.hasUntrustedAsm = true
     · simp only [hfailF, Bool.false_eq_true, ↓reduceIte, hasm]
@@ -641,7 +678,7 @@ theorem attenuate_perm_reserved_clear (p : Cap) (ev : TrustEvidence) (r : Cap) :
 
 /-- Fail-closed attenuation: invalid/unsigned evidence collapses any attenuation to `Cap.bot`. -/
 theorem attenuate_fail_closed_eq_bot (p : Cap) (ev : TrustEvidence) (r : Cap)
-    (h : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true) :
+    (h : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = true) :
     attenuate p ev r = Cap.bot := by
   have hle_bot : Cap.le (attenuate p ev r) Cap.bot := by
     rw [← ceiling_fail_closed_bot ev h]
@@ -679,6 +716,60 @@ theorem classifyHashAlg_reserved_fail_closed (id : UInt8)
   have h1 : id.toNat ≠ 0x01 := by rcases h with h | h <;> omega
   have h2 : id.toNat ≠ 0x02 := by rcases h with h | h <;> omega
   exact classifyHashAlg_unassigned_fail_closed id h1 h2
+
+/-- `(0x0005, 0x01)` — SM2(SM3)+ML-DSA-65 with SHA-256 — is rejected fail-closed. -/
+theorem algHashCompatible_0005_01 : algHashCompatible 0x0005 0x01 = false := by decide
+
+/-- `(0x0004, 0x02)` — SLH-DSA-SHA2-128s with SM3 — is rejected fail-closed. -/
+theorem algHashCompatible_0004_02 : algHashCompatible 0x0004 0x02 = false := by decide
+
+/-- Positive bindings: `(0x0005, 0x02)` and `(0x0004, 0x01)` are permitted. -/
+theorem algHashCompatible_0005_02 : algHashCompatible 0x0005 0x02 = true := by decide
+theorem algHashCompatible_0004_01 : algHashCompatible 0x0004 0x01 = true := by decide
+
+/-- Unassigned algorithm IDs never admit any hash pairing. -/
+theorem algHashCompatible_unassigned_fail_closed (algId : UInt16) (hashId : UInt8)
+    (h : algId.toNat ≠ 0x0002 ∧ algId.toNat ≠ 0x0003 ∧ algId.toNat ≠ 0x0004 ∧
+         algId.toNat ≠ 0x0005 ∧ algId.toNat ≠ 0x0006 ∧ algId.toNat ≠ 0x0101 ∧
+         algId.toNat ≠ 0x0102 ∧ algId.toNat ≠ 0x0103) :
+    algHashCompatible algId hashId = false := by
+  rcases h with ⟨h2, h3, h4, h5, h6, h101, h102, h103⟩
+  simp [algHashCompatible, h2, h3, h4, h5, h6, h101, h102, h103]
+
+/-- An incompatible `(alg_id, hash_id)` pair makes the evidence binding check fail closed. -/
+theorem TrustEvidence.algHashBound_false_of_incompatible (ev : TrustEvidence)
+    (h : algHashCompatible ev.algId ev.hashId = false) :
+    ev.algHashBound = false := by
+  simp [TrustEvidence.algHashBound, h]
+
+/-- Incompatible `(alg_id, hash_id)` evidence collapses the ceiling to `Cap.bot`. -/
+theorem ceiling_incompatible_alg_hash_bot (ev : TrustEvidence)
+    (h : algHashCompatible ev.algId ev.hashId = false) :
+    ceiling ev = Cap.bot := by
+  apply ceiling_fail_closed_bot
+  have hb : ev.algHashBound = false :=
+    TrustEvidence.algHashBound_false_of_incompatible ev h
+  simp [hb]
+
+/-- Incompatible `(alg_id, hash_id)` evidence collapses attenuation to `Cap.bot`. -/
+theorem attenuate_incompatible_alg_hash_eq_bot (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (h : algHashCompatible ev.algId ev.hashId = false) :
+    attenuate p ev r = Cap.bot := by
+  apply attenuate_fail_closed_eq_bot
+  have hb : ev.algHashBound = false :=
+    TrustEvidence.algHashBound_false_of_incompatible ev h
+  simp [hb]
+
+/-- Evidence whose declared `hashAlg` disagrees with `hash_id` fails closed. -/
+theorem ceiling_hash_alg_mismatch_bot (ev : TrustEvidence)
+    (h : classifyHashAlg ev.hashId ≠ ev.hashAlg) :
+    ceiling ev = Cap.bot := by
+  apply ceiling_fail_closed_bot
+  have hb : ev.algHashBound = false := by
+    have hdec : decide (ev.hashAlg = classifyHashAlg ev.hashId) = false :=
+      decide_eq_false_iff_not.mpr (fun heq => h heq.symm)
+    simp [TrustEvidence.algHashBound, hdec]
+  simp [hb]
 
 /-- A rejected hash ID is never accepted by the core registry. -/
 theorem HashAlg.rejected_not_accepted :
@@ -792,10 +883,10 @@ theorem ceiling_strips_ring0_bridge (ev : TrustEvidence)
     (h : (!ev.isCoreSigned || ev.hasUntrustedAsm) = true) :
     ((ceiling ev).perm &&& Perm.RING0_EXEC) = 0#64 ∧
     ((ceiling ev).perm &&& Perm.BRIDGE_CTL) = 0#64 := by
-  by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = true
+  by_cases hfail : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = true
   · rw [ceiling_fail_closed_bot ev hfail]
     exact ⟨by decide, by decide⟩
-  · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned) = false :=
+  · have hfailF : (!ev.sigValid || ev.sigAlg = .rejectedOrUnsigned || !ev.algHashBound) = false :=
       Bool.eq_false_iff.mpr hfail
     unfold ceiling
     by_cases hasm : ev.hasUntrustedAsm = true
@@ -978,6 +1069,41 @@ theorem multihop_raw_asm_taint_witness :
       , declaredCaps := Cap.top }
     let out := attenuateChain Cap.top [(evTainted, Cap.top), (evClean, Cap.top)]
     out = untrustedAsmCeiling := by
+  decide
+
+/-- Negative witness: `0x0005` (`SM2(SM3)+ML-DSA-65`) bound to `hash_id = 0x01` (SHA-256)
+fails closed to `Cap.bot` even with a valid signature and `Cap.top` declared capabilities. -/
+theorem algHash_0005_01_fail_closed_witness :
+    let ev : TrustEvidence :=
+      { sigAlg := classifySigAlg 0x0005
+      , sigValid := true
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top
+      , algId := 0x0005
+      , hashId := 0x01
+      , hashAlg := .sha256 }
+    ceiling ev = Cap.bot ∧ attenuate Cap.top ev Cap.top = Cap.bot := by
+  decide
+
+/-- Negative witness: `0x0004` (`SLH-DSA-SHA2-128s`) bound to `hash_id = 0x02` (SM3)
+fails closed to `Cap.bot` even with a valid signature and `Cap.top` declared capabilities. -/
+theorem algHash_0004_02_fail_closed_witness :
+    let ev : TrustEvidence :=
+      { sigAlg := classifySigAlg 0x0004
+      , sigValid := true
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top
+      , algId := 0x0004
+      , hashId := 0x02
+      , hashAlg := .sm3 }
+    ceiling ev = Cap.bot ∧ attenuate Cap.top ev Cap.top = Cap.bot := by
+  decide
+
+/-- Positive witness: `0x0005` with `hash_id = 0x02` (SM3) and `0x0004` with `hash_id = 0x01`
+(SHA-256) satisfy the binding check. -/
+theorem algHash_compatible_witness :
+    algHashCompatible 0x0005 0x02 = true ∧
+    algHashCompatible 0x0004 0x01 = true := by
   decide
 
 /-- Negative witness: cross-guest attenuation between Guest 1 and Guest 2 collapses scope to `none`. -/

@@ -5,7 +5,7 @@
 This document lays out:
 1. **How Fermix achieves strict memory safety without `'a` lifetime annotations** (Five Formal Pillars),
 2. **Concrete soundness gaps discovered by auditing Fermix's current Stage-0/Stage-1 compiler** against our Lean 4 theorems,
-3. **A phased roadmap** connecting `fermix-lang/fermix-formal` proofs directly to implementation milestones in `fermix-lang/fermix`, including a clearly marked **Phase 4 plan** that is not yet landed.
+3. **A phased roadmap** connecting `fermix-lang/fermix-formal` proofs directly to implementation milestones in `fermix-lang/fermix`, including the **landed Phase 4 proof stack** (`BackendTV`/`FCoreV2`/`SimdVec`).
 
 ---
 
@@ -50,13 +50,13 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 | **P0** | **G2** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx`, `emit_c23.fmx` | `while` / `for` bodies previously ran a single pass; upgraded to 2-pass loop fixpoint, `Drop` shallow-copy rejection (`E1002`), and C23 runtime drop flags (`_fmx_drop_*`) for `maybeMoved` branches. | `single_pass_while_unsound_witness` |
 | **P0** | **G3 / historical Gap #5** | **Partial** (Stage-0 **closed** in PR #37, `4934c72`; Stage-1 **open**) | `crates/fermix-check/src/interval.rs` | Stage-0 `add`/`sub`/`mul`/`neg` now widen conservatively to `Top` on `[I64_MIN, I64_MAX]` wraparound under `-fwrapv`. Porting the verified `BitVec 64` interval domain into Stage-1 **has not landed yet**. | `unbounded_add_unsound_under_fwrapv` |
 | **P0** | **G4** | **Closed** (`fermix` PR #42, `d72a325`) | `bootstrap/stage1/src/checker.fmx`, `prescan.fmx` | All 4 capabilities (`FFI`, `Mem`, `Asm`, `Spawn`) now propagate across the user call graph; non-`Send` fixpoint scans `enum` payloads and nested arrays/slices; `check_spawn_block` resolves inferred local and call-expression return types (`CTX_FN_RETS`). | `enum_raw_ptr_not_send`, `capability_confinement` |
-| **P1** | **G5** | **Open** | `bootstrap/stage1/src/checker.fmx` | Stage-1 does not yet implement `E1001` (bare ref in struct), `E1004` (`inout`/`subscript` escape), `E1009` (`yield` placement/mode), `E2005` (`@must_use`), or `E3001`/`E3002` (`UninitBuf`). (Distinct from the historical Interval witness sometimes called "Gap #5" above.) | `projection_never_dangles`, `yield_mode_consistent` |
-| **P1** | **G6** | **Open** | `bootstrap/stage1/src/checker.fmx` (architecture) | Stage-1 currently runs token-level scans rather than typed HIR/MIR passes. Full soundness of `G5` and future passes requires migrating Stage-1 semantic checking onto a typed HIR with resolved symbols, inferred types, and CFG basic blocks. | Entire `FermixFormalCore` assumes typed AST/HIR |
+| **P1** | **G5** | **Closed** (`fermix` main) | `bootstrap/stage1/src/checker.fmx` | Stage-1 now enforces `E1001` (bare ref in struct), `E1004` (`inout`/`subscript` escape), `E1009` (`yield` placement/mode), `E2005` (`@must_use`), and `E3001`/`E3002` (`UninitBuf` initialization tracking). (Distinct from the historical Interval witness sometimes called "Gap #5" above.) | `projection_never_dangles`, `yield_mode_consistent` |
+| **P1** | **G6** | **Closed** (`fermix` main) | `bootstrap/stage1/src/checker.fmx` (architecture) | Stage-1 semantic checking has been migrated onto a typed HIR with resolved symbols, inferred types, and CFG basic blocks, closing the prerequisite for `G5` and subsequent typed analyses. | Entire `FermixFormalCore` assumes typed AST/HIR |
 
 > **Boundary vs. Promise:** The Lean 4 theorems above prove the *stated abstract semantics and
-> validator contracts*. They do **not** by themselves prove that the current Stage-1 compiler
-> implementation satisfies every rule; `G3`/historical Gap #5 Stage-1 porting, `G5`, and `G6`
-> remain open compiler work.
+> validator contracts*. `G5` and `G6` are now closed on the compiler side (typed HIR/CFG checker
+> plus the `E1001`/`E1004`/`E1009`/`E2005`/`E3001`/`E3002` checks); only `G3`/historical Gap #5
+> Stage-1 interval-domain porting remains open compiler work.
 
 ---
 
@@ -81,8 +81,8 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 
 ### Phase 3 — Typed HIR Checker, `subscript`/`yield`, and Verified Contract Export (v0.3)
 - **In `fermix-lang/fermix`**:
-  - [ ] Migrate Stage-1 `checker.fmx` from token scanning to typed HIR + CFG basic blocks (**G6**).
-  - [ ] Implement Stage-1 `E1001`, `E1004`, `E1009`, `E2005`, `E3001`/`E3002` (**G5**).
+  - [x] Migrate Stage-1 `checker.fmx` from token scanning to typed HIR + CFG basic blocks (**G6**).
+  - [x] Implement Stage-1 `E1001`, `E1004`, `E1009`, `E2005`, `E3001`/`E3002` (**G5**).
   - [x] Add optional `fermix1 emit-lean` to export `Unknown` `static requires` obligations as standalone `.lean` files (preserving ADR-05 zero compiler dependencies; contract in [docs/EMIT_LEAN_CONTRACT.md](EMIT_LEAN_CONTRACT.md)).
   - [x] Add `fermix1` translation-validation witness emission and `fmx-tv-v1`/`v2` validators (see [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md)).
 - **In `fermix-lang/fermix-formal`**:
@@ -90,9 +90,9 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 
 ### Completed Waves 5–11 — Verified Modules Landed (`fermix-formal`)
 
-The following wave deliverables are **landed and machine-checked** in the repository (27 modules
-total, 472 theorems, 474 definitions, 410 `#print axioms` audit entries, zero `sorry`, zero custom
-axioms):
+The following wave deliverables are **landed and machine-checked** in the repository (38 modules
+total, 823 theorems — 753 public / 70 private helpers — 717 definitions, 723 `#print axioms` audit
+entries, zero `sorry`, zero custom axioms):
 
 - [x] **Wave 5 — CFG dataflow & whole-function Core-IR lowering**:
   - [FermixFormal/CfgDataflow.lean](../FermixFormal/CfgDataflow.lean) (`fmx-tv-v3` `kind: "cfg"`): `MoveLat`/`InitLat` lattice laws, block/post-fixpoint soundness, dead-edge pruning, `validateCfgWitness_sound`.
@@ -110,27 +110,76 @@ axioms):
 - [x] **Wave 11 — Independent `.fmx`/`.c` source cross-checker**:
   - [FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean) (`fmx-tv-v3` `kind: "source-cross-check"`): comment/string-stripping lexer, `@flatten` signature bijection, restricted C23 body audit, control-flow skeleton alignment, and sub-slice bounds safety — kicking `emit_tv.fmx` out of the TCB.
 
-### Phase 4 — Planned (NOT YET LANDED; Boundary vs. Promise)
+### Phase 4 — Landed: Native Backend, F-Core v2 & Radix-Independent SIMD
 
-The items below are **plans**, not completed theorems. They are intentionally excluded from the
-verified inventory counts and MUST NOT be cited as landed guarantees until dedicated modules,
-`#print axioms` entries, `SpecCheck` locks, `AuditAxioms`, and CI kernel replay are delivered.
+The Phase 4 deliverables are now **landed and machine-checked** (not plans):
 
-- **#121 Native backend formalization (planned — new `BackendTV` module):**
-  - Plan to admit a native backend translation-validation module (`BackendTV`, not yet present in
-    `FermixFormal/`) modelling the backend as a `BitVec 64` word semantics plus an explicit stack-frame
-    model (slot layout, alignment, frame pointer/base, call/return discipline), and to prove
-    operational refinement from the backend IR to the existing C23/Core-IR models.
-  - No theorem, schema lock, or CI gate for `BackendTV` exists yet.
-- **#167 F-Core v2 well-formedness and radix-independent SIMD (planned):**
-  - Plan to formalize the F-Core v2 four-table well-formedness invariants (type/function/symbol/CFG
-    or layout metadata tables, with referential integrity and closedness conditions) and a
-    radix-independent `Simd[T, N]` zero-axiom semantics.
-  - Planned `Simd[T, N]` representation is radix-parametric without floating-point reassociation:
-    `Vector T N` / `Fin N → BitVec w` style lane vectors, with integer/bitwise lane semantics and
-    **no** axioms asserting floating-point associativity or distributivity.
-  - These `kind: "fcore-v2"` / `kind: "simd-vec"` witness schemas are **draft specifications only**
-    in [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md); the Lean kernel
-    modules and validator support do not exist yet.
+- **#121 Native backend translation validation (`BackendTV`)**:
+  - [FermixFormal/BackendTV.lean](../FermixFormal/BackendTV.lean) models a `BitVec 64` word semantics
+    plus explicit stack-frame layout/dispatch and proves operational refinement from the backend
+    IR to the existing C23/Core-IR models.
+- **#167 F-Core v2 well-formedness and radix-independent SIMD (`FCoreV2`, `SimdVec`)**:
+  - [FermixFormal/FCoreV2.lean](../FermixFormal/FCoreV2.lean) formalizes the F-Core v2 four-table
+    well-formedness invariants (type/function/symbol/CFG or layout metadata tables with
+    referential integrity and closedness conditions) and the `E6002` SIMD ABI boundary.
+  - [FermixFormal/SimdVec.lean](../FermixFormal/SimdVec.lean) defines a radix-parametric
+    `Simd[T, N]` semantics (`Vector T N` / `Fin N → BitVec w` style lane vectors) with integer and
+    bitwise lane semantics and **no** floating-point associativity or distributivity axioms.
+  - [FermixFormal/FCoreV2Lowering.lean](../FermixFormal/FCoreV2Lowering.lean) and
+    [FermixFormal/FCoreV2C23Bridge.lean](../FermixFormal/FCoreV2C23Bridge.lean) connect the
+    F-Core v2 operational semantics to restricted C23 `-fwrapv` refinement and UB-freedom.
+- **Additional verified waves**:
+  - [FermixFormal/NativeX86Lowering.lean](../FermixFormal/NativeX86Lowering.lean),
+    [FermixFormal/Elf64Wx.lean](../FermixFormal/Elf64Wx.lean),
+    [FermixFormal/SimdPow2TailEquiv.lean](../FermixFormal/SimdPow2TailEquiv.lean),
+    [FermixFormal/WheelInvariants.lean](../FermixFormal/WheelInvariants.lean),
+    [FermixFormal/E2AnfExclusivity.lean](../FermixFormal/E2AnfExclusivity.lean),
+    [FermixFormal/FCoreBCE.lean](../FermixFormal/FCoreBCE.lean),
+    [FermixFormal/PackageDeps.lean](../FermixFormal/PackageDeps.lean),
+    [FermixFormal/OsKernel.lean](../FermixFormal/OsKernel.lean),
+    and [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) are all audited in
+    `AuditAxioms.lean`, locked in `SpecCheck.lean`, and replayed by `leanchecker`.
+
+### Verified Module Inventory (38 modules, 823 theorems — 753 public)
+
+- `FermixFormal/Types.lean`
+- `FermixFormal/MVS.lean`
+- `FermixFormal/E2AnfExclusivity.lean`
+- `FermixFormal/Interval.lean`
+- `FermixFormal/Capabilities.lean`
+- `FermixFormal/CapAttenuation.lean`
+- `FermixFormal/Projection.lean`
+- `FermixFormal/Generics.lean`
+- `FermixFormal/ResilientABI.lean`
+- `FermixFormal/PwtMonotonicPrefix.lean`
+- `FermixFormal/ResilientGenericStride.lean`
+- `FermixFormal/EmitLean.lean`
+- `FermixFormal/CapKernelBridge.lean`
+- `FermixFormal/Atomics.lean`
+- `FermixFormal/Closures.lean`
+- `FermixFormal/OsKernel.lean`
+- `FermixFormal/PackageDeps.lean`
+- `FermixFormal/FCoreBCE.lean`
+- `FermixFormal/VerifiedLowering.lean`
+- `FermixFormal/TranslationValidator.lean`
+- `FermixFormal/VerifiedDropBceLowering.lean`
+- `FermixFormal/DynamicCursorBce.lean`
+- `FermixFormal/CfgDataflow.lean`
+- `FermixFormal/CoreIrLowering.lean`
+- `FermixFormal/C23Refinement.lean`
+- `FermixFormal/FlattenAudit.lean`
+- `FermixFormal/BorrowSlice.lean`
+- `FermixFormal/SourceCrossCheck.lean`
+- `FermixFormal/BackendTV.lean`
+- `FermixFormal/FCoreV2.lean`
+- `FermixFormal/SimdVec.lean`
+- `FermixFormal/FCoreV2Lowering.lean`
+- `FermixFormal/FCoreV2C23Bridge.lean`
+- `FermixFormal/NativeX86Lowering.lean`
+- `FermixFormal/Elf64Wx.lean`
+- `FermixFormal/SimdPow2TailEquiv.lean`
+- `FermixFormal/WheelInvariants.lean`
+- `FermixFormal/Basic.lean`
+
 - **Compiler-side follow-ups still open:** Stage-1 interval-domain port (G3 / historical Gap #5
-  Stage-1), typed HIR migration (G6), and `G5` checks (`E1001`/`E1004`/`E1009`/`E2005`/`E3001`/`E3002`).
+  Stage-1). `G5` and `G6` are closed.
