@@ -110,6 +110,15 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 -- FermixFormal.OsKernel
 #print axioms FermixFormal.OsKernel.vmm_wx_invariant
 #print axioms FermixFormal.OsKernel.vmm_rwx_rejected
+#print axioms FermixFormal.OsKernel.vmm_user_rwx_rejected
+#print axioms FermixFormal.OsKernel.vmm_all_nine_modes_exact
+#print axioms FermixFormal.OsKernel.vmm_kernel_modes_no_user
+#print axioms FermixFormal.OsKernel.vmm_user_modes_set_user
+#print axioms FermixFormal.OsKernel.vmm_mmio_sets_pcd_pwt_nx
+#print axioms FermixFormal.OsKernel.host_bridge_ambient_root_rejected
+#print axioms FermixFormal.OsKernel.host_bridge_cross_guest_channel_denied
+#print axioms FermixFormal.OsKernel.host_bridge_authorized_owner
+#print axioms FermixFormal.OsKernel.host_bridge_authorizes_scope_subset
 #print axioms FermixFormal.OsKernel.spsc_mask_in_bounds
 #print axioms FermixFormal.OsKernel.spsc_push_preserves_bound
 #print axioms FermixFormal.OsKernel.spsc_pop_preserves_bound
@@ -774,6 +783,18 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CapAttenuation.legacyClassical_rejected_for_ring0_witness
 #print axioms FermixFormal.CapAttenuation.extensionNonCore_rejected_for_ring0_witness
 #print axioms FermixFormal.CapAttenuation.multihop_raw_asm_taint_witness
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0005_01
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0004_02
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0005_02
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0004_01
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_unassigned_fail_closed
+#print axioms FermixFormal.CapAttenuation.TrustEvidence.algHashBound_false_of_incompatible
+#print axioms FermixFormal.CapAttenuation.ceiling_incompatible_alg_hash_bot
+#print axioms FermixFormal.CapAttenuation.attenuate_incompatible_alg_hash_eq_bot
+#print axioms FermixFormal.CapAttenuation.ceiling_hash_alg_mismatch_bot
+#print axioms FermixFormal.CapAttenuation.algHash_0005_01_fail_closed_witness
+#print axioms FermixFormal.CapAttenuation.algHash_0004_02_fail_closed_witness
+#print axioms FermixFormal.CapAttenuation.algHash_compatible_witness
 #print axioms FermixFormal.CapAttenuation.cross_guest_isolation_witness
 #print axioms FermixFormal.CapAttenuation.Perm.and_allNamed_reservedMask
 #print axioms FermixFormal.CapAttenuation.ceiling_fail_closed_bot

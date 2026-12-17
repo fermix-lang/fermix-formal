@@ -17,7 +17,7 @@ MANIFEST_PATH = REPO_ROOT / ".github" / "ci-routes.json"
 LEAN_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "lean_build.yml"
 EXPECTED_CI_ROUTE_REF = (
     "fermix-lang/.github/.github/actions/ci-route"
-    "@67772cb2a70072e5ad747cdd354d548ca8cdf56e"
+    "@1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c"
 )
 
 
@@ -155,17 +155,22 @@ class TestCiRoutes(unittest.TestCase):
         self.assertIn("merge_group", parsed["on_keys"])
         jobs = parsed["jobs"]
         self.assertEqual(jobs["route"]["name"], "CI Manifest Route")
-        self.assertEqual(jobs["guards"]["name"], "Secret and layout gate")
-        self.assertEqual(jobs["classify"]["name"], "Classify change set")
         self.assertEqual(jobs["build"]["name"], "Build and Verify")
+        self.assertNotIn("guards", jobs, "guards job must live only in guards.yml")
+        self.assertNotIn("classify", jobs, "legacy classify job is retired")
         self.assertIn(EXPECTED_CI_ROUTE_REF, text)
         self.assertNotIn(
             "if",
             jobs["build"],
             "build job must use step-level gating, not job-level if:",
         )
-        self.assertIn("route", jobs["build"]["needs"])
+        self.assertEqual(jobs["build"]["needs"], "route")
         self.assertIn("fromJSON(needs.route.outputs.lanes_json).lean_build", text)
+        self.assertIn("ROUTE_MODE: ${{ needs.route.outputs.mode }}", text)
+        self.assertIn("ROUTE_REASON: ${{ needs.route.outputs.reason }}", text)
+        self.assertNotIn(
+            'echo "CI Manifest Route mode=${{ needs.route.outputs.mode }}', text
+        )
 
         if yaml is not None:
             workflow = _load_yaml_unique_pyyaml(LEAN_WORKFLOW_PATH)
@@ -174,10 +179,10 @@ class TestCiRoutes(unittest.TestCase):
             self.assertIn("merge_group", triggers)
             pyyaml_jobs = workflow["jobs"]
             self.assertEqual(pyyaml_jobs["route"]["name"], "CI Manifest Route")
-            self.assertEqual(pyyaml_jobs["guards"]["name"], "Secret and layout gate")
-            self.assertEqual(pyyaml_jobs["classify"]["name"], "Classify change set")
             self.assertEqual(pyyaml_jobs["build"]["name"], "Build and Verify")
-            self.assertIn("route", pyyaml_jobs["build"]["needs"])
+            self.assertNotIn("guards", pyyaml_jobs)
+            self.assertNotIn("classify", pyyaml_jobs)
+            self.assertEqual(pyyaml_jobs["build"]["needs"], "route")
             self.assertNotIn("if", pyyaml_jobs["build"])
 
 

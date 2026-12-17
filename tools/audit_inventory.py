@@ -9,8 +9,9 @@ Modes:
 
 `--check-docs` statically counts `FermixFormal/*.lean` modules, theorem/lemma
 declarations, `def` declarations, and `AuditAxioms.lean` `#print axioms` entries,
-then verifies that `README.md`, `README.zh-CN.md`, and `formalization.yaml` carry
-the same counts and module inventory. Exit code 0 = consistent, 1 = drift.
+then verifies that `README.md`, `README.zh-CN.md`, `docs/ROADMAP.md`,
+`docs/ROADMAP.zh-CN.md`, and `formalization.yaml` carry the same counts and
+module inventory. Exit code 0 = consistent, 1 = drift.
 
 `--report-ci-coverage` parses the `leanchecker` module loop in
 `.github/workflows/lean_build.yml` and reports every `FermixFormal/*.lean`
@@ -34,22 +35,27 @@ YAML_MODULE_RE = re.compile(r'^\s*-\s*"(FermixFormal/[^"]+\.lean)"\s*$', re.MULT
 
 EN_PATTERNS = {
     "modules": re.compile(r"\b38\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b802\s+theorems?\b"),
-    "public_theorems": re.compile(r"\b732\s+public\b"),
-    "defs": re.compile(r"\b680\s+(?:`?defs?`?|definitions)\b"),
-    "print_axioms": re.compile(r"\b702\s+`?#print axioms`?"),
+    "theorems": re.compile(r"\b823\s+theorems?\b"),
+    "public_theorems": re.compile(r"\b753\s+public\b"),
+    "defs": re.compile(r"\b717\s+(?:`?defs?`?|definitions)\b"),
+    "print_axioms": re.compile(r"\b723\s+`?#print axioms`?"),
 }
 ZH_PATTERNS = {
     "modules": re.compile(r"38\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
-    "theorems": re.compile(r"802\s*条定理"),
-    "public_theorems": re.compile(r"732\s*条公有"),
-    "defs": re.compile(r"680\s*个定义"),
-    "print_axioms": re.compile(r"702\s*(?:条|个)?\s*`?#print axioms`?"),
+    "theorems": re.compile(r"823\s*条定理"),
+    "public_theorems": re.compile(r"753\s*条公有"),
+    "defs": re.compile(r"717\s*个定义"),
+    "print_axioms": re.compile(r"723\s*(?:条|个)?\s*`?#print axioms`?"),
 }
 STALE_PATTERNS = {
-    "modules": re.compile(r"\b31\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b578\s+theorems?\b"),
-    "defs": re.compile(r"\b565\s+(?:`?defs?`?|definitions)\b"),
+    "modules": re.compile(r"\b(?:27|31)\s+(?:verified\s+)?(?:core\s+)?modules\b"),
+    "theorems": re.compile(r"\b(?:472|578|802)\s+theorems?\b"),
+    "defs": re.compile(r"\b(?:474|565|680)\s+(?:`?defs?`?|definitions)\b"),
+}
+ZH_STALE_PATTERNS = {
+    "modules": re.compile(r"(?:27|31)\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
+    "theorems": re.compile(r"(?:472|578|802)\s*条定理"),
+    "defs": re.compile(r"(?:474|565|680)\s*个定义"),
 }
 
 
@@ -138,10 +144,10 @@ def check_docs(root: Path = ROOT) -> list[str]:
     }
     canonical = {
         "modules": 38,
-        "theorems": 802,
-        "public_theorems": 732,
-        "defs": 680,
-        "print_axioms": 702,
+        "theorems": 823,
+        "public_theorems": 753,
+        "defs": 717,
+        "print_axioms": 723,
     }
     if expected_raw != canonical:
         errors.append(
@@ -151,9 +157,11 @@ def check_docs(root: Path = ROOT) -> list[str]:
 
     module_paths = sorted(f"FermixFormal/{p.name}" for p in (root / "FermixFormal").glob("*.lean"))
 
-    for filename, patterns in (
-        ("README.md", EN_PATTERNS),
-        ("README.zh-CN.md", ZH_PATTERNS),
+    for filename, patterns, stale_patterns in (
+        ("README.md", EN_PATTERNS, STALE_PATTERNS),
+        ("README.zh-CN.md", ZH_PATTERNS, ZH_STALE_PATTERNS),
+        ("docs/ROADMAP.md", EN_PATTERNS, STALE_PATTERNS),
+        ("docs/ROADMAP.zh-CN.md", ZH_PATTERNS, ZH_STALE_PATTERNS),
     ):
         doc = root / filename
         if not doc.is_file():
@@ -166,7 +174,7 @@ def check_docs(root: Path = ROOT) -> list[str]:
                     f"{filename}: missing canonical {key} count "
                     f"({canonical[key]} matching `{pattern.pattern}`)"
                 )
-        for key, stale in STALE_PATTERNS.items():
+        for key, stale in stale_patterns.items():
             if stale.search(text):
                 errors.append(f"{filename}: retains stale {key} count")
         for rel in module_paths:
