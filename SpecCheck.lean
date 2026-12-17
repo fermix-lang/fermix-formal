@@ -566,6 +566,30 @@ example (bm : FrameBitmap) (f1 f2 : Nat)
     (h2 : pmmValidAlloc (pmmMarkUsed bm f1) f2) : f2 ≠ f1 :=
   FermixFormal.OsKernel.pmm_alloc_disjoint bm f1 f2 h2
 
+example : pteFlagsForPerm PERM_USER_RX = some (ptePresent ||| pteUser) := by decide
+example : pteFlagsForPerm PERM_USER_RWX_FORBIDDEN = none :=
+  FermixFormal.OsKernel.vmm_user_rwx_rejected
+example : pteFlagsForPerm PERM_MMIO_UC_NX =
+    some (ptePresent ||| pteWritable ||| ptePwt ||| ptePcd ||| pteNx) :=
+  FermixFormal.OsKernel.vmm_mmio_sets_pcd_pwt_nx.1
+example (permMode : Nat) (flags : UInt64)
+    (hmode : IsKernelPermMode permMode)
+    (h : pteFlagsForPerm permMode = some flags) : (flags &&& pteUser) = 0 :=
+  FermixFormal.OsKernel.vmm_kernel_modes_no_user permMode flags hmode h
+example (st : HostBridgeState) (guestId channelId payloadLen : Nat) :
+    validateBridgeFrame st guestId channelId opAmbientHostRoot payloadLen =
+      bridgeErrNoAmbientRoot :=
+  FermixFormal.OsKernel.host_bridge_ambient_root_rejected st guestId channelId payloadLen
+example (st : HostBridgeState) (guestA guestB channelId opcode payloadLen : Nat)
+    (hne : guestA ≠ guestB) (hguestB : st.guestUsed guestB = true)
+    (hchan : st.channelUsed channelId = true)
+    (howner : st.channelGuest channelId = guestA)
+    (hnotroot : opcode ≠ opAmbientHostRoot)
+    (hlen : payloadLen ≤ bridgeMaxPayload) :
+    validateBridgeFrame st guestB channelId opcode payloadLen = bridgeErrCapDenied :=
+  FermixFormal.OsKernel.host_bridge_cross_guest_channel_denied
+    st guestA guestB channelId opcode payloadLen hne hguestB hchan howner hnotroot hlen
+
 end SpecCheck.OsKernel
 
 /-! ## `FermixFormal.Basic` (Advertised Surface Lock) -/
@@ -2719,5 +2743,16 @@ example (id : UInt16) (h : 0x8000 ≤ id.toNat) :
 example (id : UInt8) (h : id.toNat < 0x01 ∨ 0x02 < id.toNat) :
     classifyHashAlg id = .rejectedOrUnsigned :=
   classifyHashAlg_reserved_fail_closed id h
+example : algHashCompatible 0x0005 0x01 = false :=
+  algHashCompatible_0005_01
+example : algHashCompatible 0x0004 0x02 = false :=
+  algHashCompatible_0004_02
+example (ev : TrustEvidence) (h : algHashCompatible ev.algId ev.hashId = false) :
+    ceiling ev = Cap.bot :=
+  ceiling_incompatible_alg_hash_bot ev h
+example (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (h : algHashCompatible ev.algId ev.hashId = false) :
+    attenuate p ev r = Cap.bot :=
+  attenuate_incompatible_alg_hash_eq_bot p ev r h
 
 end SpecCheck.CapAttenuation

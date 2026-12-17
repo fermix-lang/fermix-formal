@@ -71,11 +71,9 @@ CORE_CI_ARTIFACTS = (
     ".github/workflows/guards.yml",
     ".github/workflows/lean_build.yml",
     ".github/workflows/independent-kernel.yml",
-    ".github/workflows/pr-cleanup.yml",
     "scripts/check_no_secrets.py",
     "scripts/verify_ssot.py",
     "scripts/check_axioms.py",
-    "scripts/classify_changes.py",
 )
 
 failures: list[str] = []

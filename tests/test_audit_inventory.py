@@ -29,10 +29,10 @@ class InventoryCountTests(unittest.TestCase):
     def test_workspace_inventory_matches_canonical_counts(self) -> None:
         inv = auditor.count_inventory(ROOT)
         self.assertEqual(inv["modules"], 38)
-        self.assertEqual(inv["theorems"], 802)
-        self.assertEqual(inv["public_theorems"], 732)
-        self.assertEqual(inv["defs"], 680)
-        self.assertEqual(inv["print_axioms"], 702)
+        self.assertEqual(inv["theorems"], 823)
+        self.assertEqual(inv["public_theorems"], 753)
+        self.assertEqual(inv["defs"], 717)
+        self.assertEqual(inv["print_axioms"], 723)
 
     def test_strip_lean_comments_handles_nested_blocks_and_strings(self) -> None:
         src = (
@@ -59,10 +59,15 @@ class DocsConsistencyTests(unittest.TestCase):
             shutil.copy2(ROOT / "README.md", tmp / "README.md")
             shutil.copy2(ROOT / "README.zh-CN.md", tmp / "README.zh-CN.md")
             shutil.copy2(ROOT / "formalization.yaml", tmp / "formalization.yaml")
+            (tmp / "docs").mkdir()
+            shutil.copy2(ROOT / "docs" / "ROADMAP.md", tmp / "docs" / "ROADMAP.md")
+            shutil.copy2(
+                ROOT / "docs" / "ROADMAP.zh-CN.md", tmp / "docs" / "ROADMAP.zh-CN.md"
+            )
 
             readme = (tmp / "README.md").read_text(encoding="utf-8")
             readme = readme.replace("38 modules", "31 modules").replace(
-                "802 theorems", "578 theorems"
+                "823 theorems", "802 theorems"
             )
             (tmp / "README.md").write_text(readme, encoding="utf-8")
 
@@ -76,6 +81,7 @@ class DocsConsistencyTests(unittest.TestCase):
             joined = "\n".join(errors)
             self.assertIn("README.md: missing canonical modules count", joined)
             self.assertIn("README.md: retains stale modules count", joined)
+            self.assertIn("README.md: retains stale theorems count", joined)
             self.assertIn("formalization.yaml: modules list missing", joined)
             self.assertNotIn("README.zh-CN.md: retains stale", joined)
 
@@ -88,6 +94,10 @@ class DocsConsistencyTests(unittest.TestCase):
             joined = "\n".join(errors)
             self.assertIn("missing required documentation file: README.md", joined)
             self.assertIn("missing required documentation file: formalization.yaml", joined)
+            self.assertIn("missing required documentation file: docs/ROADMAP.md", joined)
+            self.assertIn(
+                "missing required documentation file: docs/ROADMAP.zh-CN.md", joined
+            )
 
 
 class CiCoverageTests(unittest.TestCase):

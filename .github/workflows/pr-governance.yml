@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  issues: read
 
 concurrency:
   group: pr-governance-${{ github.ref }}
@@ -16,6 +15,9 @@ concurrency:
 jobs:
   org-pr-governance:
     name: Org PR Governance & Actionlint
+    permissions:
+      contents: read
+      issues: read
     uses: fermix-lang/.github/.github/workflows/pr-governance.yml@1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c
     with:
       control_plane_ref: 1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c
