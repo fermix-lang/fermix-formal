@@ -17,7 +17,7 @@ MANIFEST_PATH = REPO_ROOT / ".github" / "ci-routes.json"
 LEAN_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "lean_build.yml"
 EXPECTED_CI_ROUTE_REF = (
     "fermix-lang/.github/.github/actions/ci-route"
-    "@325862f938b82b5dc14fe4426dae9304e1e900ab"
+    "@67772cb2a70072e5ad747cdd354d548ca8cdf56e"
 )
 
 
