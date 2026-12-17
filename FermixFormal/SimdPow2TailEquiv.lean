@@ -222,6 +222,72 @@ theorem max_pow2_vec31_witness :
   max_pow2_chunk_tail_binary_equiv (w := 32) (n := 31) (by decide) (by decide)
     (· ^^^ ·) _ _
 
+/-! ## 4b. Scalar Broadcast (`splat`) and Integer `reduce_add` at Maximal Chunk Width -/
+
+/-- Reassembling a broadcast scalar lowered into maximal power-of-two chunks plus scalar tail
+equals the pure logical `splat` for every valid lane count `1 ≤ N ≤ 64`. -/
+theorem max_pow2_chunk_tail_splat_equiv {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (x : BitVec w) :
+    reassembleFromChunkTail (maxPow2BlockWidth_pos_and_le n h1 h2).1
+      (lowerToChunkTail (k := maxPow2BlockWidth n)
+        (maxPow2BlockWidth_pos_and_le n h1 h2).1 (splat (n := n) x)) =
+      splat (n := n) x :=
+  reassemble_lower_id _ (splat (n := n) x)
+
+/-- **Maximal Power-of-Two Broadcast Multiply Equivalence**: lowering scalar broadcast
+multiplication by `x` into maximal power-of-two chunks plus scalar tail equals pure logical
+`N`-lane scalar multiplication for all valid `1 ≤ N ≤ 64` (including non-power-of-two `N`). -/
+theorem max_pow2_chunk_tail_splat_mul_equiv {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (x : BitVec w) (v : SimdVec w n) :
+    reassembleFromChunkTail (maxPow2BlockWidth_pos_and_le n h1 h2).1
+      (chunkTailMapBinary (fun a b => a * b)
+        (chunkTailSplat x)
+        (lowerToChunkTail (k := maxPow2BlockWidth n)
+          (maxPow2BlockWidth_pos_and_le n h1 h2).1 v)) =
+      splatMul x v :=
+  chunk_tail_splat_mul_equiv (maxPow2BlockWidth_pos_and_le n h1 h2).1 x v
+
+/-- **Maximal Power-of-Two Integer `reduce_add` Equivalence**: chunk-wise integer reduction at
+the maximal power-of-two block width plus scalar-tail reduction equals the pure logical
+`N`-lane integer sum for all valid `1 ≤ N ≤ 64` (including non-power-of-two `N`). -/
+theorem max_pow2_chunk_tail_reduce_add_equiv {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (v : SimdVec w n) :
+    chunkTailReduceAdd
+      (lowerToChunkTail (k := maxPow2BlockWidth n)
+        (maxPow2BlockWidth_pos_and_le n h1 h2).1 v) = reduceAdd v :=
+  chunkTailReduceAdd_lower (maxPow2BlockWidth_pos_and_le n h1 h2).1 v
+
+/-- Combined broadcast-multiply and integer `reduce_add` equivalence at the maximal
+power-of-two chunk width. -/
+theorem max_pow2_broadcast_reduce_pipeline_equiv {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64)
+    (x : BitVec w) (v : SimdVec w n) :
+    let hk := (maxPow2BlockWidth_pos_and_le n h1 h2).1
+    let k := maxPow2BlockWidth n
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (fun a b => a * b)
+        (chunkTailSplat x) (lowerToChunkTail (k := k) hk v)) = splatMul x v) ∧
+    (chunkTailReduceAdd (lowerToChunkTail (k := k) hk v) = reduceAdd v) :=
+  ⟨ max_pow2_chunk_tail_splat_mul_equiv h1 h2 x v
+  , max_pow2_chunk_tail_reduce_add_equiv h1 h2 v ⟩
+
+/-- Concrete kernel-checked `reduce_add` witness for non-power-of-two width `n = 7`
+(`k = 4`: one 4-lane chunk plus a 3-lane scalar tail; total `1+2+...+7 = 28`). -/
+theorem max_pow2_reduce_add_vec7_witness :
+    chunkTailReduceAdd
+      (lowerToChunkTail (k := maxPow2BlockWidth 7) (by decide)
+        (fun i : Fin 7 => BitVec.ofNat 32 (i.val + 1))) =
+      BitVec.ofNat 32 28 := by
+  decide
+
+/-- Concrete kernel-checked `reduce_add` witness for required width `n = 31`
+(`k = 16`: one 16-lane chunk plus a 15-lane scalar tail; total `1+2+...+31 = 496`). -/
+theorem max_pow2_reduce_add_vec31_witness :
+    chunkTailReduceAdd
+      (lowerToChunkTail (k := maxPow2BlockWidth 31) (by decide)
+        (fun i : Fin 31 => BitVec.ofNat 32 (i.val + 1))) =
+      BitVec.ofNat 32 496 := by
+  decide
+
 /-! ## 5. Complete `E6002` ABI Boundary Rejection -/
 
 /-- High-level ABI violation predicate for `@export("C")` / `extern "C"` signatures. -/

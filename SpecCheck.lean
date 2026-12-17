@@ -2519,3 +2519,130 @@ example (pool : NodePool) (fuel idx : Nat)
   query_sound_and_complete pool fuel idx hvalid q
 
 end SpecCheck.WheelInvariants
+
+/-! ## `FermixFormal.SimdVec` and `FermixFormal.SimdPow2TailEquiv` (splat / reduce_add) -/
+
+namespace SpecCheck.SimdBroadcastReduce
+
+open FermixFormal.SimdVec
+open FermixFormal.SimdPow2TailEquiv
+
+example {w n : Nat} (x : BitVec w) : splat (n := n) x = fun _ => x := rfl
+example {w n : Nat} (x : BitVec w) (v : SimdVec w n) :
+    splatMul x v = fun i => x * v i := rfl
+example {w n : Nat} (v : SimdVec w n) :
+    reduceAdd v = sumRange (fun i => if h : i < n then v ⟨i, h⟩ else 0) n := rfl
+example {w n k : Nat} (hk : 0 < k) (x : BitVec w) :
+    reassembleFromChunkTail hk (chunkTailSplat (w := w) (n := n) (k := k) x) = splat x :=
+  reassemble_chunkTailSplat hk x
+example {w n k : Nat} (hk : 0 < k) (x : BitVec w) (v : SimdVec w n) :
+    reassembleFromChunkTail hk
+      (chunkTailMapBinary (fun a b => a * b)
+        (chunkTailSplat x) (lowerToChunkTail hk v)) = splatMul x v :=
+  chunk_tail_splat_mul_equiv hk x v
+example {w n k : Nat} (hk : 0 < k) (v : SimdVec w n) :
+    chunkTailReduceAdd (lowerToChunkTail hk v) = reduceAdd v :=
+  chunkTailReduceAdd_lower hk v
+example {w n : Nat} (h1 : 1 ≤ n) (h2 : n ≤ 64) (x : BitVec w) (v : SimdVec w n) :
+    let hk := (maxPow2BlockWidth_pos_and_le n h1 h2).1
+    let k := maxPow2BlockWidth n
+    (reassembleFromChunkTail hk
+      (chunkTailMapBinary (fun a b => a * b)
+        (chunkTailSplat x) (lowerToChunkTail (k := k) hk v)) = splatMul x v) ∧
+    (chunkTailReduceAdd (lowerToChunkTail (k := k) hk v) = reduceAdd v) :=
+  max_pow2_broadcast_reduce_pipeline_equiv h1 h2 x v
+example :
+    chunkTailReduceAdd
+      (lowerToChunkTail (k := maxPow2BlockWidth 7) (by decide)
+        (fun i : Fin 7 => BitVec.ofNat 32 (i.val + 1))) =
+      BitVec.ofNat 32 28 :=
+  max_pow2_reduce_add_vec7_witness
+
+end SpecCheck.SimdBroadcastReduce
+
+/-! ## `FermixFormal.E2AnfExclusivity` -/
+
+namespace SpecCheck.E2AnfExclusivity
+
+open FermixFormal
+open FermixFormal.MVS
+open FermixFormal.E2AnfExclusivity
+
+example (a : SuffixArg) : a.resolve = a.toPrefix.resolve :=
+  suffix_resolve_eq_prefix_toPrefix a
+example (args : List SuffixArg) :
+    desugarSuffixArgs args = desugarPrefixArgs (args.map SuffixArg.toPrefix) :=
+  desugar_suffix_args_eq_prefix args
+example (args : List SuffixArg) :
+    desugarSuffixCall args = desugarPrefixCall (args.map SuffixArg.toPrefix) :=
+  suffix_anf_equiv_prefix_anf args
+example (resolved : List (ParamMode × Place)) :
+    BindingsLeftToRight (anfDesugar resolved).bindings :=
+  anfDesugar_bindings_left_to_right resolved
+example (args : List SuffixArg) :
+    (desugarSuffixCall args).exclusive ↔
+      (desugarPrefixCall (args.map SuffixArg.toPrefix)).exclusive :=
+  suffix_exclusive_iff_prefix args
+example (args : List SuffixArg)
+    (hex : (desugarSuffixCall args).exclusive)
+    {i j : Nat} (hi : i < (desugarSuffixCall args).args.length)
+    (hj : j < (desugarSuffixCall args).args.length) (hne : i ≠ j)
+    (hov : Place.overlaps ((desugarSuffixCall args).args[i]).place
+      ((desugarSuffixCall args).args[j]).place = true) :
+    (desugarSuffixCall args).args[i].mode ≠ .inoutMode ∧
+      (desugarSuffixCall args).args[j].mode ≠ .inoutMode :=
+  suffix_inout_no_alias_conflict args hex hi hj hne hov
+example (args : List SuffixArg) :
+    desugarSuffixSinkRoots args =
+      anfSinkRoots (desugarPrefixCall (args.map SuffixArg.toPrefix)) :=
+  suffix_sink_move_sequence_eq_prefix args
+example (args : List SuffixArg) (σ : Store)
+    (hnd : (desugarSuffixSinkRoots args).Nodup)
+    (hlive : ∀ x ∈ desugarSuffixSinkRoots args, σ x ≠ none) :
+    ∃ σ', execMoves σ (desugarSuffixSinkRoots args) = some σ' ∧
+      (∀ x ∈ desugarSuffixSinkRoots args, σ' x = none) ∧
+      (∀ y ∉ desugarSuffixSinkRoots args, σ' y = σ y) :=
+  suffix_sink_no_double_free args σ hnd hlive
+example (args : List SuffixArg) (σ : Store) (x : VarId)
+    (hx : x ∈ desugarSuffixSinkRoots args) (hlive : σ x ≠ none) :
+    execMoves σ (desugarSuffixSinkRoots args ++ [x]) = none :=
+  suffix_sink_repeated_move_rejected args σ x hx hlive
+example :
+    ¬ (desugarSuffixCall
+      [.annotated ⟨0, []⟩ .inout, .annotated ⟨0, []⟩ .inout]).exclusive :=
+  suffix_inout_alias_rejected_witness
+
+end SpecCheck.E2AnfExclusivity
+
+/-! ## `FermixFormal.Elf64Wx` -/
+
+namespace SpecCheck.Elf64Wx
+
+open FermixFormal.Elf64Wx
+
+example : pageAlignedBool 0x1000 = true := by decide
+example : pageAlignedBool 0x1001 = false := by decide
+example (vaddr memsz : Nat) : WxSafe (mkRx vaddr memsz) := mkRx_wx_safe vaddr memsz
+example (vaddr memsz : Nat) : WxSafe (mkRo vaddr memsz) := mkRo_wx_safe vaddr memsz
+example (vaddr memsz : Nat) : WxSafe (mkRw vaddr memsz) := mkRw_wx_safe vaddr memsz
+example (vaddr memsz : Nat) : ¬ WxSafe (mkRwx vaddr memsz) := mkRwx_violates_wx vaddr memsz
+example (segs : List PtLoadSeg) (h : checkWxAll segs = true) : WxAll segs :=
+  checkWxAll_sound segs h
+example (segs : List PtLoadSeg) (h : checkSegments segs = true) :
+    AllPageAligned segs ∧ WxAll segs ∧ NonOverlapping segs :=
+  checkSegments_sound segs h
+example (img : Elf64Image) : ∀ s ∈ img.segments, WxSafe s :=
+  elf64_wx_invariant img
+example (img : Elf64Image) {i j : Nat} (hi : i < img.segments.length)
+    (hj : j < img.segments.length) (hne : i ≠ j) :
+    DisjointIntervals img.segments[i] img.segments[j] :=
+  elf64_segments_disjoint img hi hj hne
+example (img : Elf64Image) {s : PtLoadSeg} (hs : s ∈ img.segments) :
+    pageAligned s.vaddr ∧ pageAligned s.memsz :=
+  elf64_segments_page_aligned img hs
+example :
+    AllPageAligned exampleSegments ∧ WxAll exampleSegments ∧
+      NonOverlapping exampleSegments :=
+  exampleSegments_wx_and_disjoint
+
+end SpecCheck.Elf64Wx

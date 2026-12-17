@@ -1,5 +1,6 @@
 import FermixFormal.Types
 import FermixFormal.MVS
+import FermixFormal.E2AnfExclusivity
 import FermixFormal.Interval
 import FermixFormal.Capabilities
 import FermixFormal.Projection
@@ -30,6 +31,7 @@ import FermixFormal.SimdVec
 import FermixFormal.FCoreV2Lowering
 import FermixFormal.FCoreV2C23Bridge
 import FermixFormal.NativeX86Lowering
+import FermixFormal.Elf64Wx
 import FermixFormal.SimdPow2TailEquiv
 import FermixFormal.WheelInvariants
 import FermixFormal.Basic

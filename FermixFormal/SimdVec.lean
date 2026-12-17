@@ -413,4 +413,189 @@ theorem else_branch_avx2_not_discharged_witness :
     requiresAvx2 bad = true ∧ execSafe false bad = false := by
   decide
 
+/-! ## 6. Scalar Broadcast (`splat`) and Integer `reduce_add` over Chunk+Tail Lowering -/
+
+/-- Broadcast a scalar across all `n` lanes (`splat`). -/
+def splat {w n : Nat} (x : BitVec w) : SimdVec w n :=
+  fun _ => x
+
+/-- Broadcast scalar multiplication: multiply every lane of `v` by scalar `x`. -/
+def splatMul {w n : Nat} (x : BitVec w) (v : SimdVec w n) : SimdVec w n :=
+  fun i => x * v i
+
+/-- Chunk+tail representation of a broadcast scalar: every chunk and the scalar tail are
+all-lane `splat x`. -/
+def chunkTailSplat {w n k : Nat} (x : BitVec w) : ChunkTailVec w n k :=
+  { chunks := fun _ => splat x, tail := splat x }
+
+theorem lowerToChunkTail_splat {w n k : Nat} (hk : 0 < k) (x : BitVec w) :
+    lowerToChunkTail (n := n) hk (splat x) = chunkTailSplat (n := n) x := by
+  unfold lowerToChunkTail chunkTailSplat splat
+  rfl
+
+theorem reassemble_chunkTailSplat {w n k : Nat} (hk : 0 < k) (x : BitVec w) :
+    reassembleFromChunkTail hk (chunkTailSplat (w := w) (n := n) (k := k) x) = splat x := by
+  rw [← lowerToChunkTail_splat hk x]
+  exact reassemble_lower_id hk (splat x)
+
+/-- **Broadcast Multiply Chunk+Tail Equivalence**: lowering a scalar broadcast multiply to
+power-of-two chunks plus scalar tail produces the exact same `SimdVec w n` as logical
+lane-wise scalar multiplication by `x`. -/
+theorem chunk_tail_splat_mul_equiv {w n k : Nat} (hk : 0 < k) (x : BitVec w)
+    (v : SimdVec w n) :
+    reassembleFromChunkTail hk
+      (chunkTailMapBinary (fun a b => a * b)
+        (chunkTailSplat x) (lowerToChunkTail hk v)) = splatMul x v := by
+  rw [← lowerToChunkTail_splat hk x]
+  rw [chunk_tail_map_equiv hk (fun a b => a * b) (splat x) v]
+  rfl
+
+/-- Left-to-right indexed sum of a sequence of `w`-bit words. -/
+def sumRange {w : Nat} (f : Nat → BitVec w) : Nat → BitVec w
+  | 0 => 0
+  | n + 1 => sumRange f n + f n
+
+/-- Sum of `len` consecutive values starting at `start`. -/
+def sumFrom {w : Nat} (f : Nat → BitVec w) (start len : Nat) : BitVec w :=
+  sumRange (fun i => f (start + i)) len
+
+theorem sumRange_congr {w : Nat} {f g : Nat → BitVec w} (n : Nat)
+    (h : ∀ i < n, f i = g i) : sumRange f n = sumRange g n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [sumRange]
+    rw [ih (fun i hi => h i (Nat.lt_succ_of_lt hi)), h n (Nat.lt_succ_self n)]
+
+theorem sumFrom_zero {w : Nat} (f : Nat → BitVec w) (n : Nat) :
+    sumFrom f 0 n = sumRange f n := by
+  unfold sumFrom
+  apply sumRange_congr
+  intro i _
+  simp [Nat.zero_add]
+
+theorem sumRange_add {w : Nat} (f : Nat → BitVec w) (a b : Nat) :
+    sumRange f (a + b) = sumRange f a + sumFrom f a b := by
+  induction b generalizing a with
+  | zero => simp [sumRange, sumFrom, BitVec.add_zero]
+  | succ b ih =>
+    rw [Nat.add_succ, sumRange, ih a, BitVec.add_assoc]
+    congr 1
+
+theorem sumFrom_add {w : Nat} (f : Nat → BitVec w) (start b c : Nat) :
+    sumFrom f start (b + c) = sumFrom f start b + sumFrom f (start + b) c := by
+  unfold sumFrom
+  rw [sumRange_add]
+  congr 1
+  apply sumRange_congr
+  intro i _
+  rw [Nat.add_assoc]
+
+theorem sumRange_chunks {w : Nat} (f : Nat → BitVec w) (k Q : Nat) :
+    sumRange (fun q => sumFrom f (q * k) k) Q = sumFrom f 0 (Q * k) := by
+  induction Q with
+  | zero => simp [sumRange, sumFrom]
+  | succ Q ih =>
+    simp only [sumRange]
+    rw [ih]
+    have h := sumFrom_add f 0 (Q * k) k
+    rw [Nat.zero_add] at h
+    rw [Nat.succ_mul]
+    exact h.symm
+
+/-- Total order sum of all lanes of a `SimdVec` (pure logical `N`-lane `reduce_add`). -/
+def reduceAdd {w n : Nat} (v : SimdVec w n) : BitVec w :=
+  sumRange (fun i => if h : i < n then v ⟨i, h⟩ else 0) n
+
+/-- Chunk+tail integer `reduce_add`: sum every full chunk lane, accumulate the chunk totals,
+then add the scalar-tail lanes. -/
+def chunkTailReduceAdd {w n k : Nat} (ct : ChunkTailVec w n k) : BitVec w :=
+  sumRange (fun q => if h : q < n / k then reduceAdd (ct.chunks ⟨q, h⟩) else 0) (n / k)
+  + reduceAdd ct.tail
+
+private theorem lower_chunk_lane {w n k : Nat} (hk : 0 < k) (v : SimdVec w n)
+    (q : Fin (n / k)) (r : Fin k) :
+    ((lowerToChunkTail (w := w) hk v).chunks q) r
+      = v ⟨q.val * k + r.val, by
+          have hq : q.val + 1 ≤ n / k := q.isLt
+          have hmul : (q.val + 1) * k ≤ (n / k) * k := Nat.mul_le_mul_right k hq
+          have hle : (n / k) * k ≤ n := Nat.div_mul_le_self n k
+          have hdist : (q.val + 1) * k = q.val * k + k := Nat.succ_mul q.val k
+          omega⟩ := by
+  simp [lowerToChunkTail, joinLane]
+
+private theorem lower_tail_lane {w n k : Nat} (hk : 0 < k) (v : SimdVec w n)
+    (t : Fin (n % k)) :
+    (lowerToChunkTail (w := w) hk v).tail t
+      = v ⟨(n / k) * k + t.val, by
+          have hsum : (n / k) * k + n % k = n := mul_div_add_mod_eq n k
+          omega⟩ := by
+  simp [lowerToChunkTail, joinLane]
+
+private theorem sumFrom_lower_chunk {w n k : Nat} (hk : 0 < k) (v : SimdVec w n)
+    (q : Fin (n / k)) :
+    reduceAdd ((lowerToChunkTail (w := w) hk v).chunks q) =
+      sumFrom (fun i => if h : i < n then v ⟨i, h⟩ else 0) (q.val * k) k := by
+  unfold reduceAdd sumFrom
+  apply sumRange_congr
+  intro r hr
+  have hr' : r < k := hr
+  have hq : q.val + 1 ≤ n / k := q.isLt
+  have hmul : (q.val + 1) * k ≤ (n / k) * k := Nat.mul_le_mul_right k hq
+  have hle : (n / k) * k ≤ n := Nat.div_mul_le_self n k
+  have hdist : (q.val + 1) * k = q.val * k + k := Nat.succ_mul q.val k
+  have hlt : q.val * k + r < n := by omega
+  have h2 : (fun i => if h : i < n then v ⟨i, h⟩ else 0) (q.val * k + r)
+      = v ⟨q.val * k + r, hlt⟩ := by simp [hlt]
+  rw [h2]
+  simp only [hr', ↓reduceDIte]
+  simpa using lower_chunk_lane hk v q ⟨r, hr'⟩
+
+private theorem sumFrom_lower_tail {w n k : Nat} (hk : 0 < k) (v : SimdVec w n) :
+    reduceAdd ((lowerToChunkTail (w := w) hk v).tail) =
+      sumFrom (fun i => if h : i < n then v ⟨i, h⟩ else 0) ((n / k) * k) (n % k) := by
+  unfold reduceAdd sumFrom
+  apply sumRange_congr
+  intro t ht
+  have ht' : t < n % k := ht
+  have hsum : (n / k) * k + n % k = n := mul_div_add_mod_eq n k
+  have hlt : (n / k) * k + t < n := by omega
+  have h2 : (fun i => if h : i < n then v ⟨i, h⟩ else 0) ((n / k) * k + t)
+      = v ⟨(n / k) * k + t, hlt⟩ := by simp [hlt]
+  rw [h2]
+  simp only [ht', ↓reduceDIte]
+  simpa using lower_tail_lane hk v ⟨t, ht'⟩
+
+/-- **Integer `reduce_add` Chunk+Tail Equivalence**: for any lane count `n` and chunk width
+`k > 0` (including non-power-of-two `n`), lowering to `n / k` power-of-two chunks plus the
+`n % k` scalar tail and reducing each chunk then summing preserves the pure logical `N`-lane
+integer sum exactly. -/
+theorem chunkTailReduceAdd_lower {w n k : Nat} (hk : 0 < k) (v : SimdVec w n) :
+    chunkTailReduceAdd (lowerToChunkTail hk v) = reduceAdd v := by
+  let f : Nat → BitVec w := fun i => if h : i < n then v ⟨i, h⟩ else 0
+  have hchunks :
+      sumRange (fun q => if h : q < n / k then
+          reduceAdd ((lowerToChunkTail (w := w) hk v).chunks ⟨q, h⟩) else 0) (n / k)
+        = sumFrom f 0 ((n / k) * k) := by
+    rw [← sumRange_chunks f k (n / k)]
+    apply sumRange_congr
+    intro q hq
+    simp only [hq, ↓reduceDIte]
+    exact sumFrom_lower_chunk hk v ⟨q, hq⟩
+  have htail : reduceAdd ((lowerToChunkTail (w := w) hk v).tail)
+      = sumFrom f ((n / k) * k) (n % k) :=
+    sumFrom_lower_tail hk v
+  unfold chunkTailReduceAdd
+  rw [hchunks, htail]
+  have hsplit := sumFrom_add f 0 ((n / k) * k) (n % k)
+  rw [Nat.zero_add] at hsplit
+  rw [← hsplit]
+  have hsum : (n / k) * k + n % k = n := by
+    have h := Nat.div_add_mod n k
+    rw [Nat.mul_comm] at h
+    exact h
+  rw [hsum]
+  unfold reduceAdd
+  exact sumFrom_zero f n
+
 end FermixFormal.SimdVec
