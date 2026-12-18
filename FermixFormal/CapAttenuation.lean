@@ -27,7 +27,7 @@ post-quantum / hybrid signing eligibility gate specified in `fermix-lang/fermix#
      HSM/TPM/enterprise/UKet infrastructure),
      org/compliance extensions (`extensionNonCore`: `0x8000–0xFFFF` org/private slots), and
      rejected/unknown/unsigned artifacts (`rejectedOrUnsigned`) are strictly ineligible
-     (`isCoreKernelEligible = false`, stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B).
+     (`isCoreKernelEligible = false`, stripped of `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3).
    - Fail-closed admission: whenever `!ev.sigValid`, `ev.sigAlg = .rejectedOrUnsigned`, or
      the `(alg_id, hash_id)` binding is incompatible / the declared `hashAlg` disagrees with
      `hash_id`, `ceiling ev = Cap.bot` (`⟨Perm.empty, Scope.none⟩`). All ceiling outputs mask
@@ -369,7 +369,7 @@ inductive SigAlgClass where
   /-- `0x0101` (`ECDSA-P256-Raw`, deprecated/default-disabled) / `0x0102` (`RSA-PSS-3072`) / `0x0103` (`SM2-SM3-Raw`)
   in the `0x0100–0x01FF` band: plain classical low-privilege interop tier for legacy
   HSM/TPM/enterprise/UKet infrastructure (never kernel/bridge eligible; strictly stripped of
-  `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B). -/
+  `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3). -/
   | legacyClassical
   /-- `0x8000–0xFFFF`: Organization/compliance extension plugin (never kernel-eligible). -/
   | extensionNonCore
@@ -967,7 +967,7 @@ theorem attenuate_ring0_bridge_bits_false (p : Cap) (ev : TrustEvidence) (r : Ca
 
 /-- Corollary 4a: Low-privilege legacy classical interop tier (`0x0101` `ECDSA-P256-Raw`,
 `0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw`, `legacyClassical`) can never obtain
-`RING0_EXEC` or `BRIDGE_CTL`, even with `sigValid = true` and `p = Cap.top` (capped at Ring 3-B). -/
+`RING0_EXEC` or `BRIDGE_CTL`, even with `sigValid = true` and `p = Cap.top` (capped at Ring 3). -/
 theorem attenuate_legacy_classical_no_ring0_bridge
     (p : Cap) (ev : TrustEvidence) (r : Cap)
     (halg : ev.sigAlg = .legacyClassical) :
@@ -1032,7 +1032,7 @@ theorem coreHybrid_kernel_eligible_witness :
 
 /-- Negative witness: a valid `legacyClassical` (`0x0101` `ECDSA-P256-Raw`,
 `0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw`) artifact cannot retain `RING0_EXEC` or
-`BRIDGE_CTL` even from `Cap.top` (capped at Ring 3-B). -/
+`BRIDGE_CTL` even from `Cap.top` (capped at Ring 3). -/
 theorem legacyClassical_rejected_for_ring0_witness :
     let ev : TrustEvidence :=
       { sigAlg := .legacyClassical
