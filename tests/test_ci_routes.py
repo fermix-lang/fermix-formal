@@ -151,7 +151,7 @@ class TestCiRoutes(unittest.TestCase):
         text = LEAN_WORKFLOW_PATH.read_text(encoding="utf-8")
         parsed = _check_unique_yaml_keys_stdlib(text)
 
-        self.assertIn("merge_group", parsed["on_keys"])
+        self.assertNotIn("merge_group", parsed["on_keys"])
         jobs = parsed["jobs"]
         self.assertEqual(jobs["route"]["name"], "CI Manifest Route")
         self.assertEqual(jobs["build"]["name"], "Build and Verify")
@@ -175,7 +175,7 @@ class TestCiRoutes(unittest.TestCase):
             workflow = _load_yaml_unique_pyyaml(LEAN_WORKFLOW_PATH)
             triggers = workflow.get(True) or workflow.get("on")
             self.assertIsInstance(triggers, dict)
-            self.assertIn("merge_group", triggers)
+            self.assertNotIn("merge_group", triggers)
             pyyaml_jobs = workflow["jobs"]
             self.assertEqual(pyyaml_jobs["route"]["name"], "CI Manifest Route")
             self.assertEqual(pyyaml_jobs["build"]["name"], "Build and Verify")
