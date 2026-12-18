@@ -71,7 +71,7 @@ class SessionStartTests(unittest.TestCase):
             "lane:agent-N,status:in-progress",
             "1 issue = 1 branch = 1 PR",
             "human:architecture",
-            "## 简体中文",
+            "<details><summary>简体中文</summary>",
             "## Summary",
             "Closes #<N>",
             "Tracking: none",
