@@ -5,7 +5,7 @@
 [![Secret and layout gate](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml)
 [![Lean 4 CI](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml)
 [![Independent kernel (nanoda)](https://github.com/fermix-lang/fermix-formal/actions/workflows/independent-kernel.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/independent-kernel.yml)
-[![License: Apache-2.0 OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
+[![License: Apache-2.0 WITH LLVM-exception OR MulanPSL-2.0](https://img.shields.io/badge/License-Apache--2.0%20WITH%20LLVM--exception%20OR%20MulanPSL--2.0-blue.svg)](LICENSE-MULAN)
 
 Machine-checked **Lean v4.36.0** (zero external dependencies) formalization of the memory-safety,
 concurrency-safety, and static-contract soundness properties of the
@@ -121,5 +121,5 @@ lake exe fmx-tv --self-test
 
 ## License
 
-Dual-licensed under Apache License 2.0 ([LICENSE](LICENSE)) or Mulan Permissive Software License
+Dual-licensed under Apache License 2.0 with LLVM Exceptions ([LICENSE](LICENSE)) or Mulan Permissive Software License
 v2 ([LICENSE-MULAN](LICENSE-MULAN)), at your option.
