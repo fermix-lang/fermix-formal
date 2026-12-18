@@ -10,11 +10,6 @@ on:
       - 'AGENTS.md'
   pull_request:
     branches: [ main, master ]
-    paths-ignore:
-      - 'README*.md'
-      - 'docs/**'
-      - 'LICENSE*'
-      - 'AGENTS.md'
   merge_group:
     types: [ checks_requested ]
   workflow_dispatch:
