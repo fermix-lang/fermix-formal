@@ -57,7 +57,7 @@ SESSION_START_CONTEXT = (
     "`@[extern]` (standard axioms `{propext, Quot.sound, Classical.choice}` only, "
     "`-KwarningAsError=true`). Never weaken `Challenge.lean` or `SpecCheck.lean` locks; "
     "verify with `lake build` and `leanchecker`.\n"
-    "3. PR Format Gate: Conventional Commits English title; `## 简体中文` BEFORE "
+    "3. PR Format Gate: Conventional Commits English title; `<details><summary>简体中文</summary>...</details>` BEFORE "
     "`## Summary`; include `Closes #<N>` (or `Refs: #<N>` / `Tracking: none`); and "
     "`## Verification` with `- [x]` items.\n"
     "4. Protected Paths & Local Gates: never edit root `TODO.md`, `.trae/**`, "

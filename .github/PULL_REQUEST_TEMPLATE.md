@@ -1,4 +1,5 @@
-## 简体中文
+<details>
+<summary>简体中文</summary>
 
 ### 变更摘要
 - 说明本 PR 涉及的形式化命题、证明或治理改动。
@@ -10,6 +11,8 @@
 - [ ] 已同步更新 `SpecCheck.lean`、`AuditAxioms.lean`、`comparator.json` 与 `formalization.yaml`（如涉及新增定理或模块）
 
 ---
+
+</details>
 
 ## Summary
 
