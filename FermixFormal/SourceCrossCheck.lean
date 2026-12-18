@@ -469,7 +469,16 @@ def forbiddenAsmIdents : List String :=
 /-- Pure C23 builtin/primitive callees allowed inside audited `@flatten` C bodies. -/
 def safeCBuiltinCallees : List String :=
   ["memcpy", "memmove", "memset", "sizeof", "alignof", "_Alignof", "typeof",
-   "__builtin_expect", "__builtin_assume", "FMX_LIKELY", "FMX_UNLIKELY"]
+   "__builtin_expect", "__builtin_assume", "FMX_LIKELY", "FMX_UNLIKELY",
+   "fmx_wrap_add_i8", "fmx_wrap_sub_i8", "fmx_wrap_mul_i8", "fmx_wrap_neg_i8",
+   "fmx_wrap_add_i16", "fmx_wrap_sub_i16", "fmx_wrap_mul_i16", "fmx_wrap_neg_i16",
+   "fmx_wrap_add_i32", "fmx_wrap_sub_i32", "fmx_wrap_mul_i32", "fmx_wrap_neg_i32",
+   "fmx_wrap_add_i64", "fmx_wrap_sub_i64", "fmx_wrap_mul_i64", "fmx_wrap_neg_i64",
+   "fmx_wrap_add_isize", "fmx_wrap_sub_isize", "fmx_wrap_mul_isize", "fmx_wrap_neg_isize",
+   "fmx_wrap_add_u8", "fmx_wrap_sub_u8", "fmx_wrap_mul_u8",
+   "fmx_wrap_add_u16", "fmx_wrap_sub_u16", "fmx_wrap_mul_u16",
+   "fmx_wrap_add_u32", "fmx_wrap_sub_u32", "fmx_wrap_mul_u32",
+   "fmx_wrap_add_u64", "fmx_wrap_sub_u64", "fmx_wrap_mul_u64"]
 
 /-- C control-flow keywords that may precede `(` without representing a function call. -/
 def cControlKeywords : List String :=
