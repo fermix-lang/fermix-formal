@@ -63,7 +63,7 @@ jobs:
           echo "CI Manifest Route mode=${ROUTE_MODE} (${ROUTE_REASON}): skipping heavy Lean build steps."
 
       - name: Checkout repository
-        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true || fromJSON(needs.route.outputs.lanes_json).docs_and_tools == true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

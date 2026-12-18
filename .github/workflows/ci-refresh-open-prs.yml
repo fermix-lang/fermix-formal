@@ -4,13 +4,6 @@ run-name: CI Refresh Open PRs · ${{ github.sha }}
 on:
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/guards.yml'
-      - '.github/workflows/lean_build.yml'
-      - '.github/workflows/independent-kernel.yml'
-      - '.github/workflows/pr-governance.yml'
-      - 'scripts/verify_ssot.py'
-      - 'scripts/check_no_secrets.py'
   workflow_dispatch:
 
 permissions:
@@ -33,4 +26,4 @@ jobs:
       ci_workflow: lean_build.yml
       control_plane_ref: 1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c
     secrets:
-      ci_bot_token: ${{ secrets.CI_BOT_TOKEN }}
+      ci_bot_token: ${{ secrets.CI_BOT_TOKEN || secrets.FERMIX_ORG_SYNC_TOKEN }}
