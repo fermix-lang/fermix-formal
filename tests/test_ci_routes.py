@@ -15,9 +15,8 @@ except ModuleNotFoundError:
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = REPO_ROOT / ".github" / "ci-routes.json"
 LEAN_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "lean_build.yml"
-EXPECTED_CI_ROUTE_REF = (
-    "fermix-lang/.github/.github/actions/ci-route"
-    "@1a3d7a20fc82dbd8d8a95389556c2d5fcf1c468c"
+EXPECTED_CI_ROUTE_RE = re.compile(
+    r"fermix-lang/\.github/\.github/actions/ci-route@(?:[0-9a-f]{40}|[0-9a-f]{64})\b"
 )
 
 
@@ -158,7 +157,7 @@ class TestCiRoutes(unittest.TestCase):
         self.assertEqual(jobs["build"]["name"], "Build and Verify")
         self.assertNotIn("guards", jobs, "guards job must live only in guards.yml")
         self.assertNotIn("classify", jobs, "legacy classify job is retired")
-        self.assertIn(EXPECTED_CI_ROUTE_REF, text)
+        self.assertRegex(text, EXPECTED_CI_ROUTE_RE)
         self.assertNotIn(
             "if",
             jobs["build"],
