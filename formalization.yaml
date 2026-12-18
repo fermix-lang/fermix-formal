@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.2 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 38 verified modules under `FermixFormal/` (823 theorems — 753 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 717 `def` declarations, and 723 `#print axioms` audit entries,
+    Spans 38 verified modules under `FermixFormal/` (832 theorems — 762 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 717 `def` declarations, and 732 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -100,8 +100,8 @@ related_formalizations: []
 status:
   scope: >-
     Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1") across 38 verified modules
-    (823 theorems — 753 public, including 33 comparator exports — 717 `def` declarations,
-    723 `#print axioms` audit entries): Core-Fermix structural
+    (832 theorems — 762 public, including 33 comparator exports — 717 `def` declarations,
+    732 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -162,7 +162,7 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1")
-    across 38 verified modules (823 theorems — 753 public — 717 `def` declarations, 723 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 38 verified modules (832 theorems — 762 public — 717 `def` declarations, 732 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,

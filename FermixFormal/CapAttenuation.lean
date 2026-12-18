@@ -16,10 +16,13 @@ post-quantum / hybrid signing eligibility gate specified in `fermix-lang/fermix#
 3. **Product capability lattice (`Cap := Perm × Scope`)**:
    - Componentwise `Cap.inter` and `Cap.le` inherit all bounded meet-semilattice laws.
 4. **Core PQ/hybrid signing eligibility & trust ceiling (`SigAlgClass`, `TrustEvidence`, `ceiling`)**:
-   - Only `coreHybrid` (`0x0003` `Ed25519 + ML-DSA-65`, `0x0005` `SM2(SM3) + ML-DSA-65`),
-     `corePq` (`0x0002` `ML-DSA-65`), and `coreRootHash` (`0x0004` `SLH-DSA-SHA2-128s`,
-     `0x0006` `SLH-DSA-SM3-128s`) are kernel-eligible (`isCoreKernelEligible = true`).
-   - Low-privilege legacy classical interop (`legacyClassical`: `0x0101` `ECDSA-P256-Raw`,
+   - Only `coreHybrid` (`0x0003` `Ed25519 + ML-DSA-65`, `0x0005` `SM2(SM3) + ML-DSA-65`,
+     `0x0008` `ECDSA-P384 + ML-DSA-87`, `0x0009` `Ed448 + ML-DSA-87`),
+     `corePq` (`0x0002` `ML-DSA-65`, `0x0007` `ML-DSA-87`), and `coreRootHash`
+     (`0x0004` `SLH-DSA-SHA2-128s`, `0x0006` `SLH-DSA-SM3-128s`) are kernel-eligible
+     (`isCoreKernelEligible = true`).
+   - Low-privilege legacy classical interop (`legacyClassical`: `0x0101` `ECDSA-P256-Raw`
+     [deprecated / default-disabled unless explicitly opted in],
      `0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw` in the `0x0100–0x01FF` band for legacy
      HSM/TPM/enterprise/UKet infrastructure),
      org/compliance extensions (`extensionNonCore`: `0x8000–0xFFFF` org/private slots), and
@@ -356,13 +359,14 @@ end Cap
 
 /-- Cryptographic signature algorithm classification under the locked `#209` policy. -/
 inductive SigAlgClass where
-  /-- `0x0003` (`Ed25519 + ML-DSA-65`) / `0x0005` (`SM2(SM3) + ML-DSA-65`) (core kernel-eligible). -/
+  /-- `0x0003` (`Ed25519 + ML-DSA-65`) / `0x0005` (`SM2(SM3) + ML-DSA-65`) /
+  `0x0008` (`ECDSA-P384 + ML-DSA-87`) / `0x0009` (`Ed448 + ML-DSA-87`) (core kernel-eligible). -/
   | coreHybrid
-  /-- `0x0002`: Pure PQ `ML-DSA-65` (core kernel-eligible). -/
+  /-- `0x0002` (`ML-DSA-65`) / `0x0007` (`ML-DSA-87`): Pure PQ (core kernel-eligible). -/
   | corePq
   /-- `0x0004` (`SLH-DSA-SHA2-128s`) / `0x0006` (`SLH-DSA-SM3-128s`) (core kernel-eligible). -/
   | coreRootHash
-  /-- `0x0101` (`ECDSA-P256-Raw`) / `0x0102` (`RSA-PSS-3072`) / `0x0103` (`SM2-SM3-Raw`)
+  /-- `0x0101` (`ECDSA-P256-Raw`, deprecated/default-disabled) / `0x0102` (`RSA-PSS-3072`) / `0x0103` (`SM2-SM3-Raw`)
   in the `0x0100–0x01FF` band: plain classical low-privilege interop tier for legacy
   HSM/TPM/enterprise/UKet infrastructure (never kernel/bridge eligible; strictly stripped of
   `RING0_EXEC | BRIDGE_CTL`, capped at Ring 3-B). -/
@@ -414,6 +418,9 @@ def classifySigAlg (id : UInt16) : SigAlgClass :=
   else if id.toNat = 0x0004 then .coreRootHash
   else if id.toNat = 0x0005 then .coreHybrid
   else if id.toNat = 0x0006 then .coreRootHash
+  else if id.toNat = 0x0007 then .corePq
+  else if id.toNat = 0x0008 then .coreHybrid
+  else if id.toNat = 0x0009 then .coreHybrid
   else if id.toNat = 0x0101 then .legacyClassical
   else if id.toNat = 0x0102 then .legacyClassical
   else if id.toNat = 0x0103 then .legacyClassical
@@ -434,6 +441,12 @@ def algHashCompatible (algId : UInt16) (hashId : UInt8) : Bool :=
     hashId.toNat = 0x02
   else if algId.toNat = 0x0006 then
     hashId.toNat = 0x02
+  else if algId.toNat = 0x0007 then
+    hashId.toNat = 0x01 || hashId.toNat = 0x02
+  else if algId.toNat = 0x0008 then
+    hashId.toNat = 0x01
+  else if algId.toNat = 0x0009 then
+    hashId.toNat = 0x01
   else if algId.toNat = 0x0101 then
     hashId.toNat = 0x01
   else if algId.toNat = 0x0102 then
@@ -727,14 +740,23 @@ theorem algHashCompatible_0004_02 : algHashCompatible 0x0004 0x02 = false := by 
 theorem algHashCompatible_0005_02 : algHashCompatible 0x0005 0x02 = true := by decide
 theorem algHashCompatible_0004_01 : algHashCompatible 0x0004 0x01 = true := by decide
 
+/-- Level-5 PQ & Hybrid (`0x0007–0x0009`) hash compatibility bindings (`fermix#252`). -/
+theorem algHashCompatible_0007_01 : algHashCompatible 0x0007 0x01 = true := by decide
+theorem algHashCompatible_0007_02 : algHashCompatible 0x0007 0x02 = true := by decide
+theorem algHashCompatible_0008_01 : algHashCompatible 0x0008 0x01 = true := by decide
+theorem algHashCompatible_0008_02 : algHashCompatible 0x0008 0x02 = false := by decide
+theorem algHashCompatible_0009_01 : algHashCompatible 0x0009 0x01 = true := by decide
+theorem algHashCompatible_0009_02 : algHashCompatible 0x0009 0x02 = false := by decide
+
 /-- Unassigned algorithm IDs never admit any hash pairing. -/
 theorem algHashCompatible_unassigned_fail_closed (algId : UInt16) (hashId : UInt8)
     (h : algId.toNat ≠ 0x0002 ∧ algId.toNat ≠ 0x0003 ∧ algId.toNat ≠ 0x0004 ∧
-         algId.toNat ≠ 0x0005 ∧ algId.toNat ≠ 0x0006 ∧ algId.toNat ≠ 0x0101 ∧
+         algId.toNat ≠ 0x0005 ∧ algId.toNat ≠ 0x0006 ∧ algId.toNat ≠ 0x0007 ∧
+         algId.toNat ≠ 0x0008 ∧ algId.toNat ≠ 0x0009 ∧ algId.toNat ≠ 0x0101 ∧
          algId.toNat ≠ 0x0102 ∧ algId.toNat ≠ 0x0103) :
     algHashCompatible algId hashId = false := by
-  rcases h with ⟨h2, h3, h4, h5, h6, h101, h102, h103⟩
-  simp [algHashCompatible, h2, h3, h4, h5, h6, h101, h102, h103]
+  rcases h with ⟨h2, h3, h4, h5, h6, h7, h8, h9, h101, h102, h103⟩
+  simp [algHashCompatible, h2, h3, h4, h5, h6, h7, h8, h9, h101, h102, h103]
 
 /-- An incompatible `(alg_id, hash_id)` pair makes the evidence binding check fail closed. -/
 theorem TrustEvidence.algHashBound_false_of_incompatible (ev : TrustEvidence)
@@ -790,7 +812,16 @@ theorem classifySigAlg_0005 : classifySigAlg 0x0005 = .coreHybrid := by decide
 /-- `0x0006` (`SLH-DSA-SM3-128s`) classifies as core root-hash. -/
 theorem classifySigAlg_0006 : classifySigAlg 0x0006 = .coreRootHash := by decide
 
-/-- `0x0101` (`ECDSA-P256-Raw`) classifies as legacy classical. -/
+/-- `0x0007` (`ML-DSA-87`, NIST Level 5) classifies as core PQ. -/
+theorem classifySigAlg_0007 : classifySigAlg 0x0007 = .corePq := by decide
+
+/-- `0x0008` (`ECDSA-P384 + ML-DSA-87`, NIST Level 5) classifies as core hybrid. -/
+theorem classifySigAlg_0008 : classifySigAlg 0x0008 = .coreHybrid := by decide
+
+/-- `0x0009` (`Ed448 + ML-DSA-87`, NIST Level 5) classifies as core hybrid. -/
+theorem classifySigAlg_0009 : classifySigAlg 0x0009 = .coreHybrid := by decide
+
+/-- `0x0101` (`ECDSA-P256-Raw`, deprecated / default-disabled) classifies as legacy classical. -/
 theorem classifySigAlg_0101 : classifySigAlg 0x0101 = .legacyClassical := by decide
 
 /-- `0x0102` (`RSA-PSS-3072`) classifies as legacy classical. -/
@@ -811,10 +842,13 @@ theorem classifySigAlg_extensionBand (id : UInt16) (h : 0x8000 ≤ id.toNat) :
   have h4 : id.toNat ≠ 0x0004 := by omega
   have h5 : id.toNat ≠ 0x0005 := by omega
   have h6 : id.toNat ≠ 0x0006 := by omega
+  have h7 : id.toNat ≠ 0x0007 := by omega
+  have h8 : id.toNat ≠ 0x0008 := by omega
+  have h9 : id.toNat ≠ 0x0009 := by omega
   have h101 : id.toNat ≠ 0x0101 := by omega
   have h102 : id.toNat ≠ 0x0102 := by omega
   have h103 : id.toNat ≠ 0x0103 := by omega
-  simp [classifySigAlg, h2, h3, h4, h5, h6, h101, h102, h103, h]
+  simp [classifySigAlg, h2, h3, h4, h5, h6, h7, h8, h9, h101, h102, h103, h]
 
 /-- Any org/private extension ID is ineligible for Ring 0 / Bridge. -/
 theorem classifySigAlg_extension_not_core_eligible (id : UInt16)
@@ -823,11 +857,11 @@ theorem classifySigAlg_extension_not_core_eligible (id : UInt16)
   rw [classifySigAlg_extensionBand id h]
   rfl
 
-/-- All reserved/unassigned `alg_id` bands (`0x0000–0x0001`, `0x0007–0x0100`,
+/-- All reserved/unassigned `alg_id` bands (`0x0000–0x0001`, `0x000A–0x0100`,
 `0x0104–0x01FF`, `0x0200–0x7FFF`) fail closed to `.rejectedOrUnsigned`. -/
 theorem classifySigAlg_unassigned_fail_closed (id : UInt16)
     (h : id.toNat < 0x0002 ∨
-         (0x0007 ≤ id.toNat ∧ id.toNat < 0x0101) ∨
+         (0x000A ≤ id.toNat ∧ id.toNat < 0x0101) ∨
          (0x0104 ≤ id.toNat ∧ id.toNat < 0x0200) ∨
          (0x0200 ≤ id.toNat ∧ id.toNat < 0x8000)) :
     classifySigAlg id = .rejectedOrUnsigned := by
@@ -841,6 +875,12 @@ theorem classifySigAlg_unassigned_fail_closed (id : UInt16)
     rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
   have h6 : id.toNat ≠ 0x0006 := by
     rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h7 : id.toNat ≠ 0x0007 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h8 : id.toNat ≠ 0x0008 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
+  have h9 : id.toNat ≠ 0x0009 := by
+    rcases h with h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
   have h101 : id.toNat ≠ 0x0101 := by
     rcases h with h | ⟨_, h⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
   have h102 : id.toNat ≠ 0x0102 := by
@@ -849,12 +889,12 @@ theorem classifySigAlg_unassigned_fail_closed (id : UInt16)
     rcases h with h | ⟨_, h⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;> omega
   have hlo : ¬(0x8000 ≤ id.toNat) := by
     rcases h with h | ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> omega
-  simp [classifySigAlg, h2, h3, h4, h5, h6, h101, h102, h103, hlo]
+  simp [classifySigAlg, h2, h3, h4, h5, h6, h7, h8, h9, h101, h102, h103, hlo]
 
 /-- Every unassigned/reserved algorithm ID is ineligible for Ring 0 / Bridge. -/
 theorem classifySigAlg_unassigned_not_core_eligible (id : UInt16)
     (h : id.toNat < 0x0002 ∨
-         (0x0007 ≤ id.toNat ∧ id.toNat < 0x0101) ∨
+         (0x000A ≤ id.toNat ∧ id.toNat < 0x0101) ∨
          (0x0104 ≤ id.toNat ∧ id.toNat < 0x0200) ∨
          (0x0200 ≤ id.toNat ∧ id.toNat < 0x8000)) :
     (classifySigAlg id).isCoreKernelEligible = false := by
