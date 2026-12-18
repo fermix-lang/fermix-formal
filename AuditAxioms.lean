@@ -787,6 +787,12 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CapAttenuation.algHashCompatible_0004_02
 #print axioms FermixFormal.CapAttenuation.algHashCompatible_0005_02
 #print axioms FermixFormal.CapAttenuation.algHashCompatible_0004_01
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0007_01
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0007_02
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0008_01
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0008_02
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0009_01
+#print axioms FermixFormal.CapAttenuation.algHashCompatible_0009_02
 #print axioms FermixFormal.CapAttenuation.algHashCompatible_unassigned_fail_closed
 #print axioms FermixFormal.CapAttenuation.TrustEvidence.algHashBound_false_of_incompatible
 #print axioms FermixFormal.CapAttenuation.ceiling_incompatible_alg_hash_bot
@@ -815,6 +821,9 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CapAttenuation.classifySigAlg_0004
 #print axioms FermixFormal.CapAttenuation.classifySigAlg_0005
 #print axioms FermixFormal.CapAttenuation.classifySigAlg_0006
+#print axioms FermixFormal.CapAttenuation.classifySigAlg_0007
+#print axioms FermixFormal.CapAttenuation.classifySigAlg_0008
+#print axioms FermixFormal.CapAttenuation.classifySigAlg_0009
 #print axioms FermixFormal.CapAttenuation.classifySigAlg_0101
 #print axioms FermixFormal.CapAttenuation.classifySigAlg_0102
 #print axioms FermixFormal.CapAttenuation.classifySigAlg_0103

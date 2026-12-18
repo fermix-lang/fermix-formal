@@ -2747,6 +2747,15 @@ example : algHashCompatible 0x0005 0x01 = false :=
   algHashCompatible_0005_01
 example : algHashCompatible 0x0004 0x02 = false :=
   algHashCompatible_0004_02
+example : classifySigAlg 0x0007 = .corePq := classifySigAlg_0007
+example : classifySigAlg 0x0008 = .coreHybrid := classifySigAlg_0008
+example : classifySigAlg 0x0009 = .coreHybrid := classifySigAlg_0009
+example : algHashCompatible 0x0007 0x01 = true ∧ algHashCompatible 0x0007 0x02 = true :=
+  ⟨algHashCompatible_0007_01, algHashCompatible_0007_02⟩
+example : algHashCompatible 0x0008 0x01 = true ∧ algHashCompatible 0x0008 0x02 = false :=
+  ⟨algHashCompatible_0008_01, algHashCompatible_0008_02⟩
+example : algHashCompatible 0x0009 0x01 = true ∧ algHashCompatible 0x0009 0x02 = false :=
+  ⟨algHashCompatible_0009_01, algHashCompatible_0009_02⟩
 example (ev : TrustEvidence) (h : algHashCompatible ev.algId ev.hashId = false) :
     ceiling ev = Cap.bot :=
   ceiling_incompatible_alg_hash_bot ev h
