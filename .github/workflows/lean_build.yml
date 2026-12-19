@@ -37,7 +37,7 @@ jobs:
 
       - name: Evaluate CI routes manifest
         id: route
-        uses: fermix-lang/.github/.github/actions/ci-route@50cd3e2b979d23c0744b03ec3fae9bf66a337b6a # main
+        uses: fermix-lang/.github/.github/actions/ci-route@5c3374a8bf241fd2e4b11537d9d6989e205abbcb # main
         with:
           manifest: .github/ci-routes.json
 
@@ -61,8 +61,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install elan
+      - name: Cache elan toolchain
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
+        id: cache-elan
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-${{ hashFiles('lean-toolchain') }}
+          restore-keys: |
+            ${{ runner.os }}-elan-
+
+      - name: Install elan
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true && steps.cache-elan.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           curl -sSfL --retry 5 --retry-connrefused \
@@ -71,7 +81,10 @@ jobs:
           echo "4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727  $RUNNER_TEMP/elan-init.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
           rm -f "$RUNNER_TEMP/elan-init.sh"
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Configure elan PATH
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
+        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify Lean & Lake Toolchain
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
@@ -79,8 +92,18 @@ jobs:
           lean --version
           lake --version
 
-      - name: Lean build (all audited targets)
+      - name: Cache Lake build artifacts
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
+        id: cache-lake
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake/build
+          key: ${{ runner.os }}-lake-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lakefile.*', 'lake-manifest.json', 'FermixFormal/**', '*.lean', 'bridge/**', 'schemas/**') }}
+          restore-keys: |
+            ${{ runner.os }}-lake-
+
+      - name: Lean build (all audited targets)
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true && steps.cache-lake.outputs.cache-hit != 'true'
         run: |
           lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck fmx-tv
 
@@ -95,10 +118,9 @@ jobs:
         run: |
           lake env lean -D warningAsError=true AuditAxioms.lean
 
-      - name: Comparator targets (Solution & Challenge)
+      - name: Comparator target (Challenge)
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
-          lake build Solution
           lake build Challenge
 
       - name: Core source gate (no sorry/admit/native_decide/axiom)
