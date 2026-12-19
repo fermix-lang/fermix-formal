@@ -2765,3 +2765,90 @@ example (p : Cap) (ev : TrustEvidence) (r : Cap)
   attenuate_incompatible_alg_hash_eq_bot p ev r h
 
 end SpecCheck.CapAttenuation
+
+/-! ## `FermixFormal.DagArena` -/
+
+namespace SpecCheck.DagArena
+
+open FermixFormal.DagArena
+
+example : DagArena.empty.TopoOrdered := empty_topoOrdered
+example : DagArena.empty.Canonical := empty_canonical
+example : DagArena.empty.WellFormed := empty_wellFormed
+example {a : DagArena} (htopo : a.TopoOrdered) {p c : Handle} (he : a.HasEdge p c) : c < p :=
+  edge_lt_of_topoOrdered htopo he
+example {a : DagArena} (htopo : a.TopoOrdered) {p c : Handle} (hr : a.Reaches p c) : c < p :=
+  reaches_lt_of_topoOrdered htopo hr
+example {a : DagArena} (htopo : a.TopoOrdered) : a.Acyclic :=
+  acyclic_of_topoOrdered htopo
+example {a : DagArena} (htopo : a.TopoOrdered) (h : Handle) : ¬ a.HasEdge h h :=
+  no_self_loop_of_topoOrdered htopo h
+example {a : DagArena} (htopo : a.TopoOrdered) (u v : Handle) :
+    ¬ (a.HasEdge u v ∧ a.HasEdge v u) :=
+  no_two_cycle_of_topoOrdered htopo u v
+example {a : DagArena} (htopo : a.TopoOrdered) {u v : Handle} (huv : a.Reaches u v) :
+    ¬ a.Reaches v u :=
+  reaches_asymm_of_topoOrdered htopo huv
+example {a : DagArena} (htopo : a.TopoOrdered) {p c : Handle} (he : a.HasEdge p c) :
+    a.validHandle c :=
+  edge_target_valid htopo he
+example {a : DagArena} {target : DagNode} {h : Handle} (hf : a.find? target = some h) :
+    a.get? h = some target :=
+  find?_sound hf
+example {a : DagArena} {target : DagNode} (hf : a.find? target = none) (h : Handle) :
+    a.get? h ≠ some target :=
+  find?_complete hf h
+example {a : DagArena} (hcan : a.Canonical) {target : DagNode} {h : Handle}
+    (hget : a.get? h = some target) : a.find? target = some h :=
+  find?_unique_of_canonical hcan hget
+example {a : DagArena} {node : DagNode} {h : Handle} (hf : a.find? node = some h) :
+    a.intern node = (a, h) :=
+  intern_hit_unchanged hf
+example (a : DagArena) (node : DagNode) :
+    (a.intern node).1.get? (a.intern node).2 = some node :=
+  intern_get_self a node
+example (a : DagArena) (node : DagNode) :
+    (a.intern node).1.validHandle (a.intern node).2 :=
+  intern_valid_handle a node
+example (a : DagArena) (node : DagNode) :
+    a.size ≤ (a.intern node).1.size :=
+  intern_size_mono a node
+example {a : DagArena} {node old : DagNode} {h : Handle} (hget : a.get? h = some old) :
+    (a.intern node).1.get? h = some old :=
+  intern_preserves_get? hget
+example {a : DagArena} (hcan : a.Canonical) (node : DagNode) :
+    (a.intern node).1.Canonical :=
+  intern_preserves_canonical hcan node
+example {a : DagArena} (hcan : a.Canonical) (node : DagNode) :
+    let res := a.intern node
+    res.1.intern node = res :=
+  intern_idempotent hcan node
+example {a : DagArena} (hcan : a.Canonical) {n1 n2 : DagNode} (heq : n1 = n2) :
+    let r1 := a.intern n1
+    let r2 := r1.1.intern n2
+    r2.2 = r1.2 ∧ r2.1 = r1.1 :=
+  intern_canonical_unique hcan heq
+example {a : DagArena} (htopo : a.TopoOrdered) {node : DagNode}
+    (hchildren : ∀ c ∈ node.children, a.validHandle c) :
+    (a.intern node).1.TopoOrdered :=
+  intern_preserves_topoOrdered htopo hchildren
+example {a : DagArena} (hwf : a.WellFormed) {node : DagNode}
+    (hchildren : ∀ c ∈ node.children, a.validHandle c) :
+    (a.intern node).1.WellFormed :=
+  intern_preserves_wellFormed hwf hchildren
+example {a : DagArena} (htopo : a.TopoOrdered) {node : DagNode}
+    (hchildren : ∀ c ∈ node.children, a.validHandle c) :
+    (a.intern node).1.Acyclic :=
+  intern_preserves_acyclic htopo hchildren
+example :
+    let nodeA : DagNode := ⟨1, 10, []⟩
+    let nodeB : DagNode := ⟨1, 20, []⟩
+    let nodeP : DagNode := ⟨2, 0, [0, 1]⟩
+    let r1 := DagArena.empty.intern nodeA
+    let r2 := r1.1.intern nodeB
+    let r3 := r2.1.intern nodeA
+    let r4 := r3.1.intern nodeP
+    r1.2 = 0 ∧ r2.2 = 1 ∧ r3.2 = 0 ∧ r3.1.size = 2 ∧ r4.2 = 2 ∧ r4.1.size = 3 :=
+  dagArena_concrete_witness
+
+end SpecCheck.DagArena

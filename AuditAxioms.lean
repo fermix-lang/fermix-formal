@@ -848,3 +848,30 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CapAttenuation.sm2Sm3Raw_0103_rejected_for_ring0_witness
 #print axioms FermixFormal.CapAttenuation.invalid_sig_fail_closed_witness
 #print axioms FermixFormal.CapAttenuation.rejected_or_unsigned_fail_closed_witness
+
+-- FermixFormal.DagArena
+#print axioms FermixFormal.DagArena.empty_topoOrdered
+#print axioms FermixFormal.DagArena.empty_canonical
+#print axioms FermixFormal.DagArena.empty_wellFormed
+#print axioms FermixFormal.DagArena.edge_lt_of_topoOrdered
+#print axioms FermixFormal.DagArena.reaches_lt_of_topoOrdered
+#print axioms FermixFormal.DagArena.acyclic_of_topoOrdered
+#print axioms FermixFormal.DagArena.no_self_loop_of_topoOrdered
+#print axioms FermixFormal.DagArena.no_two_cycle_of_topoOrdered
+#print axioms FermixFormal.DagArena.reaches_asymm_of_topoOrdered
+#print axioms FermixFormal.DagArena.edge_target_valid
+#print axioms FermixFormal.DagArena.find?_sound
+#print axioms FermixFormal.DagArena.find?_complete
+#print axioms FermixFormal.DagArena.find?_unique_of_canonical
+#print axioms FermixFormal.DagArena.intern_hit_unchanged
+#print axioms FermixFormal.DagArena.intern_get_self
+#print axioms FermixFormal.DagArena.intern_valid_handle
+#print axioms FermixFormal.DagArena.intern_size_mono
+#print axioms FermixFormal.DagArena.intern_preserves_get?
+#print axioms FermixFormal.DagArena.intern_preserves_canonical
+#print axioms FermixFormal.DagArena.intern_idempotent
+#print axioms FermixFormal.DagArena.intern_canonical_unique
+#print axioms FermixFormal.DagArena.intern_preserves_topoOrdered
+#print axioms FermixFormal.DagArena.intern_preserves_wellFormed
+#print axioms FermixFormal.DagArena.intern_preserves_acyclic
+#print axioms FermixFormal.DagArena.dagArena_concrete_witness
