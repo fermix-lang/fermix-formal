@@ -99,3 +99,7 @@ lake exe fmx-tv --self-test
 ## 开源协议
 
 本项目采用双协议发布：Apache License 2.0（含 LLVM-exception，[LICENSE](LICENSE)）或木兰宽松许可证第 2 版（[LICENSE-MULAN](LICENSE-MULAN)）。
+
+## 商标政策
+
+Fermix 名称与标识的使用请遵守 [Fermix 商标政策](https://github.com/fermix-lang/.github/blob/main/TRADEMARK.md)。

@@ -124,3 +124,7 @@ lake exe fmx-tv --self-test
 
 Dual-licensed under Apache License 2.0 with LLVM Exceptions ([LICENSE](LICENSE)) or Mulan Permissive Software License
 v2 ([LICENSE-MULAN](LICENSE-MULAN)), at your option.
+
+## Trademark
+
+Use of the Fermix name and logos is governed by the [Fermix Trademark Policy](https://github.com/fermix-lang/.github/blob/main/TRADEMARK.md).
