@@ -35,6 +35,7 @@ import FermixFormal.NativeX86Lowering
 import FermixFormal.Elf64Wx
 import FermixFormal.SimdPow2TailEquiv
 import FermixFormal.WheelInvariants
+import FermixFormal.DagArena
 import FermixFormal.Basic
 
 /-!

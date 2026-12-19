@@ -34,28 +34,28 @@ AXIOM_RE = re.compile(r"^\s*#print\s+axioms\b", re.MULTILINE)
 YAML_MODULE_RE = re.compile(r'^\s*-\s*"(FermixFormal/[^"]+\.lean)"\s*$', re.MULTILINE)
 
 EN_PATTERNS = {
-    "modules": re.compile(r"\b38\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b850\s+theorems?\b"),
-    "public_theorems": re.compile(r"\b775\s+public\b"),
-    "defs": re.compile(r"\b732\s+(?:`?defs?`?|definitions)\b"),
-    "print_axioms": re.compile(r"\b745\s+`?#print axioms`?"),
+    "modules": re.compile(r"\b39\s+(?:verified\s+)?(?:core\s+)?modules\b"),
+    "theorems": re.compile(r"\b879\s+theorems?\b"),
+    "public_theorems": re.compile(r"\b800\s+public\b"),
+    "defs": re.compile(r"\b744\s+(?:`?defs?`?|definitions)\b"),
+    "print_axioms": re.compile(r"\b770\s+`?#print axioms`?"),
 }
 ZH_PATTERNS = {
-    "modules": re.compile(r"38\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
-    "theorems": re.compile(r"850\s*条定理"),
-    "public_theorems": re.compile(r"775\s*条公有"),
-    "defs": re.compile(r"732\s*个定义"),
-    "print_axioms": re.compile(r"745\s*(?:条|个)?\s*`?#print axioms`?"),
+    "modules": re.compile(r"39\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
+    "theorems": re.compile(r"879\s*条定理"),
+    "public_theorems": re.compile(r"800\s*条公有"),
+    "defs": re.compile(r"744\s*个定义"),
+    "print_axioms": re.compile(r"770\s*(?:条|个)?\s*`?#print axioms`?"),
 }
 STALE_PATTERNS = {
-    "modules": re.compile(r"\b(?:27|31)\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b(?:472|578|802)\s+theorems?\b"),
-    "defs": re.compile(r"\b(?:474|565|680)\s+(?:`?defs?`?|definitions)\b"),
+    "modules": re.compile(r"\b(?:27|31|38)\s+(?:verified\s+)?(?:core\s+)?modules\b"),
+    "theorems": re.compile(r"\b(?:472|578|802|850)\s+theorems?\b"),
+    "defs": re.compile(r"\b(?:474|565|680|732)\s+(?:`?defs?`?|definitions)\b"),
 }
 ZH_STALE_PATTERNS = {
-    "modules": re.compile(r"(?:27|31)\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
-    "theorems": re.compile(r"(?:472|578|802)\s*条定理"),
-    "defs": re.compile(r"(?:474|565|680)\s*个定义"),
+    "modules": re.compile(r"(?:27|31|38)\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
+    "theorems": re.compile(r"(?:472|578|802|850)\s*条定理"),
+    "defs": re.compile(r"(?:474|565|680|732)\s*个定义"),
 }
 
 
@@ -143,11 +143,11 @@ def check_docs(root: Path = ROOT) -> list[str]:
         "print_axioms": inv["print_axioms"],
     }
     canonical = {
-        "modules": 38,
-        "theorems": 850,
-        "public_theorems": 775,
-        "defs": 732,
-        "print_axioms": 745,
+        "modules": 39,
+        "theorems": 879,
+        "public_theorems": 800,
+        "defs": 744,
+        "print_axioms": 770,
     }
     if expected_raw != canonical:
         errors.append(
