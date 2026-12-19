@@ -101,7 +101,16 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.Atomics.release_acquire_syncs_with
 #print axioms FermixFormal.Atomics.release_acquire_observes_at_least
 #print axioms FermixFormal.Atomics.smp_revocation_forbids_stale_ok
+#print axioms FermixFormal.Atomics.smp_revocation_cap_table_verify_ne_ok
 #print axioms FermixFormal.Atomics.relaxed_lacks_release_sync_witness
+#print axioms FermixFormal.Atomics.seq_counter_publish_preserves_stable_invariant
+#print axioms FermixFormal.Atomics.seq_counter_begin_publish_odd_rejects_read
+#print axioms FermixFormal.Atomics.seq_counter_stable_read_observes_published
+#print axioms FermixFormal.Atomics.ticket_lock_acquire_preserves_well_formed
+#print axioms FermixFormal.Atomics.ticket_lock_try_acquire_cas_exclusive
+#print axioms FermixFormal.Atomics.ticket_lock_try_acquire_cas_busy_unchanged
+#print axioms FermixFormal.Atomics.ticket_lock_release_preserves_well_formed
+#print axioms FermixFormal.Atomics.ticket_lock_single_holder
 
 -- FermixFormal.Closures
 #print axioms FermixFormal.Closures.closure_cannot_escape_captured_scope
@@ -115,6 +124,10 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.OsKernel.vmm_kernel_modes_no_user
 #print axioms FermixFormal.OsKernel.vmm_user_modes_set_user
 #print axioms FermixFormal.OsKernel.vmm_mmio_sets_pcd_pwt_nx
+#print axioms FermixFormal.OsKernel.vmm_map_2m_rejects_both_rwx
+#print axioms FermixFormal.OsKernel.vmm_map_2m_leaf_wx_with_ps
+#print axioms FermixFormal.OsKernel.vmm_map_2m_user_propagates_to_intermediates
+#print axioms FermixFormal.OsKernel.vmm_map_2m_supervisor_keeps_user_zero
 #print axioms FermixFormal.OsKernel.host_bridge_ambient_root_rejected
 #print axioms FermixFormal.OsKernel.host_bridge_cross_guest_channel_denied
 #print axioms FermixFormal.OsKernel.host_bridge_authorized_owner

@@ -171,6 +171,169 @@ theorem vmm_mmio_sets_pcd_pwt_nx :
     ((ptePresent ||| pteWritable ||| ptePwt ||| ptePcd ||| pteNx) &&& pteNx) ≠ 0 := by
   decide
 
+
+/-! ### `vmmMap2m`: Complete `fermix_vmm_map_2m` check/write model (`fermix-os#62`) -/
+
+def isUserPermModeB (permMode : Nat) : Bool :=
+  permMode = PERM_USER_RX || permMode = PERM_USER_RO_NX || permMode = PERM_USER_RW_NX
+
+/-- Result of executing the `fermix_vmm_map_2m` path.  `pml4Entry`/`pdptEntry` are the
+intermediate page-table entries that carry `USER` for user mappings; `leafEntry` carries the
+leaf permission flags plus the PS (2 MiB huge-page) bit.  `physAddr` records the aligned
+physical base accepted by the parameter checks (checked against the 52-bit mask). -/
+structure VmmMap2mResult where
+  status : Int
+  allowUser : Bool
+  pml4Entry : UInt64
+  pdptEntry : UInt64
+  leafEntry : UInt64
+  physAddr : Nat
+  deriving DecidableEq, Repr
+
+def vmm2mAlign : Nat := 2097152
+def vmmPhysAddrLimit : Nat := 4503599627370496 -- 1 << 52
+
+def vmmMap2m (virt phys permMode : Nat) : VmmMap2mResult :=
+  if permMode = PERM_RWX_FORBIDDEN ∨ permMode = PERM_USER_RWX_FORBIDDEN then
+    { status := -3, allowUser := false, pml4Entry := 0, pdptEntry := 0,
+      leafEntry := 0, physAddr := 0 }
+  else
+    match pteFlagsForPerm permMode with
+    | none =>
+      { status := -4, allowUser := false, pml4Entry := 0, pdptEntry := 0,
+        leafEntry := 0, physAddr := 0 }
+    | some leafFlags =>
+      if virt % vmm2mAlign ≠ 0 ∨ phys % vmm2mAlign ≠ 0 ∨ phys ≥ vmmPhysAddrLimit then
+        { status := -1, allowUser := false, pml4Entry := 0, pdptEntry := 0,
+          leafEntry := 0, physAddr := 0 }
+      else
+        let user := isUserPermModeB permMode
+        let inter : UInt64 := ptePresent ||| pteWritable ||| (if user then pteUser else 0)
+        { status := 0
+          allowUser := user
+          pml4Entry := inter
+          pdptEntry := inter
+          leafEntry := leafFlags ||| ptePs2m
+          physAddr := phys }
+
+private theorem uint64_or_ps_writable (x : UInt64) :
+    ((x ||| ptePs2m) &&& pteWritable) = (x &&& pteWritable) := by
+  apply UInt64.eq_of_toBitVec_eq
+  simp [UInt64.toBitVec_and, UInt64.toBitVec_or, ptePs2m, pteWritable]
+  rw [BitVec.and_or_distrib_right]
+  simp
+
+private theorem uint64_or_ps_nx (x : UInt64) :
+    ((x ||| ptePs2m) &&& pteNx) = (x &&& pteNx) := by
+  apply UInt64.eq_of_toBitVec_eq
+  simp [UInt64.toBitVec_and, UInt64.toBitVec_or, ptePs2m, pteNx]
+  rw [BitVec.and_or_distrib_right]
+  simp
+
+private theorem uint64_or_ps_ps (x : UInt64) :
+    ((x ||| ptePs2m) &&& ptePs2m) = ptePs2m := by
+  apply UInt64.eq_of_toBitVec_eq
+  simp [UInt64.toBitVec_and, UInt64.toBitVec_or, ptePs2m]
+  rw [BitVec.and_or_distrib_right]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i
+  simp [BitVec.getLsbD_and, BitVec.getLsbD_or]
+
+private theorem uint64_or_ps_user (x : UInt64) :
+    ((x ||| ptePs2m) &&& pteUser) = (x &&& pteUser) := by
+  apply UInt64.eq_of_toBitVec_eq
+  simp [UInt64.toBitVec_and, UInt64.toBitVec_or, ptePs2m, pteUser]
+  rw [BitVec.and_or_distrib_right]
+  simp
+
+/-- Characterisation of every successful `vmmMap2m` execution. -/
+private theorem vmmMap2m_success (virt phys permMode : Nat)
+    (h : (vmmMap2m virt phys permMode).status = 0) :
+    ∃ leafFlags : UInt64,
+      pteFlagsForPerm permMode = some leafFlags ∧
+      (vmmMap2m virt phys permMode).allowUser = isUserPermModeB permMode ∧
+      (vmmMap2m virt phys permMode).pml4Entry =
+        (ptePresent ||| pteWritable |||
+          (if isUserPermModeB permMode then pteUser else 0)) ∧
+      (vmmMap2m virt phys permMode).pdptEntry =
+        (ptePresent ||| pteWritable |||
+          (if isUserPermModeB permMode then pteUser else 0)) ∧
+      (vmmMap2m virt phys permMode).leafEntry = (leafFlags ||| ptePs2m) := by
+  unfold vmmMap2m at h
+  by_cases hrwx : permMode = PERM_RWX_FORBIDDEN ∨ permMode = PERM_USER_RWX_FORBIDDEN
+  · simp [hrwx] at h
+  · simp [hrwx] at h
+    cases hflags : pteFlagsForPerm permMode with
+    | none =>
+      simp [hflags] at h
+    | some leafFlags =>
+      simp [hflags] at h
+      by_cases hguard : virt % vmm2mAlign ≠ 0 ∨ phys % vmm2mAlign ≠ 0 ∨
+          phys ≥ vmmPhysAddrLimit
+      · simp [hguard] at h
+      · simp [hguard] at h
+        refine ⟨leafFlags, rfl, ?_⟩
+        simp [vmmMap2m, hrwx, hflags, hguard]
+
+/-- Both supervisor and user RWX modes are rejected with `-3` before any table write. -/
+theorem vmm_map_2m_rejects_both_rwx (virt phys : Nat) :
+    (vmmMap2m virt phys PERM_RWX_FORBIDDEN).status = -3 ∧
+    (vmmMap2m virt phys PERM_USER_RWX_FORBIDDEN).status = -3 := by
+  simp [vmmMap2m, PERM_RWX_FORBIDDEN, PERM_USER_RWX_FORBIDDEN]
+
+/-- Any successful 2 MiB mapping has the PS bit set on its leaf entry and preserves W^X. -/
+theorem vmm_map_2m_leaf_wx_with_ps (virt phys permMode : Nat)
+    (h : (vmmMap2m virt phys permMode).status = 0) :
+    ((vmmMap2m virt phys permMode).leafEntry &&& ptePs2m) = ptePs2m ∧
+    pteSatisfiesWX (vmmMap2m virt phys permMode).leafEntry := by
+  obtain ⟨leafFlags, hflags, _, _, _, hleaf⟩ := vmmMap2m_success virt phys permMode h
+  rw [hleaf]
+  constructor
+  · exact uint64_or_ps_ps leafFlags
+  · have hwx : pteSatisfiesWX leafFlags := vmm_wx_invariant permMode leafFlags hflags
+    unfold pteSatisfiesWX at hwx ⊢
+    rw [uint64_or_ps_writable, uint64_or_ps_nx]
+    exact hwx
+
+/-- A successful user-mode 2 MiB mapping propagates the USER bit through PML4/PDPT/leaf. -/
+theorem vmm_map_2m_user_propagates_to_intermediates (virt phys permMode : Nat)
+    (hmode : IsUserPermMode permMode)
+    (h : (vmmMap2m virt phys permMode).status = 0) :
+    ((vmmMap2m virt phys permMode).pml4Entry &&& pteUser) ≠ 0 ∧
+    ((vmmMap2m virt phys permMode).pdptEntry &&& pteUser) ≠ 0 ∧
+    ((vmmMap2m virt phys permMode).leafEntry &&& pteUser) ≠ 0 := by
+  have huser : isUserPermModeB permMode = true := by
+    rcases hmode with rfl | rfl | rfl <;> decide
+  obtain ⟨leafFlags, hflags, _, hpml4, hpdpt, hleaf⟩ :=
+    vmmMap2m_success virt phys permMode h
+  have hleafUser : (leafFlags &&& pteUser) = pteUser :=
+    vmm_user_modes_set_user permMode leafFlags hmode hflags
+  rw [hpml4, hpdpt, hleaf, huser]
+  refine ⟨?_, ?_, ?_⟩
+  · simp [ptePresent, pteWritable, pteUser]
+  · simp [ptePresent, pteWritable, pteUser]
+  · rw [uint64_or_ps_user, hleafUser]
+    decide
+
+/-- Kernel-mode 2 MiB mappings keep USER clear on every intermediate table and leaf entry. -/
+theorem vmm_map_2m_supervisor_keeps_user_zero (virt phys permMode : Nat)
+    (hmode : IsKernelPermMode permMode)
+    (h : (vmmMap2m virt phys permMode).status = 0) :
+    ((vmmMap2m virt phys permMode).pml4Entry &&& pteUser) = 0 ∧
+    ((vmmMap2m virt phys permMode).pdptEntry &&& pteUser) = 0 ∧
+    ((vmmMap2m virt phys permMode).leafEntry &&& pteUser) = 0 := by
+  have hnotuser : isUserPermModeB permMode = false := by
+    rcases hmode with rfl | rfl | rfl | rfl <;> decide
+  obtain ⟨leafFlags, hflags, _, hpml4, hpdpt, hleaf⟩ :=
+    vmmMap2m_success virt phys permMode h
+  have hleafUser : (leafFlags &&& pteUser) = 0 :=
+    vmm_kernel_modes_no_user permMode leafFlags hmode hflags
+  rw [hpml4, hpdpt, hleaf, hnotuser]
+  refine ⟨?_, ?_, ?_⟩
+  · simp [ptePresent, pteWritable, pteUser]
+  · simp [ptePresent, pteWritable, pteUser]
+  · rw [uint64_or_ps_user, hleafUser]
+
 /-! ## 2. Host-Bridge Cross-Guest Isolation (`fermix-os/kernel/src/host_bridge.fmx`) -/
 
 def bridgeMaxGuests    : Nat := 4
