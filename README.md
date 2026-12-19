@@ -42,7 +42,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (38 modules, 850 theorems — 775 public / 75 private helpers — / 732 defs, 745 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (39 modules, 879 theorems — 800 public / 79 private helpers — / 744 defs, 770 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
@@ -83,6 +83,7 @@ Verification layers in CI:
 | [FermixFormal/SimdPow2TailEquiv.lean](FermixFormal/SimdPow2TailEquiv.lean) | Maximal Power-of-Two Chunk + Scalar-Tail `Simd[T, N]` Equivalence (`1 ≤ N ≤ 64`), Scalar Broadcast / Integer `reduce_add` Equivalence & Complete `E6002` ABI Boundary Rejection | `maxPow2BlockWidth_legal`, `maxPow2BlockWidth_pos_and_le`, `maxPow2BlockWidth_greatest`, `max_pow2_chunk_tail_unary_equiv`, `max_pow2_chunk_tail_binary_equiv`, `max_pow2_chunk_tail_core_ops_equiv`, `max_pow2_chunk_tail_splat_mul_equiv`, `max_pow2_chunk_tail_reduce_add_equiv`, `max_pow2_broadcast_reduce_pipeline_equiv`, `non_pow2_max_chunk_count_witness`, `max_pow2_vec7_witness`, `max_pow2_vec31_witness`, `max_pow2_reduce_add_vec7_witness`, `max_pow2_reduce_add_vec31_witness`, `e6002_fn_abi_iff_violation`, `e6002_resilient_field_iff_violation`, `e6002_ok_implies_no_violation`, `e6002_complete_boundary_witness` |
 | [FermixFormal/Elf64Wx.lean](FermixFormal/Elf64Wx.lean) | Native ELF64 Multi-`PT_LOAD` (`R-X` / `R--` / `RW-`) Page Alignment, Strict `!(W && X)` W^X & Non-Overlapping Virtual Address Range Invariants (`fermix#178`) | `mkRx_wx_safe`, `mkRo_wx_safe`, `mkRw_wx_safe`, `mkRwx_violates_wx`, `isCanonicalPerm_wx_safe`, `checkWxAll_sound`, `checkPageAligned_sound`, `checkNonOverlapping_sound`, `NonOverlapping.disjoint_getElem`, `elf64_wx_invariant`, `elf64_segments_disjoint`, `elf64_segments_page_aligned`, `exampleSegments_wx_and_disjoint`, `rwx_segment_rejected`, `overlapping_segments_rejected` |
 | [FermixFormal/WheelInvariants.lean](FermixFormal/WheelInvariants.lean) | X25519 Constant-Time Branch-Free `cswap` Algebra & Static Node-Pool Interval-Tree `max_end` Invariants | `bitMask_false`, `bitMask_true`, `cswap_zero_identity`, `cswap_one_swap`, `cswap_involution`, `subtree_max_end_upper_bound`, `reachable_interval_hi_le_maxEnd`, `pruned_subtree_no_overlap`, `query_sound`, `query_complete`, `query_sound_and_complete`, `interval_pool_concrete_witness` |
+| [FermixFormal/DagArena.lean](FermixFormal/DagArena.lean) | Append-Only DAG Arena Strict Topological Ordering, Acyclicity & Hash-Consing Canonical Handle Uniqueness | `reaches_lt_of_topoOrdered`, `acyclic_of_topoOrdered`, `no_self_loop_of_topoOrdered`, `no_two_cycle_of_topoOrdered`, `reaches_asymm_of_topoOrdered`, `find?_sound`, `find?_complete`, `intern_hit_unchanged`, `intern_preserves_get?`, `intern_idempotent`, `intern_canonical_unique`, `intern_preserves_wellFormed`, `intern_preserves_acyclic`, `dagArena_concrete_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
 
 ---

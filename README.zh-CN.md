@@ -35,7 +35,7 @@
 
 ---
 
-## 已验证的核心形式化模块（38 个模块、850 条定理（775 条公有 / 75 条私有辅助）/ 732 个定义、745 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
+## 已验证的核心形式化模块（39 个模块、879 条定理（800 条公有 / 79 条私有辅助）/ 744 个定义、770 条 `#print axioms` 审计项，`Lean v4.36.0`，零 `sorry`，零自定义公理）
 
 | 模块 | 形式化支柱 | 核心定理与已证编译器缺口反例 |
 | :--- | :--- | :--- |
@@ -76,6 +76,7 @@
 | [FermixFormal/SimdPow2TailEquiv.lean](FermixFormal/SimdPow2TailEquiv.lean) | 最大 2 次幂向量分块 + 标量尾 `Simd[T, N]` 等价性（`1 ≤ N ≤ 64`）、标量广播 / 整数 `reduce_add` 等价性与完备 `E6002` ABI 边界拒绝 | `maxPow2BlockWidth_legal`、`maxPow2BlockWidth_pos_and_le`、`maxPow2BlockWidth_greatest`、`max_pow2_chunk_tail_unary_equiv`、`max_pow2_chunk_tail_binary_equiv`、`max_pow2_chunk_tail_core_ops_equiv`、`max_pow2_chunk_tail_splat_mul_equiv`、`max_pow2_chunk_tail_reduce_add_equiv`、`max_pow2_broadcast_reduce_pipeline_equiv`、`non_pow2_max_chunk_count_witness`、`max_pow2_vec7_witness`、`max_pow2_vec31_witness`、`max_pow2_reduce_add_vec7_witness`、`max_pow2_reduce_add_vec31_witness`、`e6002_fn_abi_iff_violation`、`e6002_resilient_field_iff_violation`、`e6002_ok_implies_no_violation`、`e6002_complete_boundary_witness` |
 | [FermixFormal/Elf64Wx.lean](FermixFormal/Elf64Wx.lean) | 原生 ELF64 多段 `PT_LOAD`（`R-X` / `R--` / `RW-`）页对齐、严格 `!(W && X)` W^X 与虚拟地址区间无重叠不变量（`fermix#178`） | `mkRx_wx_safe`、`mkRo_wx_safe`、`mkRw_wx_safe`、`mkRwx_violates_wx`、`isCanonicalPerm_wx_safe`、`checkWxAll_sound`、`checkPageAligned_sound`、`checkNonOverlapping_sound`、`NonOverlapping.disjoint_getElem`、`elf64_wx_invariant`、`elf64_segments_disjoint`、`elf64_segments_page_aligned`、`exampleSegments_wx_and_disjoint`、`rwx_segment_rejected`、`overlapping_segments_rejected` |
 | [FermixFormal/WheelInvariants.lean](FermixFormal/WheelInvariants.lean) | X25519 恒定时间无分支 `cswap` 代数与静态节点池区间树 `max_end` 不变量 | `bitMask_false`、`bitMask_true`、`cswap_zero_identity`、`cswap_one_swap`、`cswap_involution`、`subtree_max_end_upper_bound`、`reachable_interval_hi_le_maxEnd`、`pruned_subtree_no_overlap`、`query_sound`、`query_complete`、`query_sound_and_complete`、`interval_pool_concrete_witness` |
+| [FermixFormal/DagArena.lean](FermixFormal/DagArena.lean) | 只追加 DAG Arena 严格拓扑序、无环性与哈希驻留（Hash-Consing）规范句柄唯一性 | `reaches_lt_of_topoOrdered`、`acyclic_of_topoOrdered`、`no_self_loop_of_topoOrdered`、`no_two_cycle_of_topoOrdered`、`reaches_asymm_of_topoOrdered`、`find?_sound`、`find?_complete`、`intern_hit_unchanged`、`intern_preserves_get?`、`intern_idempotent`、`intern_canonical_unique`、`intern_preserves_wellFormed`、`intern_preserves_acyclic`、`dagArena_concrete_witness` |
 | [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
 
 ---
