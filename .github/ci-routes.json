@@ -50,10 +50,12 @@
     "governance": {
       "description": "Always-on secret, layout, SSOT, and governance checks",
       "always_run": true,
+      "tier": "root",
       "patterns": []
     },
     "lean_build": {
       "description": "Lean 4 build, axiom audit, comparator targets, translation validator, bridge oracle, and leanchecker replay",
+      "tier": "root",
       "patterns": [
         "*.lean",
         "FermixFormal/**",
@@ -72,6 +74,7 @@
     },
     "docs_and_tools": {
       "description": "Documentation, citation metadata, schemas, scripts, tests, and tooling",
+      "tier": "leaf",
       "patterns": [
         "README.md",
         "README.zh-CN.md",
