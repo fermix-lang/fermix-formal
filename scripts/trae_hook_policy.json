@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "repo": "fermix-lang/fermix-formal",
+  "session_start_context": "[fermix-formal Redlines & 4-Lane Trae Agent Protocol] (1) Claim lock & git discipline: pick only `agent:ready` issues with `lane:agent-1..4` + `status:in-progress`; never touch `human:architecture`; stage files explicitly by name (never `git add -A`/`.`); never push to `main` or run `gh pr merge` unattended. (2) Pure-kernel Lean 4 redline: zero `sorry` outside `Challenge.lean`, zero `admit`, zero `native_decide`, zero custom `axiom`, standard axioms `{propext, Quot.sound, Classical.choice}` only (`-KwarningAsError=true`). (3) PR format gate: English Conventional Commits title; collapsible `<details><summary>简体中文</summary>...</details>` before `## Summary`; `Closes #N` / `Refs: #N` / `Tracking: none`; `## Verification` checkboxes. (4) Protected paths: root `TODO.md`, `.trae/**`, `.github/workflows/**`, `lakefile.lean`, `lakefile.toml`, `lean-toolchain`, and `scripts/**`. (5) Local gates: pass `scripts/check_no_secrets.py --tree`, `scripts/verify_ssot.py`, and guard unit tests before pushing.",
+  "protected_exact_paths": [
+    "TODO.md",
+    "lakefile.lean",
+    "lakefile.toml",
+    "lean-toolchain"
+  ],
+  "protected_dir_prefixes": [
+    ".trae",
+    ".github/workflows",
+    "scripts"
+  ],
+  "protected_globs": [],
+  "protected_exemptions": [],
+  "protected_branches": [
+    "main",
+    "master"
+  ],
+  "local_gate_commands": [
+    {
+      "label": "check_no_secrets",
+      "command": [
+        "{python}",
+        "scripts/check_no_secrets.py",
+        "--tree"
+      ],
+      "timeout": 60
+    },
+    {
+      "label": "verify_ssot",
+      "command": [
+        "{python}",
+        "scripts/verify_ssot.py"
+      ],
+      "timeout": 60
+    },
+    {
+      "label": "guard-unittest",
+      "command": [
+        "{python}",
+        "-m",
+        "unittest",
+        "tests/test_verify_ssot.py",
+        "tests/test_trae_hook_guard.py",
+        "-v"
+      ],
+      "timeout": 60
+    }
+  ],
+  "in_progress_label": "status:in-progress"
+}
