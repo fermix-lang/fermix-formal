@@ -7,7 +7,10 @@ Proves:
 1. Full MVS Law of Exclusivity (`inout × inout` and `inout × let` non-aliasing, SPEC §3.1, `E1003`).
 2. Flow-sensitive `sink` ownership soundness with loop-invariant fixpoint (SPEC §3.1, `E1002`).
 3. Deterministic LIFO `Drop` safety (no double-free and complete reclamation, ADR-01).
-4. Concrete witnesses exposing Stage-1 checker gaps (`checker.fmx:459-535` and `959-980`).
+4. Concrete historical regression witnesses for earlier Stage-1 checker gaps (`checker.fmx:459-535`
+   and `959-980`). On `fermix-lang/fermix` `origin/main`, Stage-1 (`checker_types.fmx:393`) has
+   closed the `inout × read` overlap gap; the theorems remain permanently as regression witnesses
+   (see Doc Tavern Discussion `#430`).
 -/
 
 namespace FermixFormal.MVS
@@ -41,7 +44,9 @@ def CallArgsExclusive (args : List CallArg) : Prop :=
     (args[i].mode = .inoutMode ∨ args[j].mode = .inoutMode) →
     Place.overlaps args[i].place args[j].place = false
 
-/-- Weak check comparing only `inout × inout` (mirrors Stage-1 `checker.fmx:459-535`). -/
+/-- Weak check comparing only `inout × inout` (mirrors the historical Stage-1 check at
+`checker.fmx:459-535`; `fermix-lang/fermix` `origin/main` Stage-1 `checker_types.fmx:393` has
+since closed the `inout × read` overlap gap, see Doc Tavern Discussion `#430`). -/
 def Stage1InoutOnlyCheck (args : List CallArg) : Prop :=
   ∀ i j (hi : i < args.length) (hj : j < args.length),
     i ≠ j →
@@ -70,7 +75,9 @@ theorem exclusivity_forbids_rw_and_ww_alias {args : List CallArg}
     have hfalse := hex i j hi hj hne (Or.inr hm)
     grind
 
-/-- Witness for Stage-1 Gap #1: `f(inout x, x)` passes `Stage1InoutOnlyCheck` but violates MVS. -/
+/-- Historical regression witness for earlier Stage-1 Gap #1: `f(inout x, x)` passes
+`Stage1InoutOnlyCheck` but violates MVS. Closed on `fermix-lang/fermix` `origin/main` Stage-1
+(`checker_types.fmx:393`); retained permanently as a regression witness (Doc Tavern Discussion `#430`). -/
 theorem stage1_inout_only_misses_rw_alias :
     let x : Place := ⟨0, []⟩
     let args : List CallArg := [⟨.inoutMode, x⟩, ⟨.letMode, x⟩]
@@ -319,7 +326,8 @@ theorem sink_flow_soundness {s : Stmt} {env env' : MoveEnv}
               simp only [Bool.false_eq_true, ↓reduceIte]
               exact hm
 
-/-- Witness for Stage-1 Gap #2 (`checker.fmx:959-980`): moving an outer variable in `while`. -/
+/-- Historical regression witness for earlier Stage-1 Gap #2 (`checker.fmx:959-980`): moving an
+outer variable in `while`. Retained permanently as a regression witness (Doc Tavern Discussion `#430`). -/
 theorem single_pass_while_unsound_witness :
     let env0 : MoveEnv := fun _ => .live
     let σ0 : Store := fun _ => some 42

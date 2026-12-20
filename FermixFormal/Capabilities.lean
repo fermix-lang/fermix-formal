@@ -40,8 +40,9 @@ abbrev Program := FnId → FnDecl
   Transitive capability well-formedness (`E2001`, `E2004`, `E2007`, `E5002`):
   1. Every direct `raw(c)` inside `f` must be declared in `f.caps`.
   2. Every direct callee `g` of `f` must satisfy `g.caps ⊆ f.caps` (transitive propagation
-     for ALL capabilities `FFI`, `Mem`, `Asm`, `Spawn` — closing Stage-1's gap where only
-     `FFI` is propagated across user-defined helpers!).
+     for ALL capabilities `FFI`, `Mem`, `Asm`, `Spawn` — matching `fermix-lang/fermix`
+     `origin/main` Stage-1 `checker_caps.fmx:758-786`, which has closed the earlier Stage-1 gap
+     where only `FFI` was propagated across user-defined helpers; see Doc Tavern Discussion `#430`).
 -/
 def CapsWellFormed (P : Program) : Prop :=
   ∀ f : FnId,
