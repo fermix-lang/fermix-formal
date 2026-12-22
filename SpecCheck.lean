@@ -2852,3 +2852,37 @@ example :
   dagArena_concrete_witness
 
 end SpecCheck.DagArena
+
+namespace SpecCheck.UnsignedShrInterval
+open FermixFormal.Interval
+
+example (x : U64) (k : Nat) :
+    (x >>> k).toNat = x.toNat >>> k :=
+  u64_ushiftRight_toNat x k
+
+example (iv : UIntInterval) (x : U64) (k : Nat) (hx : iv.contains x) :
+    (iv.shrConstUnsigned k).contains (x >>> k) :=
+  unsigned_shr_const_sound iv x k hx
+
+example (lo hi k : Nat) (hk : k < 64) (hle : lo ≤ hi) (hmax : hi ≤ U64_MAX) :
+    (UIntInterval.range lo hi).shrConstUnsigned k =
+      UIntInterval.range (lo >>> k) (hi >>> k) :=
+  unsigned_shr_const_exact_of_lt64 lo hi k hk hle hmax
+
+example (lo hi k : Nat) (hge : 64 ≤ k) :
+    (UIntInterval.range lo hi).shrConstUnsigned k = UIntInterval.top :=
+  unsigned_shr_const_top_of_ge64 lo hi k hge
+
+example (lo hi k len : Nat) (x : U64)
+    (hk : k < 64) (hle : lo ≤ hi) (hmax : hi ≤ U64_MAX)
+    (hx : (UIntInterval.range lo hi).contains x) (hhi : hi >>> k < len) :
+    (x >>> k).toNat < len :=
+  unsigned_shr_pow2_bounds_elim lo hi k len x hk hle hmax hx hhi
+
+example :
+    let iv := UIntInterval.range 0 255
+    iv.shrConstUnsigned 64 = UIntInterval.top ∧
+    (BitVec.ofNat 64 255 >>> 64).toNat = 0 :=
+  unsigned_shr_overshift_top_witness
+
+end SpecCheck.UnsignedShrInterval

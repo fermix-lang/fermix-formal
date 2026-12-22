@@ -771,4 +771,82 @@ theorem unsigned_sub_underflow_bug8_witness :
     UIntInterval.top, U64_MAX]
   decide
 
+
+/-! ## Unsigned 64-Bit Logical Right-Shift Interval Soundness (`ROADMAP` Phase 2) -/
+
+/-- Abstract unsigned logical right-shift `x >>> k` (`k : Nat`):
+when `k < 64` and `lo ≤ hi ≤ U64_MAX`, logical right-shift is monotone (`⌊x / 2^k⌋`) and
+safely maps `[lo, hi]` to `[lo >>> k, hi >>> k]`. When `k ≥ 64` (overshift / UB in C23 and
+hardware shift masks) or any endpoint is `none`, widens conservatively to `UIntInterval.top`. -/
+def UIntInterval.shrConstUnsigned (iv : UIntInterval) (k : Nat) : UIntInterval :=
+  match iv.lo, iv.hi with
+  | some lo, some hi =>
+      if k < 64 ∧ lo ≤ hi ∧ hi ≤ U64_MAX then
+        ⟨some (lo >>> k), some (hi >>> k)⟩
+      else
+        UIntInterval.top
+  | _, _ => UIntInterval.top
+
+/-- Pure-kernel bridge relating `BitVec 64` logical right-shift `x >>> k` to `Nat.shiftRight`. -/
+theorem u64_ushiftRight_toNat (x : U64) (k : Nat) :
+    (x >>> k).toNat = x.toNat >>> k := by
+  simp [BitVec.toNat_ushiftRight]
+
+/-- Soundness of `UIntInterval.shrConstUnsigned`: for every `x ∈ γ(iv)`,
+`x >>> k ∈ γ(iv.shrConstUnsigned k)`. -/
+theorem unsigned_shr_const_sound (iv : UIntInterval) (x : U64) (k : Nat)
+    (hx : iv.contains x) :
+    (iv.shrConstUnsigned k).contains (x >>> k) := by
+  unfold UIntInterval.shrConstUnsigned
+  cases hlo : iv.lo with
+  | none => exact UIntInterval.top_contains _
+  | some lo =>
+    cases hhi : iv.hi with
+    | none => exact UIntInterval.top_contains _
+    | some hi =>
+      by_cases hguard : k < 64 ∧ lo ≤ hi ∧ hi ≤ U64_MAX
+      · simp only [hguard, UIntInterval.contains]
+        have hx1 := hx.1
+        have hx2 := hx.2
+        simp only [hlo, hhi] at hx1 hx2
+        rw [u64_ushiftRight_toNat, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow,
+          Nat.shiftRight_eq_div_pow]
+        exact ⟨Nat.div_le_div_right hx1, Nat.div_le_div_right hx2⟩
+      · simp only [hguard]
+        exact UIntInterval.top_contains _
+
+/-- Exact shifted interval characterization when `k < 64` and `lo ≤ hi ≤ U64_MAX`. -/
+theorem unsigned_shr_const_exact_of_lt64 (lo hi k : Nat)
+    (hk : k < 64) (hle : lo ≤ hi) (hmax : hi ≤ U64_MAX) :
+    (UIntInterval.range lo hi).shrConstUnsigned k =
+      UIntInterval.range (lo >>> k) (hi >>> k) := by
+  simp [UIntInterval.shrConstUnsigned, UIntInterval.range, hk, hle, hmax]
+
+/-- Conservative widening to `Top` whenever the shift count `k ≥ 64` (C23/hardware overshift). -/
+theorem unsigned_shr_const_top_of_ge64 (lo hi k : Nat) (hge : 64 ≤ k) :
+    (UIntInterval.range lo hi).shrConstUnsigned k = UIntInterval.top := by
+  have hnot : ¬ (k < 64 ∧ lo ≤ hi ∧ hi ≤ U64_MAX) := by omega
+  simp [UIntInterval.shrConstUnsigned, UIntInterval.range, hnot]
+
+/-- Practical BCE corollary: if `x ∈ γ([lo, hi])` with `k < 64`, `lo ≤ hi ≤ U64_MAX`,
+and `hi >>> k < len`, then `(x >>> k).toNat < len` (e.g., page/bucket index bounds elimination). -/
+theorem unsigned_shr_pow2_bounds_elim (lo hi k len : Nat) (x : U64)
+    (hk : k < 64) (hle : lo ≤ hi) (hmax : hi ≤ U64_MAX)
+    (hx : (UIntInterval.range lo hi).contains x) (hhi : hi >>> k < len) :
+    (x >>> k).toNat < len := by
+  have hsound := unsigned_shr_const_sound (UIntInterval.range lo hi) x k hx
+  rw [unsigned_shr_const_exact_of_lt64 lo hi k hk hle hmax] at hsound
+  have hle_hi : (x >>> k).toNat ≤ hi >>> k := hsound.2
+  omega
+
+/-- Concrete overshift witness: although `BitVec.ushiftRight` evaluates `x >>> 64` to `0`,
+C23/hardware overshift (`k ≥ 64`) is undefined/masked, so `shrConstUnsigned` MUST widen
+`[0, 255] >>> 64` to `UIntInterval.top` rather than claiming a narrow zero bound. -/
+theorem unsigned_shr_overshift_top_witness :
+    let iv := UIntInterval.range 0 255
+    iv.shrConstUnsigned 64 = UIntInterval.top ∧
+    (BitVec.ofNat 64 255 >>> 64).toNat = 0 := by
+  simp only [UIntInterval.shrConstUnsigned, UIntInterval.range, UIntInterval.top, U64_MAX]
+  decide
+
 end FermixFormal.Interval
