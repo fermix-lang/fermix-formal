@@ -75,6 +75,7 @@ project:
     - "FermixFormal/SimdVec.lean"
     - "FermixFormal/FCoreV2Lowering.lean"
     - "FermixFormal/FCoreV2C23Bridge.lean"
+    - "FermixFormal/FCoreV2PureExprAnf.lean"
     - "FermixFormal/NativeX86Lowering.lean"
     - "FermixFormal/Elf64Wx.lean"
     - "FermixFormal/SimdPow2TailEquiv.lean"
