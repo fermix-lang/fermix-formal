@@ -282,7 +282,7 @@ private theorem toInt_signExtend_64_of_le {w : Nat} (hw : w ≤ 64) (x : BitVec 
         rw [heq, ite_eq_right (by omega)]
         omega
   rw [BitVec.toInt_signExtend, Nat.min_eq_right hw]
-  simpa using h1
+  simp [h1]
 
 /-- Every `evalIntCast dst v` lies strictly within `[dst.minInt, dst.maxInt]`. -/
 theorem evalIntCast_in_range (dst : IntCastTy) (v : Word) :
@@ -684,7 +684,7 @@ theorem execHirCfg_fuel_mono : ∀ (f1 f2 : Nat) (cfg : HirCfg) (bb : BlockId) (
       | none => rfl
       | some blk =>
         cases hi : execHirInstrs st blk.instrs with
-        | error stErr => simp only [hblk, hi]
+        | error stErr => simp only [hi]
         | ok st' =>
           cases ht : blk.term with
           | jump target =>
@@ -701,9 +701,9 @@ theorem execHirCfg_fuel_mono : ∀ (f1 f2 : Nat) (cfg : HirCfg) (bb : BlockId) (
             simp only [hblk, hi, ht] at hne ⊢
             exact execHirCfg_fuel_mono f1 f2' cfg
               (lookupSwitchTag (evalPureExpr st'.env scrut) cases dBb) st' (by omega) hne
-          | retOk _ => simp only [hblk, hi, ht]
-          | retErr _ => simp only [hblk, hi, ht]
-          | trap => simp only [hblk, hi, ht]
+          | retOk _ => simp only [hi, ht]
+          | retErr _ => simp only [hi, ht]
+          | trap => simp only [hi, ht]
 
 /-- Three continuation targets threaded during ANF-to-`HirCfg` lowering:
 normal value (`okBb`/`okDst`), catchable error (`errBb`/`errDst`), and committed `?` early
@@ -1393,6 +1393,7 @@ private def PreservesAt (b1 b2 : CfgBuilder) (bb : BlockId) : Prop :=
 
 /-- Continuation destination slots lie in `[srcBound, nextVar)` so writes never clobber source vars. -/
 private def ContSlotsValid (srcBound nextVar : Nat) (k : CfgCont) : Prop :=
+  srcBound ≤ nextVar ∧
   srcBound ≤ k.okDst ∧ k.okDst < nextVar ∧
   srcBound ≤ k.errDst ∧ k.errDst < nextVar ∧
   srcBound ≤ k.retDst ∧ k.retDst < nextVar
@@ -1664,6 +1665,7 @@ private theorem compileCtrlArms_extends (b : CfgBuilder) (k : CfgCont) (arms : C
 termination_by sizeOf arms
 end
 
+set_option maxHeartbeats 800000 in
 mutual
 /-- Target specification: for any continuation behavior, running `finalCfg` from `entry`
 produces the exact same `CfgOutcome` as evaluating `evalCtrl st e` and jumping to the matching
@@ -1709,10 +1711,9 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
       intro x _ hne
       simp [env', updEnv, hne]
     have hval : env' k.okDst = evalPureExpr st.env pe := by simp [env', updEnv]
-    obtain ⟨f, hne, hp⟩ := hok st (evalPureExpr st.env pe) env' rfl hagreeEnv hval
+    obtain ⟨f, hne, hp⟩ := hok st (evalPureExpr st.env pe) env' (by simp [evalCtrl]) hagreeEnv hval
     refine ⟨f + 1, ?_, ?_⟩
-    · simp only [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, hne,
-        ne_eq, not_false_eq_true]
+    · simpa [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, env'] using hne
     · simpa [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, env'] using hp
   | cast ty inner =>
     let midVar := b.nextVar
@@ -1723,42 +1724,43 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     have hext := compileCtrl_extends b3 k' inner
     have hmidBlk : finalCfg midBb =
         some { instrs := [.assignCast k.okDst ty (.var midVar)], term := .jump k.okBb } := by
+      have hlt : midBb < (compileCtrl b3 k' inner).2.nextBb :=
+        Nat.lt_of_lt_of_le (Nat.lt_succ_self b.nextBb) hext.1.1
       have ha := hagree midBb (Nat.le_refl _) (by
-        simp only [compileCtrl, allocVar, allocBb] at hext ⊢
-        simp only [b3, emitBlock] at hext; omega)
+        simpa [compileCtrl, allocVar, allocBb, b3, k', midVar, midBb] using hlt)
       have hkeep := hext.1.2.2 midBb (by simp [b3, emitBlock, midBb])
       simpa [compileCtrl, allocVar, allocBb, b3, k', emitBlock, setBlock, midBb] using ha.trans hkeep
     have hagreeInner : CfgAgreeRange (compileCtrl b3 k' inner).2.cfg finalCfg
         b3.nextBb (compileCtrl b3 k' inner).2.nextBb :=
       fun bb h1 h2 => by
         simpa [compileCtrl, allocVar, allocBb, b3, k'] using
-          hagree bb (by simp [b3, emitBlock] at h1; omega)
+          hagree bb (by simp [b3, emitBlock] at h1; grind)
             (by simpa [compileCtrl, allocVar, allocBb, b3, k'] using h2)
     have hk' : ContSlotsValid srcBound b3.nextVar k' := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      exact ⟨by simp [b3, emitBlock]; omega,
-             by simp [k', midVar]; omega,
+      exact ⟨by simp [b3, emitBlock]; grind,
+             by simp [k', midVar]; grind,
              by simp [k', midVar, b3, emitBlock],
-             h4, by simp [b3, emitBlock]; omega,
-             h6, by simp [b3, emitBlock]; omega⟩
-    have hres := compileCtrl_sim hb hk' hagreeInner P
+             h4, by simp [b3, emitBlock]; grind,
+             h6, by simp [b3, emitBlock]; grind⟩
+    have hres := compileCtrl_sim (e := inner) hb hk' hagreeInner P
       (fun s1 v env1 hev hEnvEq hMid => by
         let env2 := updEnv env1 k.okDst (evalIntCast ty v)
         have hEnv2 : ∀ x < b.nextVar, x ≠ k.okDst → env2 x = s1.env x := fun x hx hne => by
-          have hnm : x ≠ midVar := by simp [midVar]; omega
-          simp [env2, updEnv, hne, hEnvEq x (by simp [b3, emitBlock]; omega) hnm]
+          have hnm : x ≠ midVar := by simp [midVar]; grind
+          simp [env2, updEnv, hne, hEnvEq x (by simp [b3, emitBlock]; grind) hnm]
         have hVal2 : env2 k.okDst = evalIntCast ty v := by simp [env2, updEnv]
-        obtain ⟨f, hne, hp⟩ := hok s1 (evalIntCast ty v) env2 (by simp [evalCtrl, hev]) hEnv2 hVal2
+        obtain ⟨f, hne, hp⟩ := hok s1 (evalIntCast ty v) env2 (by simp only [evalCtrl]; rw [hev]) hEnv2 hVal2
         refine ⟨f + 1, ?_, ?_⟩
-        · simp [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hMid, env2, hne]
+        · simpa [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hMid, env2] using hne
         · simpa [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hMid, env2] using hp)
       (fun s1 err env1 hev hEnvEq hErr =>
-        herr s1 err env1 (by simp [evalCtrl, hev])
-          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; omega) hne) hErr)
+        herr s1 err env1 (by simp only [evalCtrl]; rw [hev])
+          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; grind) hne) hErr)
       (fun s1 err env1 hev hEnvEq hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hev])
-          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; omega) hne) hRet)
-      (fun s1 env1 hev => htrap s1 env1 (by simp [evalCtrl, hev]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hev])
+          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; grind) hne) hRet)
+      (fun s1 env1 hev => htrap s1 env1 (by simp only [evalCtrl]; rw [hev]))
     simpa [compileCtrl, allocVar, allocBb, b3, k', midVar, midBb] using hres
   | load addr =>
     let aVar := b.nextVar
@@ -1769,49 +1771,50 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     have hext := compileCtrl_extends b3 k' addr
     have hmidBlk : finalCfg midBb =
         some { instrs := [.assignLoad k.okDst (.var aVar)], term := .jump k.okBb } := by
+      have hlt : midBb < (compileCtrl b3 k' addr).2.nextBb :=
+        Nat.lt_of_lt_of_le (Nat.lt_succ_self b.nextBb) hext.1.1
       have ha := hagree midBb (Nat.le_refl _) (by
-        simp only [compileCtrl, allocVar, allocBb] at hext ⊢
-        simp only [b3, emitBlock] at hext; omega)
+        simpa [compileCtrl, allocVar, allocBb, b3, k', aVar, midBb] using hlt)
       have hkeep := hext.1.2.2 midBb (by simp [b3, emitBlock, midBb])
       simpa [compileCtrl, allocVar, allocBb, b3, k', emitBlock, setBlock, midBb] using ha.trans hkeep
     have hagreeAddr : CfgAgreeRange (compileCtrl b3 k' addr).2.cfg finalCfg
         b3.nextBb (compileCtrl b3 k' addr).2.nextBb :=
       fun bb h1 h2 => by
         simpa [compileCtrl, allocVar, allocBb, b3, k'] using
-          hagree bb (by simp [b3, emitBlock] at h1; omega)
+          hagree bb (by simp [b3, emitBlock] at h1; grind)
             (by simpa [compileCtrl, allocVar, allocBb, b3, k'] using h2)
     have hk' : ContSlotsValid srcBound b3.nextVar k' := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      exact ⟨by simp [b3, emitBlock]; omega,
-             by simp [k', aVar]; omega,
+      exact ⟨by simp [b3, emitBlock]; grind,
+             by simp [k', aVar]; grind,
              by simp [k', aVar, b3, emitBlock],
-             h4, by simp [b3, emitBlock]; omega,
-             h6, by simp [b3, emitBlock]; omega⟩
-    have hres := compileCtrl_sim hb hk' hagreeAddr P
+             h4, by simp [b3, emitBlock]; grind,
+             h6, by simp [b3, emitBlock]; grind⟩
+    have hres := compileCtrl_sim (e := addr) hb hk' hagreeAddr P
       (fun s1 av env1 hev hEnvEq hA => by
         by_cases hlt : av.toNat < s1.memCap
         · let v := s1.mem av.toNat
           let env2 := updEnv env1 k.okDst v
           have hEnv2 : ∀ x < b.nextVar, x ≠ k.okDst → env2 x = s1.env x := fun x hx hne => by
-            have hna : x ≠ aVar := by simp [aVar]; omega
-            simp [env2, updEnv, hne, hEnvEq x (by simp [b3, emitBlock]; omega) hna]
+            have hna : x ≠ aVar := by simp [aVar]; grind
+            simp [env2, updEnv, hne, hEnvEq x (by simp [b3, emitBlock]; grind) hna]
           have hVal2 : env2 k.okDst = v := by simp [env2, updEnv]
           obtain ⟨f, hne, hp⟩ := hok { s1 with trace := s1.trace ++ [.load av.toNat v] } v env2
-            (by simp [evalCtrl, hev, hlt, v]) hEnv2 hVal2
+            (by simp only [evalCtrl]; rw [hev]; simp [hlt, v]) hEnv2 hVal2
           refine ⟨f + 1, ?_, ?_⟩
-          · simp [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hA, hlt, v, env2, hne]
+          · simpa [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hA, hlt, v, env2] using hne
           · simpa [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hA, hlt, v, env2] using hp
-        · have hp := htrap s1 env1 (by simp [evalCtrl, hev, hlt])
+        · have hp := htrap s1 env1 (by simp only [evalCtrl]; rw [hev]; simp [hlt])
           refine ⟨1, ?_, ?_⟩
           · simp [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hA, hlt]
           · simpa [k', execHirCfg, hmidBlk, execHirInstrs, execHirInstr, evalPureExpr, hA, hlt] using hp)
       (fun s1 err env1 hev hEnvEq hErr =>
-        herr s1 err env1 (by simp [evalCtrl, hev])
-          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; omega) hne) hErr)
+        herr s1 err env1 (by simp only [evalCtrl]; rw [hev])
+          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; grind) hne) hErr)
       (fun s1 err env1 hev hEnvEq hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hev])
-          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; omega) hne) hRet)
-      (fun s1 env1 hev => htrap s1 env1 (by simp [evalCtrl, hev]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hev])
+          (fun x hx hne => hEnvEq x (by simp [b3, emitBlock]; grind) hne) hRet)
+      (fun s1 env1 hev => htrap s1 env1 (by simp only [evalCtrl]; rw [hev]))
     simpa [compileCtrl, allocVar, allocBb, b3, k', aVar, midBb] using hres
   | store addr val =>
     let aVar := b.nextVar
@@ -1825,49 +1828,52 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     let b5 := (compileCtrl b4 kv val).2
     let ka : CfgCont := { k with okBb := valEntry, okDst := aVar }
     have hextA := compileCtrl_extends b5 ka addr
+    have hvnb : b.nextBb + 1 ≤ b5.nextBb := hextV.1.1
+    have hvnv : b.nextVar + 2 ≤ b5.nextVar := hextV.1.2.1
+    have hanb : b5.nextBb ≤ (compileCtrl b5 ka addr).2.nextBb := hextA.1.1
+    have hanv : b5.nextVar ≤ (compileCtrl b5 ka addr).2.nextVar := hextA.1.2.1
     have hstoreBlk : finalCfg storeBb =
         some { instrs := [.assignStore k.okDst (.var aVar) (.var vVar)], term := .jump k.okBb } := by
+      have hlt : storeBb < (compileCtrl b5 ka addr).2.nextBb := by grind
       have ha := hagree storeBb (Nat.le_refl _) (by
-        simp only [compileCtrl, allocVar, allocBb] at hextV hextA ⊢
-        simp only [b4, emitBlock] at hextV; omega)
-      have h5 := hextA.1.2.2 storeBb (by simp [b4, emitBlock, storeBb] at hextV ⊢; omega)
+        simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry, aVar, vVar, storeBb] using hlt)
+      have h5 := hextA.1.2.2 storeBb (by grind)
       have h4 := hextV.1.2.2 storeBb (by simp [b4, emitBlock, storeBb])
       simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry, emitBlock, setBlock, storeBb]
         using ha.trans (h5.trans h4)
     have hagreeV : CfgAgreeRange b5.cfg finalCfg b4.nextBb b5.nextBb :=
       fun bb h1 h2 => by
-        have ha := hagree bb (by simp [b4, emitBlock] at h1; omega)
-          (by simp only [compileCtrl, allocVar, allocBb] at hextA ⊢; omega)
+        have h1' : b.nextBb + 1 ≤ bb := by simpa [b4, emitBlock] using h1
+        have ha := hagree bb (by grind) (by
+          simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry, aVar, vVar, storeBb] using
+            Nat.lt_of_lt_of_le h2 hanb)
         have h5 := hextA.1.2.2 bb h2
         simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry] using ha.trans h5
     have hagreeA : CfgAgreeRange (compileCtrl b5 ka addr).2.cfg finalCfg
         b5.nextBb (compileCtrl b5 ka addr).2.nextBb :=
       fun bb h1 h2 => by
         simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry] using
-          hagree bb (by simp [b4, emitBlock] at hextV ⊢; omega)
+          hagree bb (by grind)
             (by simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry] using h2)
     have hka : ContSlotsValid srcBound b5.nextVar ka := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      have hb4v : b4.nextVar = b.nextVar + 2 := rfl
-      have hvle := hextV.1.2.1
-      exact ⟨by omega, by simp [ka, aVar]; omega, by simp [ka, aVar]; omega,
-             h4, by omega, h6, by omega⟩
+      exact ⟨by grind, by simp [ka, aVar]; grind, by simp [ka, aVar]; grind,
+             h4, by grind, h6, by grind⟩
     have hkv : ContSlotsValid srcBound b4.nextVar kv := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      exact ⟨by simp [b4, emitBlock]; omega,
-             by simp [kv, vVar]; omega,
+      exact ⟨by simp [b4, emitBlock]; grind,
+             by simp [kv, vVar]; grind,
              by simp [kv, vVar, b4, emitBlock],
-             h4, by simp [b4, emitBlock]; omega,
-             h6, by simp [b4, emitBlock]; omega⟩
-    have hres := compileCtrl_sim hb.1 hka hagreeA P
+             h4, by simp [b4, emitBlock]; grind,
+             h6, by simp [b4, emitBlock]; grind⟩
+    have hres := compileCtrl_sim (e := addr) hb.1 hka hagreeA P
       (fun s1 av env1 hevA hEnv1 hA => by
         have hSub : ∀ x < srcBound, env1 x = s1.env x := fun x hx =>
-          hEnv1 x (by have := hextV.1.2.1; simp [b4, emitBlock] at this; omega)
-            (by simp [ka, aVar]; omega)
+          hEnv1 x (by grind) (by simp [ka, aVar]; grind)
         have hcong := evalCtrl_congr_env hb.2
           (s1 := { s1 with env := env1 }) (s2 := s1) ⟨rfl, rfl, rfl, rfl⟩
           (fun x hx => hSub x hx)
-        have hvalSim := compileCtrl_sim (st := { s1 with env := env1 }) hb.2 hkv hagreeV P
+        have hvalSim := compileCtrl_sim (e := val) (st := { s1 with env := env1 }) hb.2 hkv hagreeV P
           (fun s2' vv env2 hevV' hEnv2 hV => by
             cases hsrcV : evalCtrl s1 val with
             | trap s2 => rw [hevV', hsrcV] at hcong; cases hcong
@@ -1881,35 +1887,32 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               rw [hevV'] at hps'; rw [hsrcV] at hps
               have hA2 : env2 aVar = av := by
                 have h := hEnv2 aVar (by simp [b4, emitBlock, aVar]) (by simp [kv, aVar, vVar])
-                rw [h, hps'.1, hA]
+                rw [h, hps'.1]; exact hA
               have hEqS2 : ∀ x < b.nextVar, x ≠ k.okDst → updEnv env2 k.okDst vv x = s2.env x := by
                 intro x hx hne
-                have hna : x ≠ vVar := by simp [vVar]; omega
-                have h2 := hEnv2 x (by simp [b4, emitBlock]; omega) hna
-                have h1 := hEnv1 x (by have := hextV.1.2.1; simp [b4, emitBlock] at this; omega)
-                  (by simp [ka, aVar]; omega)
+                have hna : x ≠ vVar := by simp [vVar]; grind
+                have h2 := hEnv2 x (by simp [b4, emitBlock]; grind) hna
+                have h1 := hEnv1 x (by grind) (by simp [ka, aVar]; grind)
                 simp [updEnv, hne, h2, hps'.1, h1, hps.1]
               by_cases hlt : av.toNat < s2.memCap
               · have hlt' : av.toNat < s2'.memCap := by rwa [hcv]
                 let sOut : CtrlState := { s2 with mem := writeWord s2.mem av.toNat vv, trace := s2.trace ++ [.store av.toNat vv] }
                 obtain ⟨f, hne, hp⟩ := hok sOut vv (updEnv env2 k.okDst vv)
-                  (by simp [evalCtrl, hevA, hsrcV, hlt, sOut]) hEqS2 (by simp [updEnv])
+                  (by simp only [evalCtrl]; rw [hevA]; dsimp only; rw [hsrcV]; simp [hlt, sOut]) hEqS2 (by simp [updEnv])
                 refine ⟨f + 1, ?_, ?_⟩
-                · have hstEq : ({ s2' with env := updEnv env2 k.okDst vv, mem := writeWord s2'.mem av.toNat vv,
-                    trace := s2'.trace ++ [.store av.toNat vv] } : CtrlState) = { sOut with env := updEnv env2 k.okDst vv } := by
+                · have hstEq : ({ s2' with env := updEnv env2 k.okDst vv, mem := writeWord s2'.mem av.toNat vv, trace := s2'.trace ++ [.store av.toNat vv] } : CtrlState) = { sOut with env := updEnv env2 k.okDst vv } := by
                     cases s2'; cases s2; simp only [sOut] at hmv hcv hlv htv ⊢; simp [hmv, hcv, hlv, htv]
-                  simp [execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hV, hlt', hstEq, hne]
-                · have hstEq : ({ s2' with env := updEnv env2 k.okDst vv, mem := writeWord s2'.mem av.toNat vv,
-                    trace := s2'.trace ++ [.store av.toNat vv] } : CtrlState) = { sOut with env := updEnv env2 k.okDst vv } := by
+                  simpa [kv, execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hV, hlt', hstEq] using hne
+                · have hstEq : ({ s2' with env := updEnv env2 k.okDst vv, mem := writeWord s2'.mem av.toNat vv, trace := s2'.trace ++ [.store av.toNat vv] } : CtrlState) = { sOut with env := updEnv env2 k.okDst vv } := by
                     cases s2'; cases s2; simp only [sOut] at hmv hcv hlv htv ⊢; simp [hmv, hcv, hlv, htv]
-                  simpa [execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hV, hlt', hstEq] using hp
+                  simpa [kv, execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hV, hlt', hstEq] using hp
               · have hlt' : ¬ av.toNat < s2'.memCap := by rwa [hcv]
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmv hcv hlv htv ⊢; simp [hmv, hcv, hlv, htv]
-                have hp := htrap s2 env2 (by simp [evalCtrl, hevA, hsrcV, hlt])
+                have hp := htrap s2 env2 (by simp only [evalCtrl]; rw [hevA]; dsimp only; rw [hsrcV]; simp [hlt])
                 refine ⟨1, ?_, ?_⟩
-                · simp [execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hV, hlt']
-                · simpa [execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hV, hlt', hstEq] using hp)
+                · simp [kv, execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hlt']
+                · simpa [kv, execHirCfg, hstoreBlk, execHirInstrs, execHirInstr, evalPureExpr, hA2, hlt', hstEq] using hp)
           (fun s2' err env2 hevV' hEnv2 hErr => by
             cases hsrcV : evalCtrl s1 val with
             | trap s2 => rw [hevV', hsrcV] at hcong; cases hcong
@@ -1922,13 +1925,12 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               have hps := evalCtrl_preserves_env_and_live s1 val
               rw [hevV'] at hps'; rw [hsrcV] at hps
               have hEq : ∀ x < b.nextVar, x ≠ k.errDst → env2 x = s2.env x := fun x hx hne => by
-                have h2 := hEnv2 x (by simp [b4, emitBlock]; omega) hne
-                have h1 := hEnv1 x (by have := hextV.1.2.1; simp [b4, emitBlock] at this; omega)
-                  (by simp [ka, aVar]; omega)
-                rw [h2, hps'.1, h1, hps.1]
+                have h2 := hEnv2 x (by simp [b4, emitBlock]; grind) hne
+                have h1 := hEnv1 x (by grind) (by simp [ka, aVar]; grind)
+                rw [h2, hps'.1]; dsimp only; rw [h1, hps.1]
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hmv hcv hlv htv ⊢; simp [hmv, hcv, hlv, htv]
-              simpa [hstEq] using herr s2 err env2 (by simp [evalCtrl, hevA, hsrcV]) hEq hErr)
+              simpa [hstEq] using herr s2 err env2 (by simp only [evalCtrl]; rw [hevA]; dsimp only; rw [hsrcV]) hEq hErr)
           (fun s2' err env2 hevV' hEnv2 hRet => by
             cases hsrcV : evalCtrl s1 val with
             | trap s2 => rw [hevV', hsrcV] at hcong; cases hcong
@@ -1941,13 +1943,12 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               have hps := evalCtrl_preserves_env_and_live s1 val
               rw [hevV'] at hps'; rw [hsrcV] at hps
               have hEq : ∀ x < b.nextVar, x ≠ k.retDst → env2 x = s2.env x := fun x hx hne => by
-                have h2 := hEnv2 x (by simp [b4, emitBlock]; omega) hne
-                have h1 := hEnv1 x (by have := hextV.1.2.1; simp [b4, emitBlock] at this; omega)
-                  (by simp [ka, aVar]; omega)
-                rw [h2, hps'.1, h1, hps.1]
+                have h2 := hEnv2 x (by simp [b4, emitBlock]; grind) hne
+                have h1 := hEnv1 x (by grind) (by simp [ka, aVar]; grind)
+                rw [h2, hps'.1]; dsimp only; rw [h1, hps.1]
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hmv hcv hlv htv ⊢; simp [hmv, hcv, hlv, htv]
-              simpa [hstEq] using hret s2 err env2 (by simp [evalCtrl, hevA, hsrcV]) hEq hRet)
+              simpa [hstEq] using hret s2 err env2 (by simp only [evalCtrl]; rw [hevA]; dsimp only; rw [hsrcV]) hEq hRet)
           (fun s2' env2 hevV' => by
             cases hsrcV : evalCtrl s1 val with
             | okVal s2 _ => rw [hevV', hsrcV] at hcong; cases hcong
@@ -1958,15 +1959,15 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               rcases hcong with ⟨hmv, hcv, hlv, htv⟩
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hmv hcv hlv htv ⊢; simp [hmv, hcv, hlv, htv]
-              simpa [hstEq] using htrap s2 env2 (by simp [evalCtrl, hevA, hsrcV]))
+              simpa [hstEq] using htrap s2 env2 (by simp only [evalCtrl]; rw [hevA]; dsimp only; rw [hsrcV]))
         simpa [ka] using hvalSim)
       (fun s1 err env1 hevA hEnv1 hErr =>
-        herr s1 err env1 (by simp [evalCtrl, hevA])
-          (fun x hx hne => hEnv1 x (by have := hextV.1.2.1; simp [b4, emitBlock] at this; omega) hne) hErr)
+        herr s1 err env1 (by simp only [evalCtrl]; rw [hevA])
+          (fun x hx hne => hEnv1 x (by grind) hne) hErr)
       (fun s1 err env1 hevA hEnv1 hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hevA])
-          (fun x hx hne => hEnv1 x (by have := hextV.1.2.1; simp [b4, emitBlock] at this; omega) hne) hRet)
-      (fun s1 env1 hevA => htrap s1 env1 (by simp [evalCtrl, hevA]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hevA])
+          (fun x hx hne => hEnv1 x (by grind) hne) hRet)
+      (fun s1 env1 hevA => htrap s1 env1 (by simp only [evalCtrl]; rw [hevA]))
     simpa [compileCtrl, allocVar, allocBb, b4, kv, ka, b5, valEntry, aVar, vVar, storeBb] using hres
   | failErr err =>
     have hblk : finalCfg b.nextBb = some { instrs := [.assignPure k.errDst err], term := .jump k.errBb } := by
@@ -1975,10 +1976,9 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     let env' := updEnv st.env k.errDst (evalPureExpr st.env err)
     have hagreeEnv : ∀ x < b.nextVar, x ≠ k.errDst → env' x = st.env x := fun x _ hne => by
       simp [env', updEnv, hne]
-    obtain ⟨f, hne, hp⟩ := herr st (evalPureExpr st.env err) env' rfl hagreeEnv (by simp [env', updEnv])
+    obtain ⟨f, hne, hp⟩ := herr st (evalPureExpr st.env err) env' (by simp [evalCtrl]) hagreeEnv (by simp [env', updEnv])
     refine ⟨f + 1, ?_, ?_⟩
-    · simp only [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, hne,
-        ne_eq, not_false_eq_true]
+    · simpa [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, env'] using hne
     · simpa [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, env'] using hp
   | «scoped» resId body =>
     let cleanOk := b.nextBb
@@ -1991,122 +1991,121 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     let b7 := emitBlock b6 cleanRet { instrs := [.dropRes resId], term := .jump k.retBb }
     let kb : CfgCont := { k with okBb := cleanOk, errBb := cleanErr, retBb := cleanRet }
     have hextB := compileCtrl_extends b7 kb body
+    have hnbB : b.nextBb + 4 ≤ (compileCtrl b7 kb body).2.nextBb := hextB.1.1
     have hEndLt : (compileCtrl b7 kb body).2.nextBb = (compileCtrl b k (.scoped resId body)).2.nextBb := rfl
     have hEntryBlk : finalCfg entry = some { instrs := [.acquireRes resId], term := .jump (compileCtrl b7 kb body).1 } := by
-      have hlt : entry < (compileCtrl b7 kb body).2.nextBb := by
-        have := hextB.1.1; simp [b7, b6, b5, b4, emitBlock] at this; omega
-      have ha := hagree entry (by simp [entry]; omega) (by rw [← hEndLt]; exact hlt)
+      have ha := hagree entry (by simp [entry]) (by rw [← hEndLt]; grind)
       simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, entry] using ha
     have hCleanOkBlk : finalCfg cleanOk = some { instrs := [.dropRes resId], term := .jump k.okBb } := by
-      have ha := hagree cleanOk (by simp [cleanOk]) (by
-        have := hextB.1.1; simp [b7, b6, b5, b4, emitBlock] at this; rw [← hEndLt]; omega)
+      have ha := hagree cleanOk (by simp [cleanOk]) (by rw [← hEndLt]; grind)
       have hkB := hextB.1.2.2 cleanOk (by simp [b7, b6, b5, b4, emitBlock, cleanOk])
-      simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, cleanOk, cleanErr, cleanRet, entry]
-        using ha.trans hkB
+      have hset : b7.cfg cleanOk = some { instrs := [.dropRes resId], term := .jump k.okBb } := by
+        simp [b7, b6, b5, b4, emitBlock, setBlock, cleanOk, cleanErr, cleanRet]
+      exact (show finalCfg cleanOk = (compileCtrl b7 kb body).2.cfg cleanOk by
+        simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, cleanOk, cleanErr, cleanRet, entry, Nat.add_assoc] using ha).trans (hkB.trans hset)
     have hCleanErrBlk : finalCfg cleanErr = some { instrs := [.dropRes resId], term := .jump k.errBb } := by
-      have ha := hagree cleanErr (by simp [cleanErr]) (by
-        have := hextB.1.1; simp [b7, b6, b5, b4, emitBlock] at this; rw [← hEndLt]; omega)
+      have ha := hagree cleanErr (by simp [cleanErr]) (by rw [← hEndLt]; grind)
       have hkB := hextB.1.2.2 cleanErr (by simp [b7, b6, b5, b4, emitBlock, cleanErr])
-      simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, cleanOk, cleanErr, cleanRet, entry]
-        using ha.trans hkB
+      have hset : b7.cfg cleanErr = some { instrs := [.dropRes resId], term := .jump k.errBb } := by
+        simp [b7, b6, b5, b4, emitBlock, setBlock, cleanOk, cleanErr, cleanRet]
+      exact (show finalCfg cleanErr = (compileCtrl b7 kb body).2.cfg cleanErr by
+        simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, cleanOk, cleanErr, cleanRet, entry, Nat.add_assoc] using ha).trans (hkB.trans hset)
     have hCleanRetBlk : finalCfg cleanRet = some { instrs := [.dropRes resId], term := .jump k.retBb } := by
-      have ha := hagree cleanRet (by simp [cleanRet]) (by
-        have := hextB.1.1; simp [b7, b6, b5, b4, emitBlock] at this; rw [← hEndLt]; omega)
+      have ha := hagree cleanRet (by simp [cleanRet]) (by rw [← hEndLt]; grind)
       have hkB := hextB.1.2.2 cleanRet (by simp [b7, b6, b5, b4, emitBlock, cleanRet])
-      simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, cleanOk, cleanErr, cleanRet, entry]
-        using ha.trans hkB
+      have hset : b7.cfg cleanRet = some { instrs := [.dropRes resId], term := .jump k.retBb } := by
+        simp [b7, b6, b5, b4, emitBlock, setBlock, cleanOk, cleanErr, cleanRet]
+      exact (show finalCfg cleanRet = (compileCtrl b7 kb body).2.cfg cleanRet by
+        simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, cleanOk, cleanErr, cleanRet, entry, Nat.add_assoc] using ha).trans (hkB.trans hset)
     have hagreeB : CfgAgreeRange (compileCtrl b7 kb body).2.cfg finalCfg
         b7.nextBb (compileCtrl b7 kb body).2.nextBb :=
       fun bb h1 h2 => by
-        have hneE : bb ≠ entry := by simp [b7, b6, b5, b4, emitBlock] at h1; omega
-        have ha := hagree bb (by simp [b7, b6, b5, b4, emitBlock] at h1; omega)
-          (by rw [← hEndLt]; exact h2)
+        have h1' : b.nextBb + 4 ≤ bb := by simpa [b7, b6, b5, b4, emitBlock] using h1
+        have hneE : bb ≠ entry := by grind
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; exact h2)
         simpa [compileCtrl, allocBb, b7, b6, b5, b4, kb, emitBlock, setBlock, entry, hneE] using ha
     have hkb : ContSlotsValid srcBound b7.nextVar kb := hk
+    have dropNone : ∀ (s1 : CtrlState) (env1 : ExprEnv),
+        dropResState s1 resId = none → dropResState { s1 with env := env1 } resId = none := by
+      intro s1 env1 hd
+      unfold dropResState at hd ⊢
+      cases hl : s1.liveResources with
+      | nil => rfl
+      | cons top rest =>
+        simp [hl] at hd ⊢
+        intro heq; exact absurd heq (by grind)
+    have dropSome : ∀ (s1 s2 : CtrlState) (env1 : ExprEnv),
+        dropResState s1 resId = some s2 →
+        s2.env = s1.env ∧ dropResState { s1 with env := env1 } resId = some { s2 with env := env1 } := by
+      intro s1 s2 env1 hd
+      unfold dropResState at hd ⊢
+      cases hl : s1.liveResources with
+      | nil => simp [hl] at hd
+      | cons top rest =>
+        simp [hl] at hd ⊢
+        by_cases heq : top = resId
+        · subst heq; simp at hd ⊢; rw [← hd]; simp
+        · simp [heq] at hd
     cases haq : acquireResState st resId with
     | none =>
-      have hp := htrap st st.env (by simp [evalCtrl, haq])
+      have hp := htrap st st.env (by simp only [evalCtrl]; rw [haq])
       refine ⟨1, ?_, ?_⟩
       · simp [compileCtrl, allocBb, entry, execHirCfg, hEntryBlk, execHirInstrs, execHirInstr, haq]
       · simpa [compileCtrl, allocBb, entry, execHirCfg, hEntryBlk, execHirInstrs, execHirInstr, haq] using hp
     | some s0 =>
-      have hres := compileCtrl_sim (st := s0) hb hkb hagreeB P
+      have hres := compileCtrl_sim (e := body) (st := s0) hb hkb hagreeB P
         (fun s1 v env1 hev hEnv1 hOk => by
           cases hd : dropResState s1 resId with
           | none =>
-            have hp := htrap s1 env1 (by simp [evalCtrl, haq, hev, exitScopeOutcome, hd])
+            have hp := htrap s1 env1 (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome, hd])
+            have hd' := dropNone s1 env1 hd
             refine ⟨1, ?_, ?_⟩
-            · have hd' : dropResState { s1 with env := env1 } resId = none := by
-                unfold dropResState at hd ⊢; simpa using hd
-              simp [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd']
-            · have hd' : dropResState { s1 with env := env1 } resId = none := by
-                unfold dropResState at hd ⊢; simpa using hd
-              simpa [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd'] using hp
+            · simp [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd']
+            · simpa [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd'] using hp
           | some s2 =>
-            have hdEq : s2.env = s1.env := by
-              unfold dropResState at hd; cases s1.liveResources <;> simp_all
-              split at hd <;> simp_all; cases hd; rfl
-            have hd' : dropResState { s1 with env := env1 } resId = some { s2 with env := env1 } := by
-              unfold dropResState at hd ⊢; cases hl : s1.liveResources <;> simp [hl] at hd ⊢
-              split at hd <;> simp_all; cases hd; rfl
+            obtain ⟨hdEq, hd'⟩ := dropSome s1 s2 env1 hd
             obtain ⟨f, hne, hp⟩ := hok s2 v env1
-              (by simp [evalCtrl, haq, hev, exitScopeOutcome, hd])
+              (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome, hd])
               (fun x hx hno => by rw [hdEq]; exact hEnv1 x hx hno) hOk
             refine ⟨f + 1, ?_, ?_⟩
-            · simp [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd', hne]
+            · simpa [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd'] using hne
             · simpa [kb, execHirCfg, hCleanOkBlk, execHirInstrs, execHirInstr, hd'] using hp)
         (fun s1 err env1 hev hEnv1 hErr => by
           cases hd : dropResState s1 resId with
           | none =>
-            have hp := htrap s1 env1 (by simp [evalCtrl, haq, hev, exitScopeOutcome, hd])
+            have hp := htrap s1 env1 (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome, hd])
+            have hd' := dropNone s1 env1 hd
             refine ⟨1, ?_, ?_⟩
-            · have hd' : dropResState { s1 with env := env1 } resId = none := by
-                unfold dropResState at hd ⊢; simpa using hd
-              simp [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd']
-            · have hd' : dropResState { s1 with env := env1 } resId = none := by
-                unfold dropResState at hd ⊢; simpa using hd
-              simpa [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd'] using hp
+            · simp [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd']
+            · simpa [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd'] using hp
           | some s2 =>
-            have hdEq : s2.env = s1.env := by
-              unfold dropResState at hd; cases s1.liveResources <;> simp_all
-              split at hd <;> simp_all; cases hd; rfl
-            have hd' : dropResState { s1 with env := env1 } resId = some { s2 with env := env1 } := by
-              unfold dropResState at hd ⊢; cases hl : s1.liveResources <;> simp [hl] at hd ⊢
-              split at hd <;> simp_all; cases hd; rfl
+            obtain ⟨hdEq, hd'⟩ := dropSome s1 s2 env1 hd
             obtain ⟨f, hne, hp⟩ := herr s2 err env1
-              (by simp [evalCtrl, haq, hev, exitScopeOutcome, hd])
+              (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome, hd])
               (fun x hx hno => by rw [hdEq]; exact hEnv1 x hx hno) hErr
             refine ⟨f + 1, ?_, ?_⟩
-            · simp [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd', hne]
+            · simpa [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd'] using hne
             · simpa [kb, execHirCfg, hCleanErrBlk, execHirInstrs, execHirInstr, hd'] using hp)
         (fun s1 err env1 hev hEnv1 hRet => by
           cases hd : dropResState s1 resId with
           | none =>
-            have hp := htrap s1 env1 (by simp [evalCtrl, haq, hev, exitScopeOutcome, hd])
+            have hp := htrap s1 env1 (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome, hd])
+            have hd' := dropNone s1 env1 hd
             refine ⟨1, ?_, ?_⟩
-            · have hd' : dropResState { s1 with env := env1 } resId = none := by
-                unfold dropResState at hd ⊢; simpa using hd
-              simp [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd']
-            · have hd' : dropResState { s1 with env := env1 } resId = none := by
-                unfold dropResState at hd ⊢; simpa using hd
-              simpa [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd'] using hp
+            · simp [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd']
+            · simpa [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd'] using hp
           | some s2 =>
-            have hdEq : s2.env = s1.env := by
-              unfold dropResState at hd; cases s1.liveResources <;> simp_all
-              split at hd <;> simp_all; cases hd; rfl
-            have hd' : dropResState { s1 with env := env1 } resId = some { s2 with env := env1 } := by
-              unfold dropResState at hd ⊢; cases hl : s1.liveResources <;> simp [hl] at hd ⊢
-              split at hd <;> simp_all; cases hd; rfl
+            obtain ⟨hdEq, hd'⟩ := dropSome s1 s2 env1 hd
             obtain ⟨f, hne, hp⟩ := hret s2 err env1
-              (by simp [evalCtrl, haq, hev, exitScopeOutcome, hd])
+              (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome, hd])
               (fun x hx hno => by rw [hdEq]; exact hEnv1 x hx hno) hRet
             refine ⟨f + 1, ?_, ?_⟩
-            · simp [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd', hne]
+            · simpa [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd'] using hne
             · simpa [kb, execHirCfg, hCleanRetBlk, execHirInstrs, execHirInstr, hd'] using hp)
-        (fun s1 env1 hev => htrap s1 env1 (by simp [evalCtrl, haq, hev, exitScopeOutcome]))
+        (fun s1 env1 hev => htrap s1 env1 (by simp only [evalCtrl]; rw [haq]; dsimp only; rw [hev]; simp [exitScopeOutcome]))
       obtain ⟨f, hne, hp⟩ := hres
       refine ⟨f + 1, ?_, ?_⟩
-      · simp [compileCtrl, allocBb, entry, execHirCfg, hEntryBlk, execHirInstrs, execHirInstr, haq, hne]
+      · simpa [compileCtrl, allocBb, entry, execHirCfg, hEntryBlk, execHirInstrs, execHirInstr, haq] using hne
       · simpa [compileCtrl, allocBb, entry, execHirCfg, hEntryBlk, execHirInstrs, execHirInstr, haq] using hp
   | ifExpr c t fBr =>
     let cVar := b.nextVar
@@ -2115,67 +2114,71 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     have hextT := compileCtrl_extends b2 k t
     let tEntry := (compileCtrl b2 k t).1
     let b3 := (compileCtrl b2 k t).2
+    have htbb : b2.nextBb ≤ b3.nextBb := hextT.1.1
+    have htv : b2.nextVar ≤ b3.nextVar := hextT.1.2.1
     have hextF := compileCtrl_extends b3 k fBr
     let fEntry := (compileCtrl b3 k fBr).1
     let b4 := (compileCtrl b3 k fBr).2
+    have hfbb : b3.nextBb ≤ b4.nextBb := hextF.1.1
+    have hfv : b3.nextVar ≤ b4.nextVar := hextF.1.2.1
     let b5 := emitBlock b4 branchBb { instrs := [], term := .branchIf (.var cVar) tEntry fEntry }
     let kc : CfgCont := { k with okBb := branchBb, okDst := cVar }
     have hextC := compileCtrl_extends b5 kc c
+    have hcbb : b5.nextBb ≤ (compileCtrl b5 kc c).2.nextBb := hextC.1.1
+    have hcv : b5.nextVar ≤ (compileCtrl b5 kc c).2.nextVar := hextC.1.2.1
+    have hb5bb : b5.nextBb = b4.nextBb := rfl
+    have hb5v : b5.nextVar = b4.nextVar := rfl
+    have hEndLt : (compileCtrl b5 kc c).2.nextBb = (compileCtrl b k (.ifExpr c t fBr)).2.nextBb := by
+      rfl
     have hbrBlk : finalCfg branchBb = some { instrs := [], term := .branchIf (.var cVar) tEntry fEntry } := by
-      have ha := hagree branchBb (Nat.le_refl _) (by
-        simp only [compileCtrl, allocVar, allocBb] at hextT hextF hextC ⊢
-        simp only [b5, b2, emitBlock] at hextC ⊢; omega)
-      have hC := hextC.1.2.2 branchBb (by simp [b5, b2, emitBlock, branchBb] at hextT hextF ⊢; omega)
-      simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc, emitBlock, setBlock, branchBb]
-        using ha.trans hC
+      have ha := hagree branchBb (Nat.le_refl _) (by rw [← hEndLt]; grind)
+      have hC := hextC.1.2.2 branchBb (by grind)
+      have hset : b5.cfg branchBb = some { instrs := [], term := .branchIf (.var cVar) tEntry fEntry } := by
+        simp [b5, emitBlock, setBlock]
+      exact (show finalCfg branchBb = (compileCtrl b5 kc c).2.cfg branchBb by
+        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc] using ha).trans (hC.trans hset)
     have hagreeT : CfgAgreeRange b3.cfg finalCfg b2.nextBb b3.nextBb :=
       fun bb h1 h2 => by
-        have ha := hagree bb (by simp [b2] at h1; omega)
-          (by simp only [compileCtrl, allocVar, allocBb] at hextF hextC ⊢; simp [b5, emitBlock] at hextC ⊢; omega)
-        have hC := hextC.1.2.2 bb (by simp [b5, emitBlock]; have := hextF.1.1; omega)
-        have hne : bb ≠ branchBb := by simp [b2, branchBb] at h1; omega
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; grind)
+        have hC := hextC.1.2.2 bb (by grind)
+        have hne : bb ≠ branchBb := by grind
+        have h54 : b5.cfg bb = b4.cfg bb := by simp [b5, emitBlock, setBlock, hne]
         have hF := hextF.1.2.2 bb h2
-        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc, emitBlock, setBlock, hne, hF]
-          using ha.trans hC
+        exact (show finalCfg bb = (compileCtrl b5 kc c).2.cfg bb by
+          simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc] using ha).trans
+          (hC.trans (h54.trans hF))
     have hagreeF : CfgAgreeRange b4.cfg finalCfg b3.nextBb b4.nextBb :=
       fun bb h1 h2 => by
-        have ha := hagree bb (by simp [b2] at hextT ⊢; omega)
-          (by simp only [compileCtrl, allocVar, allocBb] at hextC ⊢; simp [b5, emitBlock] at hextC ⊢; omega)
-        have hC := hextC.1.2.2 bb (by simp [b5, emitBlock]; omega)
-        have hne : bb ≠ branchBb := by simp [b2, branchBb] at hextT ⊢; omega
-        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc, emitBlock, setBlock, hne]
-          using ha.trans hC
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; grind)
+        have hC := hextC.1.2.2 bb (by grind)
+        have hne : bb ≠ branchBb := by grind
+        have h54 : b5.cfg bb = b4.cfg bb := by simp [b5, emitBlock, setBlock, hne]
+        exact (show finalCfg bb = (compileCtrl b5 kc c).2.cfg bb by
+          simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc] using ha).trans
+          (hC.trans h54)
     have hagreeC : CfgAgreeRange (compileCtrl b5 kc c).2.cfg finalCfg
         b5.nextBb (compileCtrl b5 kc c).2.nextBb :=
       fun bb h1 h2 => by
-        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc] using
-          hagree bb (by simp [b5, b2, emitBlock] at hextT hextF ⊢; omega)
-            (by simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc] using h2)
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; exact h2)
+        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc] using ha
     have hkc : ContSlotsValid srcBound b5.nextVar kc := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      have : b.nextVar + 1 ≤ b5.nextVar := by
-        have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega
-      exact ⟨by omega, by simp [kc, cVar]; omega, by simp [kc, cVar]; omega,
-             h4, by omega, h6, by omega⟩
+      exact ⟨by grind, by simp [kc, cVar]; grind, by simp [kc, cVar]; grind,
+             h4, by grind, h6, by grind⟩
     have hkt : ContSlotsValid srcBound b2.nextVar k := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      exact ⟨by simp [b2]; omega, h2, by simp [b2]; omega, h4, by simp [b2]; omega, h6, by simp [b2]; omega⟩
+      exact ⟨by grind, h2, by grind, h4, by grind, h6, by grind⟩
     have hkf : ContSlotsValid srcBound b3.nextVar k := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      have : b2.nextVar ≤ b3.nextVar := hextT.1.2.1
-      exact ⟨by simp [b2] at *; omega, h2, by simp [b2] at *; omega,
-             h4, by simp [b2] at *; omega, h6, by simp [b2] at *; omega⟩
-    have hres := compileCtrl_sim hb.1 hkc hagreeC P
+      exact ⟨by grind, h2, by grind, h4, by grind, h6, by grind⟩
+    have hres := compileCtrl_sim (e := c) (st := st) hb.1 hkc hagreeC P
       (fun s1 cv env1 hevC hEnv1 hC => by
         have hSub : ∀ x < srcBound, env1 x = s1.env x := fun x hx =>
-          hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-            (by simp [kc, cVar]; omega)
-        have hp1 := evalCtrl_preserves_env_and_live s1 c
-        rw [hevC] at hp1
+          hEnv1 x (by rcases hk with ⟨h1, _⟩; grind) (by simp [kc, cVar]; rcases hk with ⟨h1, _⟩; grind)
         by_cases hc : (cv != 0#64) = true
         · have hcong := evalCtrl_congr_env hb.2.1
             (s1 := { s1 with env := env1 }) (s2 := s1) ⟨rfl, rfl, rfl, rfl⟩ hSub
-          have hsimT := compileCtrl_sim (st := { s1 with env := env1 }) hb.2.1 hkt hagreeT P
+          have hsimT := compileCtrl_sim (e := t) (st := { s1 with env := env1 }) hb.2.1 hkt hagreeT P
             (fun s2' v env2 hevT' hEnv2 hOk => by
               cases hsrcT : evalCtrl s1 t with
               | trap s2 => rw [hevT', hsrcT] at hcong; cases hcong
@@ -2189,10 +2192,10 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmt hct hlt htt ⊢; simp [hmt, hct, hlt, htt]
                 have hEq : ∀ x < b.nextVar, x ≠ k.okDst → env2 x = s2.env x := fun x hx hne => by
-                  rw [hEnv2 x (by simp [b2]; omega) hne, hp2'.1,
-                    hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                      (by simp [kc, cVar]; omega), hp2.1]
-                simpa [hstEq] using hok s2 v env2 (by simp [evalCtrl, hevC, hc, hsrcT]) hEq hOk)
+                  rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                  exact hEnv1 x (by grind) (by simp [kc, cVar]; grind)
+                simpa [hstEq] using hok s2 v env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_left hc]; exact hsrcT) hEq hOk)
             (fun s2' err env2 hevT' hEnv2 hErr => by
               cases hsrcT : evalCtrl s1 t with
               | trap s2 => rw [hevT', hsrcT] at hcong; cases hcong
@@ -2206,10 +2209,10 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmt hct hlt htt ⊢; simp [hmt, hct, hlt, htt]
                 have hEq : ∀ x < b.nextVar, x ≠ k.errDst → env2 x = s2.env x := fun x hx hne => by
-                  rw [hEnv2 x (by simp [b2]; omega) hne, hp2'.1,
-                    hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                      (by simp [kc, cVar]; omega), hp2.1]
-                simpa [hstEq] using herr s2 err env2 (by simp [evalCtrl, hevC, hc, hsrcT]) hEq hErr)
+                  rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                  exact hEnv1 x (by grind) (by simp [kc, cVar]; grind)
+                simpa [hstEq] using herr s2 err env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_left hc]; exact hsrcT) hEq hErr)
             (fun s2' err env2 hevT' hEnv2 hRet => by
               cases hsrcT : evalCtrl s1 t with
               | trap s2 => rw [hevT', hsrcT] at hcong; cases hcong
@@ -2223,10 +2226,10 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmt hct hlt htt ⊢; simp [hmt, hct, hlt, htt]
                 have hEq : ∀ x < b.nextVar, x ≠ k.retDst → env2 x = s2.env x := fun x hx hne => by
-                  rw [hEnv2 x (by simp [b2]; omega) hne, hp2'.1,
-                    hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                      (by simp [kc, cVar]; omega), hp2.1]
-                simpa [hstEq] using hret s2 err env2 (by simp [evalCtrl, hevC, hc, hsrcT]) hEq hRet)
+                  rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                  exact hEnv1 x (by grind) (by simp [kc, cVar]; grind)
+                simpa [hstEq] using hret s2 err env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_left hc]; exact hsrcT) hEq hRet)
             (fun s2' env2 hevT' => by
               cases hsrcT : evalCtrl s1 t with
               | okVal s2 _ => rw [hevT', hsrcT] at hcong; cases hcong
@@ -2236,14 +2239,15 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 rw [hevT', hsrcT] at hcong; rcases hcong with ⟨hmt, hct, hlt, htt⟩
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmt hct hlt htt ⊢; simp [hmt, hct, hlt, htt]
-                simpa [hstEq] using htrap s2 env2 (by simp [evalCtrl, hevC, hc, hsrcT]))
+                simpa [hstEq] using htrap s2 env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_left hc]; exact hsrcT))
           obtain ⟨f, hne, hp⟩ := hsimT
           refine ⟨f + 1, ?_, ?_⟩
-          · simp [kc, execHirCfg, hbrBlk, execHirInstrs, evalPureExpr, hC, hc, tEntry, hne]
+          · simpa [kc, execHirCfg, hbrBlk, execHirInstrs, evalPureExpr, hC, hc, tEntry] using hne
           · simpa [kc, execHirCfg, hbrBlk, execHirInstrs, evalPureExpr, hC, hc, tEntry] using hp
         · have hcong := evalCtrl_congr_env hb.2.2
             (s1 := { s1 with env := env1 }) (s2 := s1) ⟨rfl, rfl, rfl, rfl⟩ hSub
-          have hsimF := compileCtrl_sim (st := { s1 with env := env1 }) hb.2.2 hkf hagreeF P
+          have hsimF := compileCtrl_sim (e := fBr) (st := { s1 with env := env1 }) hb.2.2 hkf hagreeF P
             (fun s2' v env2 hevF' hEnv2 hOk => by
               cases hsrcF : evalCtrl s1 fBr with
               | trap s2 => rw [hevF', hsrcF] at hcong; cases hcong
@@ -2257,10 +2261,10 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmf hcf hlf htf ⊢; simp [hmf, hcf, hlf, htf]
                 have hEq : ∀ x < b.nextVar, x ≠ k.okDst → env2 x = s2.env x := fun x hx hne => by
-                  rw [hEnv2 x (by have := hextT.1.2.1; simp [b2] at *; omega) hne, hp2'.1,
-                    hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                      (by simp [kc, cVar]; omega), hp2.1]
-                simpa [hstEq] using hok s2 v env2 (by simp [evalCtrl, hevC, hc, hsrcF]) hEq hOk)
+                  rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                  exact hEnv1 x (by grind) (by simp [kc, cVar]; grind)
+                simpa [hstEq] using hok s2 v env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_right hc]; exact hsrcF) hEq hOk)
             (fun s2' err env2 hevF' hEnv2 hErr => by
               cases hsrcF : evalCtrl s1 fBr with
               | trap s2 => rw [hevF', hsrcF] at hcong; cases hcong
@@ -2274,10 +2278,10 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmf hcf hlf htf ⊢; simp [hmf, hcf, hlf, htf]
                 have hEq : ∀ x < b.nextVar, x ≠ k.errDst → env2 x = s2.env x := fun x hx hne => by
-                  rw [hEnv2 x (by have := hextT.1.2.1; simp [b2] at *; omega) hne, hp2'.1,
-                    hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                      (by simp [kc, cVar]; omega), hp2.1]
-                simpa [hstEq] using herr s2 err env2 (by simp [evalCtrl, hevC, hc, hsrcF]) hEq hErr)
+                  rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                  exact hEnv1 x (by grind) (by simp [kc, cVar]; grind)
+                simpa [hstEq] using herr s2 err env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_right hc]; exact hsrcF) hEq hErr)
             (fun s2' err env2 hevF' hEnv2 hRet => by
               cases hsrcF : evalCtrl s1 fBr with
               | trap s2 => rw [hevF', hsrcF] at hcong; cases hcong
@@ -2291,10 +2295,10 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmf hcf hlf htf ⊢; simp [hmf, hcf, hlf, htf]
                 have hEq : ∀ x < b.nextVar, x ≠ k.retDst → env2 x = s2.env x := fun x hx hne => by
-                  rw [hEnv2 x (by have := hextT.1.2.1; simp [b2] at *; omega) hne, hp2'.1,
-                    hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                      (by simp [kc, cVar]; omega), hp2.1]
-                simpa [hstEq] using hret s2 err env2 (by simp [evalCtrl, hevC, hc, hsrcF]) hEq hRet)
+                  rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                  exact hEnv1 x (by grind) (by simp [kc, cVar]; grind)
+                simpa [hstEq] using hret s2 err env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_right hc]; exact hsrcF) hEq hRet)
             (fun s2' env2 hevF' => by
               cases hsrcF : evalCtrl s1 fBr with
               | okVal s2 _ => rw [hevF', hsrcF] at hcong; cases hcong
@@ -2304,18 +2308,19 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 rw [hevF', hsrcF] at hcong; rcases hcong with ⟨hmf, hcf, hlf, htf⟩
                 have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                   cases s2'; cases s2; simp at hmf hcf hlf htf ⊢; simp [hmf, hcf, hlf, htf]
-                simpa [hstEq] using htrap s2 env2 (by simp [evalCtrl, hevC, hc, hsrcF]))
+                simpa [hstEq] using htrap s2 env2
+                  (by simp only [evalCtrl]; rw [hevC]; dsimp only; rw [ite_eq_right hc]; exact hsrcF))
           obtain ⟨f, hne, hp⟩ := hsimF
           refine ⟨f + 1, ?_, ?_⟩
-          · simp [kc, execHirCfg, hbrBlk, execHirInstrs, evalPureExpr, hC, hc, fEntry, hne]
+          · simpa [kc, execHirCfg, hbrBlk, execHirInstrs, evalPureExpr, hC, hc, fEntry] using hne
           · simpa [kc, execHirCfg, hbrBlk, execHirInstrs, evalPureExpr, hC, hc, fEntry] using hp)
       (fun s1 err env1 hevC hEnv1 hErr =>
-        herr s1 err env1 (by simp [evalCtrl, hevC])
-          (fun x hx hne => hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega) hne) hErr)
+        herr s1 err env1 (by simp only [evalCtrl]; rw [hevC])
+          (fun x hx hne => hEnv1 x (by grind) hne) hErr)
       (fun s1 err env1 hevC hEnv1 hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hevC])
-          (fun x hx hne => hEnv1 x (by have := hextT.1.2.1; have := hextF.1.2.1; simp [b5, b2, emitBlock] at *; omega) hne) hRet)
-      (fun s1 env1 hevC => htrap s1 env1 (by simp [evalCtrl, hevC]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hevC])
+          (fun x hx hne => hEnv1 x (by grind) hne) hRet)
+      (fun s1 env1 hevC => htrap s1 env1 (by simp only [evalCtrl]; rw [hevC]))
     simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, tEntry, fEntry, kc, cVar, branchBb] using hres
   | matchExpr s arms dflt =>
     let sVar := b.nextVar
@@ -2324,53 +2329,59 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     have hextA := compileCtrlArms_extends b2 k arms
     let cases := (compileCtrlArms b2 k arms).1
     let b3 := (compileCtrlArms b2 k arms).2
+    have habb : b2.nextBb ≤ b3.nextBb := hextA.1
+    have hav : b2.nextVar ≤ b3.nextVar := hextA.2.1
     have hextD := compileCtrl_extends b3 k dflt
     let dEntry := (compileCtrl b3 k dflt).1
     let b4 := (compileCtrl b3 k dflt).2
+    have hdbb : b3.nextBb ≤ b4.nextBb := hextD.1.1
+    have hdv : b3.nextVar ≤ b4.nextVar := hextD.1.2.1
     let b5 := emitBlock b4 switchBb { instrs := [], term := .switchTag (.var sVar) cases dEntry }
     let ks : CfgCont := { k with okBb := switchBb, okDst := sVar }
     have hextS := compileCtrl_extends b5 ks s
+    have hsbb : b5.nextBb ≤ (compileCtrl b5 ks s).2.nextBb := hextS.1.1
+    have hsv : b5.nextVar ≤ (compileCtrl b5 ks s).2.nextVar := hextS.1.2.1
+    have hb5bb : b5.nextBb = b4.nextBb := rfl
+    have hb5v : b5.nextVar = b4.nextVar := rfl
+    have hEndLt : (compileCtrl b5 ks s).2.nextBb = (compileCtrl b k (.matchExpr s arms dflt)).2.nextBb := rfl
     have hswBlk : finalCfg switchBb = some { instrs := [], term := .switchTag (.var sVar) cases dEntry } := by
-      have ha := hagree switchBb (Nat.le_refl _) (by
-        simp only [compileCtrl, allocVar, allocBb] at hextA hextD hextS ⊢
-        simp only [b5, b2, emitBlock] at hextS ⊢; omega)
-      have hS := hextS.1.2.2 switchBb (by simp [b5, b2, emitBlock, switchBb] at hextA hextD ⊢; omega)
-      simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks, emitBlock, setBlock, switchBb]
-        using ha.trans hS
+      have ha := hagree switchBb (Nat.le_refl _) (by rw [← hEndLt]; grind)
+      have hS := hextS.1.2.2 switchBb (by grind)
+      have hset : b5.cfg switchBb = some { instrs := [], term := .switchTag (.var sVar) cases dEntry } := by
+        simp [b5, emitBlock, setBlock]
+      exact (show finalCfg switchBb = (compileCtrl b5 ks s).2.cfg switchBb by
+        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks] using ha).trans (hS.trans hset)
     have hagreeAD : CfgAgreeRange b4.cfg finalCfg b2.nextBb b4.nextBb :=
       fun bb h1 h2 => by
-        have ha := hagree bb (by simp [b2] at h1; omega)
-          (by simp only [compileCtrl, allocVar, allocBb] at hextS ⊢; simp [b5, emitBlock] at hextS ⊢; omega)
-        have hS := hextS.1.2.2 bb (by simp [b5, emitBlock]; omega)
-        have hne : bb ≠ switchBb := by simp [b2, switchBb] at h1; omega
-        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks, emitBlock, setBlock, hne]
-          using ha.trans hS
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; grind)
+        have hS := hextS.1.2.2 bb (by grind)
+        have hne : bb ≠ switchBb := by grind
+        have h54 : b5.cfg bb = b4.cfg bb := by simp [b5, emitBlock, setBlock, hne]
+        exact (show finalCfg bb = (compileCtrl b5 ks s).2.cfg bb by
+          simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks] using ha).trans
+          (hS.trans h54)
     have hagreeS : CfgAgreeRange (compileCtrl b5 ks s).2.cfg finalCfg
         b5.nextBb (compileCtrl b5 ks s).2.nextBb :=
       fun bb h1 h2 => by
-        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks] using
-          hagree bb (by simp [b5, b2, emitBlock] at hextA hextD ⊢; omega)
-            (by simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks] using h2)
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; exact h2)
+        simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks] using ha
     have hks : ContSlotsValid srcBound b5.nextVar ks := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      have : b.nextVar + 1 ≤ b5.nextVar := by
-        have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega
-      exact ⟨by omega, by simp [ks, sVar]; omega, by simp [ks, sVar]; omega,
-             h4, by omega, h6, by omega⟩
+      exact ⟨by grind, by simp [ks, sVar]; grind, by simp [ks, sVar]; grind,
+             h4, by grind, h6, by grind⟩
     have hk2 : ContSlotsValid srcBound b2.nextVar k := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      exact ⟨by simp [b2]; omega, h2, by simp [b2]; omega, h4, by simp [b2]; omega, h6, by simp [b2]; omega⟩
+      exact ⟨by grind, h2, by grind, h4, by grind, h6, by grind⟩
     have hagreeA : CfgAgreeRange b3.cfg finalCfg b2.nextBb b3.nextBb :=
       cfgAgreeRange_trans (cfgAgreeRange_of_extends hextD.1 (Nat.le_refl _))
-        (cfgAgreeRange_sub hagreeAD (Nat.le_refl _) hextD.1.1)
+        (cfgAgreeRange_sub hagreeAD (Nat.le_refl _) (by grind))
     have hagreeD : CfgAgreeRange b4.cfg finalCfg b3.nextBb b4.nextBb :=
       cfgAgreeRange_sub hagreeAD hextA.1 (Nat.le_refl _)
-    have hres := compileCtrl_sim hb.1 hks hagreeS P
+    have hres := compileCtrl_sim (e := s) (st := st) hb.1 hks hagreeS P
       (fun s1 sv env1 hevS hEnv1 hSv => by
         have hSub : ∀ x < srcBound, env1 x = s1.env x := fun x hx =>
-          hEnv1 x (by have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-            (by simp [ks, sVar]; omega)
-        have hcong := evalCtrlArms_congr_env hb.2.1 hb.2.2
+          hEnv1 x (by grind) (by simp [ks, sVar]; grind)
+        have hcong := evalCtrlArms_congr_env (sv := sv) hb.2.1 hb.2.2
           (s1 := { s1 with env := env1 }) (s2 := s1) ⟨rfl, rfl, rfl, rfl⟩ hSub
         have hsimAD := compileCtrlArms_sim (sv := sv) (st := { s1 with env := env1 })
           hb.2.1 hb.2.2 hk2 hagreeA hagreeD P
@@ -2387,10 +2398,9 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hma hca hla hta ⊢; simp [hma, hca, hla, hta]
               have hEq : ∀ x < b.nextVar, x ≠ k.okDst → env2 x = s2.env x := fun x hx hne => by
-                rw [hEnv2 x (by simp [b2]; omega) hne, hp2'.1,
-                  hEnv1 x (by have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                    (by simp [ks, sVar]; omega), hp2.1]
-              simpa [hstEq] using hok s2 v env2 (by simp [evalCtrl, hevS, hsrcA]) hEq hOk)
+                rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                exact hEnv1 x (by grind) (by simp [ks, sVar]; grind)
+              simpa [hstEq] using hok s2 v env2 (by simp only [evalCtrl]; rw [hevS]; exact hsrcA) hEq hOk)
           (fun s2' err env2 hevA' hEnv2 hErr => by
             cases hsrcA : evalCtrlArms s1 sv arms dflt with
             | trap s2 => rw [hevA', hsrcA] at hcong; cases hcong
@@ -2404,10 +2414,9 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hma hca hla hta ⊢; simp [hma, hca, hla, hta]
               have hEq : ∀ x < b.nextVar, x ≠ k.errDst → env2 x = s2.env x := fun x hx hne => by
-                rw [hEnv2 x (by simp [b2]; omega) hne, hp2'.1,
-                  hEnv1 x (by have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                    (by simp [ks, sVar]; omega), hp2.1]
-              simpa [hstEq] using herr s2 err env2 (by simp [evalCtrl, hevS, hsrcA]) hEq hErr)
+                rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                exact hEnv1 x (by grind) (by simp [ks, sVar]; grind)
+              simpa [hstEq] using herr s2 err env2 (by simp only [evalCtrl]; rw [hevS]; exact hsrcA) hEq hErr)
           (fun s2' err env2 hevA' hEnv2 hRet => by
             cases hsrcA : evalCtrlArms s1 sv arms dflt with
             | trap s2 => rw [hevA', hsrcA] at hcong; cases hcong
@@ -2421,10 +2430,9 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hma hca hla hta ⊢; simp [hma, hca, hla, hta]
               have hEq : ∀ x < b.nextVar, x ≠ k.retDst → env2 x = s2.env x := fun x hx hne => by
-                rw [hEnv2 x (by simp [b2]; omega) hne, hp2'.1,
-                  hEnv1 x (by have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega)
-                    (by simp [ks, sVar]; omega), hp2.1]
-              simpa [hstEq] using hret s2 err env2 (by simp [evalCtrl, hevS, hsrcA]) hEq hRet)
+                rw [hEnv2 x (by grind) hne, hp2'.1, hp2.1]; dsimp only
+                exact hEnv1 x (by grind) (by simp [ks, sVar]; grind)
+              simpa [hstEq] using hret s2 err env2 (by simp only [evalCtrl]; rw [hevS]; exact hsrcA) hEq hRet)
           (fun s2' env2 hevA' => by
             cases hsrcA : evalCtrlArms s1 sv arms dflt with
             | okVal s2 _ => rw [hevA', hsrcA] at hcong; cases hcong
@@ -2434,18 +2442,18 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               rw [hevA', hsrcA] at hcong; rcases hcong with ⟨hma, hca, hla, hta⟩
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hma hca hla hta ⊢; simp [hma, hca, hla, hta]
-              simpa [hstEq] using htrap s2 env2 (by simp [evalCtrl, hevS, hsrcA]))
+              simpa [hstEq] using htrap s2 env2 (by simp only [evalCtrl]; rw [hevS]; exact hsrcA))
         obtain ⟨f, hne, hp⟩ := hsimAD
         refine ⟨f + 1, ?_, ?_⟩
-        · simp [ks, execHirCfg, hswBlk, execHirInstrs, evalPureExpr, hSv, cases, dEntry, hne]
+        · simpa [ks, execHirCfg, hswBlk, execHirInstrs, evalPureExpr, hSv, cases, dEntry] using hne
         · simpa [ks, execHirCfg, hswBlk, execHirInstrs, evalPureExpr, hSv, cases, dEntry] using hp)
       (fun s1 err env1 hevS hEnv1 hErr =>
-        herr s1 err env1 (by simp [evalCtrl, hevS])
-          (fun x hx hne => hEnv1 x (by have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega) hne) hErr)
+        herr s1 err env1 (by simp only [evalCtrl]; rw [hevS])
+          (fun x hx hne => hEnv1 x (by grind) hne) hErr)
       (fun s1 err env1 hevS hEnv1 hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hevS])
-          (fun x hx hne => hEnv1 x (by have := hextA.2.1; have := hextD.1.2.1; simp [b5, b2, emitBlock] at *; omega) hne) hRet)
-      (fun s1 env1 hevS => htrap s1 env1 (by simp [evalCtrl, hevS]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hevS])
+          (fun x hx hne => hEnv1 x (by grind) hne) hRet)
+      (fun s1 env1 hevS => htrap s1 env1 (by simp only [evalCtrl]; rw [hevS]))
     simpa [compileCtrl, allocVar, allocBb, b5, b4, b3, b2, cases, dEntry, ks, sVar, switchBb] using hres
   | tryExpr inner =>
     let tErrVar := b.nextVar
@@ -2457,46 +2465,53 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
       }
     let k' : CfgCont := { k with errBb := tryErrBb, errDst := tErrVar }
     have hext := compileCtrl_extends b3 k' inner
+    have hibb : b3.nextBb ≤ (compileCtrl b3 k' inner).2.nextBb := hext.1.1
+    have hb3bb : b3.nextBb = b.nextBb + 1 := rfl
+    have hb3v : b3.nextVar = b.nextVar + 1 := rfl
+    have hEndLt : (compileCtrl b3 k' inner).2.nextBb = (compileCtrl b k (.tryExpr inner)).2.nextBb := rfl
     have htryBlk : finalCfg tryErrBb = some {
         instrs := [.copyVar k.retDst tErrVar, .recordRetEarly (.var tErrVar)]
         term := .jump k.retBb
       } := by
-      have ha := hagree tryErrBb (Nat.le_refl _) (by
-        simp only [compileCtrl, allocVar, allocBb] at hext ⊢; simp [b3, emitBlock] at hext ⊢; omega)
+      have ha := hagree tryErrBb (Nat.le_refl _) (by rw [← hEndLt]; grind)
       have hkeep := hext.1.2.2 tryErrBb (by simp [b3, emitBlock, tryErrBb])
-      simpa [compileCtrl, allocVar, allocBb, b3, k', emitBlock, setBlock, tryErrBb] using ha.trans hkeep
+      have hset : b3.cfg tryErrBb = some {
+          instrs := [.copyVar k.retDst tErrVar, .recordRetEarly (.var tErrVar)]
+          term := .jump k.retBb
+        } := by simp [b3, emitBlock, setBlock]
+      exact (show finalCfg tryErrBb = (compileCtrl b3 k' inner).2.cfg tryErrBb by
+        simpa [compileCtrl, allocVar, allocBb, b3, k'] using ha).trans (hkeep.trans hset)
     have hagreeI : CfgAgreeRange (compileCtrl b3 k' inner).2.cfg finalCfg
         b3.nextBb (compileCtrl b3 k' inner).2.nextBb :=
       fun bb h1 h2 => by
-        simpa [compileCtrl, allocVar, allocBb, b3, k'] using
-          hagree bb (by simp [b3, emitBlock] at h1; omega)
-            (by simpa [compileCtrl, allocVar, allocBb, b3, k'] using h2)
+        have ha := hagree bb (by grind) (by rw [← hEndLt]; exact h2)
+        simpa [compileCtrl, allocVar, allocBb, b3, k'] using ha
     have hk' : ContSlotsValid srcBound b3.nextVar k' := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      exact ⟨by simp [b3, emitBlock]; omega, h2, by simp [b3, emitBlock]; omega,
-             by simp [k', tErrVar]; omega, by simp [k', tErrVar, b3, emitBlock],
-             h6, by simp [b3, emitBlock]; omega⟩
-    have hres := compileCtrl_sim hb hk' hagreeI P
+      exact ⟨by grind, h2, by grind,
+             by simp [k', tErrVar]; grind, by simp [k', tErrVar, b3, emitBlock],
+             h6, by grind⟩
+    have hres := compileCtrl_sim (e := inner) (st := st) hb hk' hagreeI P
       (fun s1 v env1 hev hEnv1 hOk =>
-        hok s1 v env1 (by simp [evalCtrl, hev])
-          (fun x hx hne => hEnv1 x (by simp [b3, emitBlock]; omega) hne) hOk)
+        hok s1 v env1 (by simp only [evalCtrl]; rw [hev])
+          (fun x hx hne => hEnv1 x (by grind) hne) hOk)
       (fun s1 err env1 hev hEnv1 hTErr => by
         let env2 := updEnv env1 k.retDst (env1 tErrVar)
         have hEnv2 : ∀ x < b.nextVar, x ≠ k.retDst → env2 x = s1.env x := fun x hx hne => by
-          have hnt : x ≠ tErrVar := by simp [tErrVar]; omega
-          simp [env2, updEnv, hne, hEnv1 x (by simp [b3, emitBlock]; omega) hnt]
-        have hRetVal : env2 k.retDst = err := by simp [env2, updEnv, hTErr]
-        have hneRet : k.retDst ≠ tErrVar := by rcases hk with ⟨_, _, _, _, _, _, h7⟩; simp [tErrVar]; omega
-        have hTErr2 : env2 tErrVar = err := by simp [env2, updEnv, hneRet.symm, hTErr]
+          have hnt : x ≠ tErrVar := by simp [tErrVar]; grind
+          simp [env2, updEnv, hne, hEnv1 x (by grind) hnt]
+        have hRetVal : env2 k.retDst = err := by simp [env2, updEnv]; exact hTErr
+        have hneRet : k.retDst ≠ tErrVar := Nat.ne_of_lt hk.2.2.2.2.2.2
+        have hTErr2 : env2 tErrVar = err := by simp [env2, updEnv, hneRet.symm]; exact hTErr
         obtain ⟨f, hne, hp⟩ := hret { s1 with trace := s1.trace ++ [.retEarly err] } err env2
-          (by simp [evalCtrl, hev]) hEnv2 hRetVal
+          (by simp only [evalCtrl]; rw [hev]) hEnv2 hRetVal
         refine ⟨f + 1, ?_, ?_⟩
-        · simp [k', execHirCfg, htryBlk, execHirInstrs, execHirInstr, evalPureExpr, hTErr2, env2, hne]
+        · simpa [k', execHirCfg, htryBlk, execHirInstrs, execHirInstr, evalPureExpr, hTErr2, env2] using hne
         · simpa [k', execHirCfg, htryBlk, execHirInstrs, execHirInstr, evalPureExpr, hTErr2, env2] using hp)
       (fun s1 err env1 hev hEnv1 hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hev])
-          (fun x hx hne => hEnv1 x (by simp [b3, emitBlock]; omega) hne) hRet)
-      (fun s1 env1 hev => htrap s1 env1 (by simp [evalCtrl, hev]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hev])
+          (fun x hx hne => hEnv1 x (by grind) hne) hRet)
+      (fun s1 env1 hev => htrap s1 env1 (by simp only [evalCtrl]; rw [hev]))
     simpa [compileCtrl, allocVar, allocBb, b3, k', tErrVar, tryErrBb] using hres
   | catchExpr inner errVar handler =>
     let cErrVar := b.nextVar
@@ -2529,93 +2544,121 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     have hextH := compileCtrl_extends b12 hkH handler
     let hEntry := (compileCtrl b12 hkH handler).1
     let b13 := (compileCtrl b12 hkH handler).2
+    have hhbb : b12.nextBb ≤ b13.nextBb := hextH.1.1
+    have hhv : b12.nextVar ≤ b13.nextVar := hextH.1.2.1
     let b14 := emitBlock b13 catchBb {
       instrs := [.copyVar savedVar errVar, .copyVar errVar cErrVar, .recordCaught (.var cErrVar)]
       term := .jump hEntry
     }
     let kI : CfgCont := { k with errBb := catchBb, errDst := cErrVar }
     have hextI := compileCtrl_extends b14 kI inner
+    have hibb : b14.nextBb ≤ (compileCtrl b14 kI inner).2.nextBb := hextI.1.1
+    have hiv : b14.nextVar ≤ (compileCtrl b14 kI inner).2.nextVar := hextI.1.2.1
+    have hb12bb : b12.nextBb = b.nextBb + 4 := rfl
+    have hb12v : b12.nextVar = b.nextVar + 5 := rfl
+    have hb14bb : b14.nextBb = b13.nextBb := rfl
+    have hb14v : b14.nextVar = b13.nextVar := rfl
     have hEnd : (compileCtrl b14 kI inner).2.nextBb = (compileCtrl b k (.catchExpr inner errVar handler)).2.nextBb := rfl
     have hOkRBlk : finalCfg okR = some { instrs := [.copyVar errVar savedVar, .copyVar k.okDst hOkVar], term := .jump k.okBb } := by
-      have ha := hagree okR (by simp [okR]) (by
-        have := hextH.1.1; have := hextI.1.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; rw [← hEnd]; omega)
-      have hI := hextI.1.2.2 okR (by have := hextH.1.1; simp [b14, b12, b11, b10, b9, emitBlock, okR] at *; omega)
-      have hH := hextH.1.2.2 okR (by simp [b12, b11, b10, b9, emitBlock, okR])
-      simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, emitBlock, setBlock, okR, errR, retR, catchBb]
-        using ha.trans (hI.trans hH)
+      have ha := hagree okR (by simp [okR]) (by rw [← hEnd]; grind)
+      have hI := hextI.1.2.2 okR (by grind)
+      have h14 : b14.cfg okR = b13.cfg okR := by simp [b14, emitBlock, setBlock, okR, catchBb]
+      have hH := hextH.1.2.2 okR (by grind)
+      have hset : b12.cfg okR = some { instrs := [.copyVar errVar savedVar, .copyVar k.okDst hOkVar], term := .jump k.okBb } := by
+        simp [b12, b11, b10, b9, emitBlock, setBlock, okR, errR, retR]
+      exact (show finalCfg okR = (compileCtrl b14 kI inner).2.cfg okR by
+        simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, okR, errR, retR, catchBb] using ha).trans
+        (hI.trans (h14.trans (hH.trans hset)))
     have hErrRBlk : finalCfg errR = some { instrs := [.copyVar errVar savedVar, .copyVar k.errDst hErrVar], term := .jump k.errBb } := by
-      have ha := hagree errR (by simp [errR]) (by
-        have := hextH.1.1; have := hextI.1.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; rw [← hEnd]; omega)
-      have hI := hextI.1.2.2 errR (by have := hextH.1.1; simp [b14, b12, b11, b10, b9, emitBlock, errR] at *; omega)
-      have hH := hextH.1.2.2 errR (by simp [b12, b11, b10, b9, emitBlock, errR])
-      simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, emitBlock, setBlock, okR, errR, retR, catchBb]
-        using ha.trans (hI.trans hH)
+      have ha := hagree errR (by simp [errR]) (by rw [← hEnd]; grind)
+      have hI := hextI.1.2.2 errR (by grind)
+      have h14 : b14.cfg errR = b13.cfg errR := by simp [b14, emitBlock, setBlock, errR, catchBb]
+      have hH := hextH.1.2.2 errR (by grind)
+      have hset : b12.cfg errR = some { instrs := [.copyVar errVar savedVar, .copyVar k.errDst hErrVar], term := .jump k.errBb } := by
+        simp [b12, b11, b10, b9, emitBlock, setBlock, okR, errR, retR]
+      exact (show finalCfg errR = (compileCtrl b14 kI inner).2.cfg errR by
+        simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, okR, errR, retR, catchBb] using ha).trans
+        (hI.trans (h14.trans (hH.trans hset)))
     have hRetRBlk : finalCfg retR = some { instrs := [.copyVar errVar savedVar, .copyVar k.retDst hRetVar], term := .jump k.retBb } := by
-      have ha := hagree retR (by simp [retR]) (by
-        have := hextH.1.1; have := hextI.1.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; rw [← hEnd]; omega)
-      have hI := hextI.1.2.2 retR (by have := hextH.1.1; simp [b14, b12, b11, b10, b9, emitBlock, retR] at *; omega)
-      have hH := hextH.1.2.2 retR (by simp [b12, b11, b10, b9, emitBlock, retR])
-      simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, emitBlock, setBlock, okR, errR, retR, catchBb]
-        using ha.trans (hI.trans hH)
+      have ha : finalCfg retR = (compileCtrl b14 kI inner).2.cfg retR :=
+        hagree retR (by grind) (by rw [← hEnd]; grind)
+      have hI : (compileCtrl b14 kI inner).2.cfg retR = b14.cfg retR :=
+        hextI.1.2.2 retR (by grind)
+      have hne : retR ≠ catchBb := by grind
+      have h14 : b14.cfg retR = b13.cfg retR := by
+        show (if retR = catchBb then _ else b13.cfg retR) = b13.cfg retR
+        exact ite_eq_right hne
+      have hH : b13.cfg retR = b12.cfg retR :=
+        hextH.1.2.2 retR (by grind)
+      have hset : b12.cfg retR = some { instrs := [.copyVar errVar savedVar, .copyVar k.retDst hRetVar], term := .jump k.retBb } := by
+        show (if retR = retR then _ else _) = _
+        exact ite_eq_left rfl
+      exact ha.trans (hI.trans (h14.trans (hH.trans hset)))
     have hCatchBlk : finalCfg catchBb = some {
         instrs := [.copyVar savedVar errVar, .copyVar errVar cErrVar, .recordCaught (.var cErrVar)]
         term := .jump hEntry
       } := by
-      have ha := hagree catchBb (by simp [catchBb]) (by
-        have := hextH.1.1; have := hextI.1.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; rw [← hEnd]; omega)
-      have hI := hextI.1.2.2 catchBb (by have := hextH.1.1; simp [b14, b12, b11, b10, b9, emitBlock, catchBb] at *; omega)
-      simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, emitBlock, setBlock, okR, errR, retR, catchBb]
-        using ha.trans hI
+      have ha : finalCfg catchBb = (compileCtrl b14 kI inner).2.cfg catchBb :=
+        hagree catchBb (by grind) (by rw [← hEnd]; grind)
+      have hI : (compileCtrl b14 kI inner).2.cfg catchBb = b14.cfg catchBb :=
+        hextI.1.2.2 catchBb (by grind)
+      have hset : b14.cfg catchBb = some {
+          instrs := [.copyVar savedVar errVar, .copyVar errVar cErrVar, .recordCaught (.var cErrVar)]
+          term := .jump hEntry
+        } := by
+        show (if catchBb = catchBb then _ else _) = _
+        exact ite_eq_left rfl
+      exact ha.trans (hI.trans hset)
     have hagreeH : CfgAgreeRange b13.cfg finalCfg b12.nextBb b13.nextBb :=
       fun bb h1 h2 => by
-        have ha := hagree bb (by simp [b12, b11, b10, b9, emitBlock] at h1; omega)
-          (by have := hextI.1.1; simp [b14, emitBlock] at this; rw [← hEnd]; omega)
-        have hI := hextI.1.2.2 bb (by simp [b14, emitBlock]; omega)
-        have hne : bb ≠ catchBb := by simp [b12, b11, b10, b9, emitBlock, catchBb] at h1; omega
-        simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry, emitBlock, setBlock, hne]
-          using ha.trans hI
+        have ha : finalCfg bb = (compileCtrl b14 kI inner).2.cfg bb :=
+          hagree bb (by grind) (by rw [← hEnd]; grind)
+        have hI : (compileCtrl b14 kI inner).2.cfg bb = b14.cfg bb :=
+          hextI.1.2.2 bb (by grind)
+        have hne : bb ≠ catchBb := by grind
+        have h14 : b14.cfg bb = b13.cfg bb := by
+          show (if bb = catchBb then _ else b13.cfg bb) = b13.cfg bb
+          exact ite_eq_right hne
+        exact ha.trans (hI.trans h14)
     have hagreeI : CfgAgreeRange (compileCtrl b14 kI inner).2.cfg finalCfg
         b14.nextBb (compileCtrl b14 kI inner).2.nextBb :=
       fun bb h1 h2 => by
-        simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry] using
-          hagree bb (by have := hextH.1.1; simp [b14, b12, b11, b10, b9, emitBlock] at h1 ⊢; omega)
-            (by rw [← hEnd]; exact h2)
+        have ha := hagree bb (by grind) (by rw [← hEnd]; exact h2)
+        simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry] using ha
     have hkh : ContSlotsValid srcBound b12.nextVar hkH := by
-      simp [ContSlotsValid, b12, b11, b10, b9, emitBlock, hkH, hOkVar, hErrVar, hRetVar]; omega
+      refine ⟨by grind, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> dsimp only [hkH, hOkVar, hErrVar, hRetVar] <;> grind
     have hki : ContSlotsValid srcBound b14.nextVar kI := by
       rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
-      have : b12.nextVar ≤ b14.nextVar := hextH.1.2.1
-      have hb12 : b12.nextVar = b.nextVar + 5 := rfl
-      exact ⟨by omega, h2, by omega, by simp [kI, cErrVar]; omega,
-             by simp [kI, cErrVar]; omega, h6, by omega⟩
+      exact ⟨by grind, h2, by grind, by simp [kI, cErrVar]; grind,
+             by simp [kI, cErrVar]; grind, h6, by grind⟩
     have hEvLt : errVar < b.nextVar := Nat.lt_of_lt_of_le hb.2.1 hsb
-    have hres := compileCtrl_sim hb.1 hki hagreeI P
+    have hres := compileCtrl_sim (e := inner) (st := st) hb.1 hki hagreeI P
       (fun s1 v env1 hevI hEnv1 hOk =>
-        hok s1 v env1 (by simp [evalCtrl, hevI])
-          (fun x hx hne => hEnv1 x (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) hne) hOk)
+        hok s1 v env1 (by simp only [evalCtrl]; rw [hevI])
+          (fun x hx hne => hEnv1 x (by grind) hne) hOk)
       (fun s1 err env1 hevI hEnv1 hCErr => by
         let envSaved := updEnv env1 savedVar (env1 errVar)
         let envBound := updEnv envSaved errVar (envSaved cErrVar)
         have hceNeS : cErrVar ≠ savedVar := by simp [cErrVar, savedVar]
-        have heNeC : errVar ≠ cErrVar := by simp [cErrVar]; omega
-        have heNeS : errVar ≠ savedVar := by simp [savedVar]; omega
-        have hCErrSaved : envSaved cErrVar = err := by simp [envSaved, updEnv, hceNeS, hCErr]
+        have heNeC : errVar ≠ cErrVar := by simp [cErrVar]; grind
+        have heNeS : errVar ≠ savedVar := by simp [savedVar]; grind
+        have hCErrSaved : envSaved cErrVar = err := by simp [envSaved, updEnv, hceNeS]; exact hCErr
         have hCErrBound : envBound cErrVar = err := by simp [envBound, updEnv, heNeC.symm, hCErrSaved]
         have hSavedEq : envSaved savedVar = s1.env errVar := by
-          have := hEnv1 errVar (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) heNeC
+          have := hEnv1 errVar (by grind) heNeC
           simp [envSaved, updEnv, this]
         have hBoundSub : ∀ x < srcBound, envBound x = updEnv s1.env errVar err x := fun x hx => by
           by_cases hxe : x = errVar
           · simp [envBound, updEnv, hxe, hCErrSaved]
-          · have hxs : x ≠ savedVar := by simp [savedVar]; omega
-            have hxc : x ≠ cErrVar := by simp [cErrVar]; omega
-            have h1 := hEnv1 x (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) hxc
+          · have hxs : x ≠ savedVar := by simp [savedVar]; grind
+            have hxc : x ≠ cErrVar := by simp [cErrVar]; grind
+            have h1 := hEnv1 x (by grind) hxc
             simp [envBound, envSaved, updEnv, hxe, hxs, h1]
         have hcong := evalCtrl_congr_env hb.2.2
           (s1 := { s1 with env := envBound, trace := s1.trace ++ [.caught err] })
           (s2 := { s1 with env := updEnv s1.env errVar err, trace := s1.trace ++ [.caught err] })
           ⟨rfl, rfl, rfl, rfl⟩ hBoundSub
-        have hsimH := compileCtrl_sim
+        have hsimH := compileCtrl_sim (e := handler)
           (st := { s1 with env := envBound, trace := s1.trace ++ [.caught err] })
           hb.2.2 hkh hagreeH P
           (fun s2' v env2 hevH' hEnv2 hOkH => by
@@ -2629,32 +2672,30 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 { s1 with env := envBound, trace := s1.trace ++ [.caught err] } handler
               rw [hevH'] at hp2'
               have hS2 : env2 savedVar = s1.env errVar := by
-                have h := hEnv2 savedVar (by simp [b12, b11, b10, b9, emitBlock, savedVar])
-                  (by simp [hkH, savedVar, hOkVar])
+                have h := hEnv2 savedVar (by grind) (by simp [hkH, savedVar, hOkVar])
                 rw [h, hp2'.1]; simp [envBound, updEnv, heNeS.symm, hSavedEq]
               let envR := updEnv env2 errVar (env2 savedVar)
               let envF := updEnv envR k.okDst (envR hOkVar)
-              have hokNeE : k.okDst ≠ errVar := by rcases hk with ⟨_, h2, _⟩; omega
-              have hokNeH : k.okDst ≠ hOkVar := by rcases hk with ⟨_, _, h3, _⟩; simp [hOkVar]; omega
+              have hokNeE : k.okDst ≠ errVar := Nat.ne_of_gt (Nat.lt_of_lt_of_le hb.2.1 hk.2.1)
               have hOkH2 : envR hOkVar = v := by
-                have hhe : hOkVar ≠ errVar := by simp [hOkVar]; omega
-                simp [envR, updEnv, hhe, hOkH]
+                have hhe : hOkVar ≠ errVar := by simp [hOkVar]; grind
+                simp [envR, updEnv, hhe]; exact hOkH
               have hEqF : ∀ x < b.nextVar, x ≠ k.okDst → envF x = s1.env x := fun x hx hne => by
                 by_cases hxe : x = errVar
                 · subst hxe; simp [envF, envR, updEnv, hokNeE.symm, hS2]
-                · have hxs : x ≠ savedVar := by simp [savedVar]; omega
-                  have hxc : x ≠ cErrVar := by simp [cErrVar]; omega
-                  have hxh : x ≠ hOkVar := by simp [hOkVar]; omega
-                  have h2 := hEnv2 x (by simp [b12, b11, b10, b9, emitBlock]; omega) hxh
-                  have h1 := hEnv1 x (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) hxc
+                · have hxs : x ≠ savedVar := by simp [savedVar]; grind
+                  have hxc : x ≠ cErrVar := by simp [cErrVar]; grind
+                  have hxh : x ≠ hOkVar := by simp [hOkVar]; grind
+                  have h2 := hEnv2 x (by grind) hxh
+                  have h1 := hEnv1 x (by grind) hxc
                   simp [envF, envR, envBound, envSaved, updEnv, hne, hxe, hxs, h2, hp2'.1, h1]
               have hValF : envF k.okDst = v := by simp [envF, updEnv, hOkH2]
               have hstEq : ({ s2' with env := envF } : CtrlState) = { { s2 with env := s1.env } with env := envF } := by
                 cases s2'; cases s2; simp at hmh hch hlh hth ⊢; simp [hmh, hch, hlh, hth]
               obtain ⟨f, hne, hp⟩ := hok { s2 with env := s1.env } v envF
-                (by simp [evalCtrl, hevI, hsrcH]) hEqF hValF
+                (by simp only [evalCtrl]; rw [hevI]; dsimp only; rw [hsrcH]) hEqF hValF
               refine ⟨f + 1, ?_, ?_⟩
-              · simp [hkH, execHirCfg, hOkRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq, hne]
+              · simpa [hkH, execHirCfg, hOkRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq] using hne
               · simpa [hkH, execHirCfg, hOkRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq] using hp)
           (fun s2' e2 env2 hevH' hEnv2 hErrH => by
             cases hsrcH : evalCtrl { s1 with env := updEnv s1.env errVar err, trace := s1.trace ++ [.caught err] } handler with
@@ -2667,31 +2708,30 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 { s1 with env := envBound, trace := s1.trace ++ [.caught err] } handler
               rw [hevH'] at hp2'
               have hS2 : env2 savedVar = s1.env errVar := by
-                have h := hEnv2 savedVar (by simp [b12, b11, b10, b9, emitBlock, savedVar])
-                  (by simp [hkH, savedVar, hErrVar])
+                have h := hEnv2 savedVar (by grind) (by simp [hkH, savedVar, hErrVar])
                 rw [h, hp2'.1]; simp [envBound, updEnv, heNeS.symm, hSavedEq]
               let envR := updEnv env2 errVar (env2 savedVar)
               let envF := updEnv envR k.errDst (envR hErrVar)
-              have heNeE : k.errDst ≠ errVar := by rcases hk with ⟨_, _, _, h4, _⟩; omega
+              have heNeE : k.errDst ≠ errVar := Nat.ne_of_gt (Nat.lt_of_lt_of_le hb.2.1 hk.2.2.2.1)
               have hErrH2 : envR hErrVar = e2 := by
-                have hhe : hErrVar ≠ errVar := by simp [hErrVar]; omega
-                simp [envR, updEnv, hhe, hErrH]
+                have hhe : hErrVar ≠ errVar := by simp [hErrVar]; grind
+                simp [envR, updEnv, hhe]; exact hErrH
               have hEqF : ∀ x < b.nextVar, x ≠ k.errDst → envF x = s1.env x := fun x hx hne => by
                 by_cases hxe : x = errVar
                 · subst hxe; simp [envF, envR, updEnv, heNeE.symm, hS2]
-                · have hxs : x ≠ savedVar := by simp [savedVar]; omega
-                  have hxc : x ≠ cErrVar := by simp [cErrVar]; omega
-                  have hxh : x ≠ hErrVar := by simp [hErrVar]; omega
-                  have h2 := hEnv2 x (by simp [b12, b11, b10, b9, emitBlock]; omega) hxh
-                  have h1 := hEnv1 x (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) hxc
+                · have hxs : x ≠ savedVar := by simp [savedVar]; grind
+                  have hxc : x ≠ cErrVar := by simp [cErrVar]; grind
+                  have hxh : x ≠ hErrVar := by simp [hErrVar]; grind
+                  have h2 := hEnv2 x (by grind) hxh
+                  have h1 := hEnv1 x (by grind) hxc
                   simp [envF, envR, envBound, envSaved, updEnv, hne, hxe, hxs, h2, hp2'.1, h1]
               have hValF : envF k.errDst = e2 := by simp [envF, updEnv, hErrH2]
               have hstEq : ({ s2' with env := envF } : CtrlState) = { { s2 with env := s1.env } with env := envF } := by
                 cases s2'; cases s2; simp at hmh hch hlh hth ⊢; simp [hmh, hch, hlh, hth]
               obtain ⟨f, hne, hp⟩ := herr { s2 with env := s1.env } e2 envF
-                (by simp [evalCtrl, hevI, hsrcH]) hEqF hValF
+                (by simp only [evalCtrl]; rw [hevI]; dsimp only; rw [hsrcH]) hEqF hValF
               refine ⟨f + 1, ?_, ?_⟩
-              · simp [hkH, execHirCfg, hErrRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq, hne]
+              · simpa [hkH, execHirCfg, hErrRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq] using hne
               · simpa [hkH, execHirCfg, hErrRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq] using hp)
           (fun s2' e2 env2 hevH' hEnv2 hRetH => by
             cases hsrcH : evalCtrl { s1 with env := updEnv s1.env errVar err, trace := s1.trace ++ [.caught err] } handler with
@@ -2704,31 +2744,30 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
                 { s1 with env := envBound, trace := s1.trace ++ [.caught err] } handler
               rw [hevH'] at hp2'
               have hS2 : env2 savedVar = s1.env errVar := by
-                have h := hEnv2 savedVar (by simp [b12, b11, b10, b9, emitBlock, savedVar])
-                  (by simp [hkH, savedVar, hRetVar])
+                have h := hEnv2 savedVar (by grind) (by simp [hkH, savedVar, hRetVar])
                 rw [h, hp2'.1]; simp [envBound, updEnv, heNeS.symm, hSavedEq]
               let envR := updEnv env2 errVar (env2 savedVar)
               let envF := updEnv envR k.retDst (envR hRetVar)
-              have hrNeE : k.retDst ≠ errVar := by rcases hk with ⟨_, _, _, _, _, h6, _⟩; omega
+              have hrNeE : k.retDst ≠ errVar := Nat.ne_of_gt (Nat.lt_of_lt_of_le hb.2.1 hk.2.2.2.2.2.1)
               have hRetH2 : envR hRetVar = e2 := by
-                have hhe : hRetVar ≠ errVar := by simp [hRetVar]; omega
-                simp [envR, updEnv, hhe, hRetH]
+                have hhe : hRetVar ≠ errVar := by simp [hRetVar]; grind
+                simp [envR, updEnv, hhe]; exact hRetH
               have hEqF : ∀ x < b.nextVar, x ≠ k.retDst → envF x = s1.env x := fun x hx hne => by
                 by_cases hxe : x = errVar
                 · subst hxe; simp [envF, envR, updEnv, hrNeE.symm, hS2]
-                · have hxs : x ≠ savedVar := by simp [savedVar]; omega
-                  have hxc : x ≠ cErrVar := by simp [cErrVar]; omega
-                  have hxh : x ≠ hRetVar := by simp [hRetVar]; omega
-                  have h2 := hEnv2 x (by simp [b12, b11, b10, b9, emitBlock]; omega) hxh
-                  have h1 := hEnv1 x (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) hxc
+                · have hxs : x ≠ savedVar := by simp [savedVar]; grind
+                  have hxc : x ≠ cErrVar := by simp [cErrVar]; grind
+                  have hxh : x ≠ hRetVar := by simp [hRetVar]; grind
+                  have h2 := hEnv2 x (by grind) hxh
+                  have h1 := hEnv1 x (by grind) hxc
                   simp [envF, envR, envBound, envSaved, updEnv, hne, hxe, hxs, h2, hp2'.1, h1]
               have hValF : envF k.retDst = e2 := by simp [envF, updEnv, hRetH2]
               have hstEq : ({ s2' with env := envF } : CtrlState) = { { s2 with env := s1.env } with env := envF } := by
                 cases s2'; cases s2; simp at hmh hch hlh hth ⊢; simp [hmh, hch, hlh, hth]
               obtain ⟨f, hne, hp⟩ := hret { s2 with env := s1.env } e2 envF
-                (by simp [evalCtrl, hevI, hsrcH]) hEqF hValF
+                (by simp only [evalCtrl]; rw [hevI]; dsimp only; rw [hsrcH]) hEqF hValF
               refine ⟨f + 1, ?_, ?_⟩
-              · simp [hkH, execHirCfg, hRetRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq, hne]
+              · simpa [hkH, execHirCfg, hRetRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq] using hne
               · simpa [hkH, execHirCfg, hRetRBlk, execHirInstrs, execHirInstr, envR, envF, hstEq] using hp)
           (fun s2' env2 hevH' => by
             cases hsrcH : evalCtrl { s1 with env := updEnv s1.env errVar err, trace := s1.trace ++ [.caught err] } handler with
@@ -2739,19 +2778,20 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
               rw [hevH', hsrcH] at hcong; rcases hcong with ⟨hmh, hch, hlh, hth⟩
               have hstEq : ({ s2' with env := env2 } : CtrlState) = { s2 with env := env2 } := by
                 cases s2'; cases s2; simp at hmh hch hlh hth ⊢; simp [hmh, hch, hlh, hth]
-              simpa [hstEq] using htrap s2 env2 (by simp [evalCtrl, hevI, hsrcH]))
+              simpa [hstEq] using htrap s2 env2 (by simp only [evalCtrl]; rw [hevI]; dsimp only; rw [hsrcH]))
         obtain ⟨f, hne, hp⟩ := hsimH
         refine ⟨f + 1, ?_, ?_⟩
-        · simp [kI, execHirCfg, hCatchBlk, execHirInstrs, execHirInstr, evalPureExpr,
-            envSaved, envBound, hCErrBound, hEntry, hne]
+        · simpa [kI, execHirCfg, hCatchBlk, execHirInstrs, execHirInstr, evalPureExpr,
+            envSaved, envBound, hCErrBound, hEntry] using hne
         · simpa [kI, execHirCfg, hCatchBlk, execHirInstrs, execHirInstr, evalPureExpr,
             envSaved, envBound, hCErrBound, hEntry] using hp)
       (fun s1 err env1 hevI hEnv1 hRet =>
-        hret s1 err env1 (by simp [evalCtrl, hevI])
-          (fun x hx hne => hEnv1 x (by have := hextH.1.2.1; simp [b14, b12, b11, b10, b9, emitBlock] at *; omega) hne) hRet)
-      (fun s1 env1 hevI => htrap s1 env1 (by simp [evalCtrl, hevI]))
+        hret s1 err env1 (by simp only [evalCtrl]; rw [hevI])
+          (fun x hx hne => hEnv1 x (by grind) hne) hRet)
+      (fun s1 env1 hevI => htrap s1 env1 (by simp only [evalCtrl]; rw [hevI]))
     simpa [compileCtrl, allocVar, allocBb, b14, b13, b12, b11, b10, b9, hkH, kI, hEntry,
       cErrVar, savedVar, hOkVar, hErrVar, hRetVar, okR, errR, retR, catchBb] using hres
+termination_by sizeOf e
 
 private theorem compileCtrlArms_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCont}
     {sv : Word} {arms : CtrlArms} {dflt : CtrlExpr} {srcBound : Nat} {st : CtrlState}
@@ -2790,7 +2830,11 @@ private theorem compileCtrlArms_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : Cf
         (lookupSwitchTag sv (compileCtrlArms b k arms).1 (compileCtrl (compileCtrlArms b k arms).2 k dflt).1) st) := by
   cases arms with
   | nil =>
-    exact compileCtrl_sim hbD hk hagreeD P hok herr hret htrap
+    exact compileCtrl_sim hbD hk hagreeD P
+      (fun s1 v env' hev => hok s1 v env' (by simpa [evalCtrlArms] using hev))
+      (fun s1 err env' hev => herr s1 err env' (by simpa [evalCtrlArms] using hev))
+      (fun s1 err env' hev => hret s1 err env' (by simpa [evalCtrlArms] using hev))
+      (fun s1 env' hev => htrap s1 env' (by simpa [evalCtrlArms] using hev))
   | cons tag body rest =>
     simp only [compileCtrlArms, lookupSwitchTag]
     have hextB := compileCtrl_extends b k body
@@ -2810,7 +2854,7 @@ private theorem compileCtrlArms_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : Cf
       have hk1 : ContSlotsValid srcBound b1.nextVar k := by
         rcases hk with ⟨h1, h2, h3, h4, h5, h6, h7⟩
         have hle := hextB.1.2.1
-        exact ⟨by omega, h2, by omega, h4, by omega, h6, by omega⟩
+        exact ⟨by grind, h2, by grind, h4, by grind, h6, by grind⟩
       have hagreeR : CfgAgreeRange (compileCtrlArms b1 k rest).2.cfg finalCfg
           b1.nextBb (compileCtrlArms b1 k rest).2.nextBb :=
         cfgAgreeRange_sub hagreeA hextB.1.1 (Nat.le_refl _)
@@ -2822,6 +2866,7 @@ private theorem compileCtrlArms_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : Cf
         (fun s1 err env' hev hEnv => hret s1 err env' (by simp [evalCtrlArms, hmatch, hev])
           (fun x hx => hEnv x (Nat.lt_of_lt_of_le hx hextB.1.2.1)))
         (fun s1 env' hev => htrap s1 env' (by simp [evalCtrlArms, hmatch, hev]))
+termination_by sizeOf arms + sizeOf dflt
 end
 
 /-- **Main Theorem (`ctrl_anf_lowering_to_hircfg_sound`)**:
@@ -2891,22 +2936,22 @@ theorem ctrl_anf_lowering_to_hircfg_sound (nextVar : Nat) (st : CtrlState) (e : 
       have hp := evalCtrl_preserves_env_and_live st e; rw [hev] at hp
       refine ⟨1, by simp [k, execHirCfg, hblk0, execHirInstrs], ?_⟩
       simp only [P, hev, k, execHirCfg, hblk0, execHirInstrs, evalPureExpr, hOk, true_and, hp.2.1]
-      exact ⟨fun x hx => by
-        rw [hEnv x (by simp [b2, b1, b0, emitBlock]; omega) (by simp [k, okDst]; omega), hp.1]⟩)
+      intro x hx
+      rw [hEnv x (by simp [b2, b1, b0, emitBlock]; omega) (by simp [k, okDst]; omega), hp.1])
     (fun s1 err env' hev hEnv hErr => by
       have hp := evalCtrl_preserves_env_and_live st e; rw [hev] at hp
       refine ⟨1, by simp [k, execHirCfg, hblk1, execHirInstrs], ?_⟩
       simp only [P, hev, k, execHirCfg, hblk1, execHirInstrs, evalPureExpr, hErr, true_and, hp.2.1]
-      exact ⟨fun x hx => by
-        rw [hEnv x (by simp [b2, b1, b0, emitBlock]; omega) (by simp [k, errDst]; omega), hp.1]⟩)
+      intro x hx
+      rw [hEnv x (by simp [b2, b1, b0, emitBlock]; omega) (by simp [k, errDst]; omega), hp.1])
     (fun s1 err env' hev hEnv hRet => by
       have hp := evalCtrl_preserves_env_and_live st e; rw [hev] at hp
       refine ⟨1, by simp [k, execHirCfg, hblk1, execHirInstrs], ?_⟩
       simp only [P, hev, k, execHirCfg, hblk1, execHirInstrs, evalPureExpr, hRet, true_and, hp.2.1]
-      exact ⟨fun x hx => by
-        rw [hEnv x (by simp [b2, b1, b0, emitBlock]; omega) (by simp [k, errDst]; omega), hp.1]⟩)
+      intro x hx
+      rw [hEnv x (by simp [b2, b1, b0, emitBlock]; omega) (by simp [k, errDst]; omega), hp.1])
     (fun s1 env' hev => by
-      simp only [P, hev])
+      simp only [P, hev]; exact ⟨trivial, trivial⟩)
   obtain ⟨f, _, hp⟩ := hsim
   exact ⟨f, by simpa [lowerCtrlToCfg, b2, b1, b0, k, okDst, errDst, finalCfg] using hp⟩
 
@@ -3096,7 +3141,7 @@ theorem summarizeCtrlExpr_passes_witness (fnName : String) (nextVar : Nat) (e : 
   }
   have hext := compileCtrl_extends b0 k e
   have hge : 2 ≤ (compileCtrl b0 k e).2.nextBb := hext.1.1
-  have hne : (compileCtrl b0 k e).2.nextBb ≠ 0 := by omega
+  have hne : (compileCtrl b0 k e).2.nextBb ≠ 0 := by grind
   simp [summarizeCtrlExpr, checkTable3CtrlWitness, b0, k, hne]
 
 /-! ## 6. Concrete Kernel-Verified Witnesses -/
@@ -3127,7 +3172,28 @@ theorem ctrl_if_match_try_lifo_witness :
       s1.trace = [.acquire 10, .acquire 20, .retEarly 7#64, .drop 20, .drop 10] ∧
       s2.trace = s1.trace ∧
       s2.liveResources = [] := by
-  refine ⟨_, _, rfl, rfl, rfl, rfl, rfl⟩
+  intro st0 expr
+  have hev : evalCtrl st0 expr =
+      .earlyRet { st0 with trace := [.acquire 10, .acquire 20, .retEarly 7#64, .drop 20, .drop 10] } 7#64 := by
+    simp [st0, expr, evalCtrl, evalCtrlArms, evalPureExpr, acquireResState, dropResState,
+      exitScopeOutcome, boolToWord]
+  have hcfg : (match execHirCfg 32 (lowerCtrlToCfg 0 expr).2 (lowerCtrlToCfg 0 expr).1 st0 with
+      | .retErr s2 e2 =>
+          (e2 == 7#64) &&
+          (s2.trace == [.acquire 10, .acquire 20, .retEarly 7#64, .drop 20, .drop 10]) &&
+          (s2.liveResources == [])
+      | _ => false) = true := by
+    rfl
+  dsimp only
+  cases hex : execHirCfg 32 (lowerCtrlToCfg 0 expr).2 (lowerCtrlToCfg 0 expr).1 st0 with
+  | retErr s2 e2 =>
+    rw [hex] at hcfg
+    simp only [Bool.and_eq_true, beq_iff_eq] at hcfg
+    rcases hcfg with ⟨⟨rfl, htr⟩, hlive⟩
+    exact ⟨_, s2, hev, rfl, rfl, htr, hlive⟩
+  | outOfFuel => rw [hex] at hcfg; simp at hcfg
+  | trap _ => rw [hex] at hcfg; simp at hcfg
+  | retOk _ _ => rw [hex] at hcfg; simp at hcfg
 
 /-- Witness: `catch` recovery around a fallible `scoped 30` block runs `drop 30` BEFORE logging
 `caught`, binds error `9#64`, evaluates recovery cast `300 as i8 = 44#64`, and restores outer
@@ -3153,7 +3219,37 @@ theorem ctrl_catch_recovery_and_restore_witness :
       s2.trace = s1.trace ∧
       s2.liveResources = [] ∧
       s2.env 0 = 55#64 := by
-  refine ⟨_, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  intro st0 expr
+  have hev : match evalCtrl st0 expr with
+      | .okVal s1 v1 => v1 = 44#64 ∧ s1.trace = [.acquire 30, .drop 30, .caught 9#64]
+      | _ => False := by
+    simp [st0, expr, evalCtrl, evalPureExpr, evalIntCast, acquireResState, dropResState,
+      exitScopeOutcome, updEnv]
+    decide
+  have hcfg : (match execHirCfg 32 (lowerCtrlToCfg 1 expr).2 (lowerCtrlToCfg 1 expr).1 st0 with
+      | .retOk s2 v2 =>
+          (v2 == 44#64) &&
+          (s2.trace == [.acquire 30, .drop 30, .caught 9#64]) &&
+          (s2.liveResources == []) &&
+          (s2.env 0 == 55#64)
+      | _ => false) = true := by
+    decide
+  dsimp only
+  cases h1 : evalCtrl st0 expr with
+  | okVal s1 v1 =>
+    rw [h1] at hev; rcases hev with ⟨rfl, htr1⟩
+    cases h2 : execHirCfg 32 (lowerCtrlToCfg 1 expr).2 (lowerCtrlToCfg 1 expr).1 st0 with
+    | retOk s2 v2 =>
+      rw [h2] at hcfg
+      simp only [Bool.and_eq_true, beq_iff_eq] at hcfg
+      rcases hcfg with ⟨⟨⟨rfl, htr2⟩, hlive2⟩, henv2⟩
+      exact ⟨s1, s2, rfl, rfl, htr1, htr2.trans htr1.symm, hlive2, henv2⟩
+    | outOfFuel => rw [h2] at hcfg; simp at hcfg
+    | trap _ => rw [h2] at hcfg; simp at hcfg
+    | retErr _ _ => rw [h2] at hcfg; simp at hcfg
+  | errVal _ _ => rw [h1] at hev; exact False.elim hev
+  | earlyRet _ _ => rw [h1] at hev; exact False.elim hev
+  | trap _ => rw [h1] at hev; exact False.elim hev
 
 /-- Witness: out-of-bounds `load 8` when `memCap = 8` deterministically traps (zero OOB read)
 and unwinds no bogus value in both `evalCtrl` and lowered `HirCfg`. -/
@@ -3171,7 +3267,15 @@ theorem ctrl_out_of_bounds_traps_safely_witness :
       evalCtrl st0 expr = .trap s1 ∧
       execHirCfg 16 cfg entry st0 = .trap s2 ∧
       s2.trace = [] := by
-  refine ⟨_, _, rfl, rfl, rfl⟩
+  intro st0 expr
+  have hev : evalCtrl st0 expr = .trap st0 := by
+    simp [st0, expr, evalCtrl, evalPureExpr]
+  let s2 : CtrlState := { st0 with env := updEnv st0.env 3 8#64 }
+  have hcfg : execHirCfg 16 (lowerCtrlToCfg 0 expr).2 (lowerCtrlToCfg 0 expr).1 st0 = .trap s2 := by
+    simp [st0, expr, s2, lowerCtrlToCfg, compileCtrl, allocBb, allocVar, emitBlock, setBlock,
+      execHirCfg, execHirInstrs, execHirInstr, evalPureExpr, updEnv]
+  dsimp only
+  exact ⟨st0, s2, hev, hcfg, rfl⟩
 
 /-- Witness: `checkTable3CtrlWitness` accepts valid witnesses and rejects implicit narrowing,
 unbalanced cleanup, unchecked memory access, and non-exhaustive `match` expressions. -/
