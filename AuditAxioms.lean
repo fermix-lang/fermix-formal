@@ -458,6 +458,8 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_fmx_trap_freestanding_preamble
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_fmx_trap_in_flatten_body
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_evil_trap_define
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_fmx_mmio_barrier_preamble
+#print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_fmx_mmio_barrier_extra_payload
 
 -- FermixFormal.Interval (fermix-formal#26 U1 unsigned subtraction lower-bound soundness)
 #print axioms FermixFormal.Interval.u64_sub_no_underflow
