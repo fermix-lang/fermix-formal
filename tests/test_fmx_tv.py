@@ -1542,6 +1542,43 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertEqual(v_et["failure"]["macro"], "EVIL_TRAP")
             self.assertEqual(v_et["failure"]["target"], "FMX_TRAP")
 
+            # Positive: exact emit_expr_types.fmx FMX_DEFINE_VOLATILE_RW preamble macro -> PASS
+            vol_rw_macro = (
+                "#define FMX_DEFINE_VOLATILE_RW(TAG, T, ALIGN) \\\n"
+                "FMX_MAYBE_UNUSED static FMX_INLINE T fmx_vol_read_##TAG(const volatile void *p) { \\\n"
+                "    T v; \\\n"
+                "    if (FMX_UNLIKELY((((uintptr_t)p) & ((uintptr_t)(ALIGN) - 1u)) != 0u)) { FMX_TRAP(FMX_TRAP_CONTRACT); } \\\n"
+                "    FMX_MMIO_BARRIER(); \\\n"
+                "    v = *(const volatile T *)p; \\\n"
+                "    FMX_MMIO_BARRIER(); \\\n"
+                "    return v; \\\n"
+                "} \\\n"
+                "FMX_MAYBE_UNUSED static FMX_INLINE void fmx_vol_write_##TAG(volatile void *p, T v) { \\\n"
+                "    if (FMX_UNLIKELY((((uintptr_t)p) & ((uintptr_t)(ALIGN) - 1u)) != 0u)) { FMX_TRAP(FMX_TRAP_CONTRACT); } \\\n"
+                "    FMX_MMIO_BARRIER(); \\\n"
+                "    *(volatile T *)p = v; \\\n"
+                "    FMX_MMIO_BARRIER(); \\\n"
+                "}\n"
+            )
+            c_vol_rw = tmp / "ok_vol_rw.c"
+            c_vol_rw.write_text(vol_rw_macro + clean_c, encoding="utf-8")
+            proc_vrw = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_vol_rw), str(w_p))
+            self.assertEqual(proc_vrw.returncode, 0, msg=proc_vrw.stdout + proc_vrw.stderr)
+            self.assertEqual(json.loads(proc_vrw.stdout)["status"], "PASS")
+
+            # Negative 11: tampered FMX_DEFINE_VOLATILE_RW with extra payload -> FAIL
+            bad_c_vol_rw = tmp / "bad_vol_rw.c"
+            bad_c_vol_rw.write_text(
+                vol_rw_macro.replace("FMX_MMIO_BARRIER(); \\\n}", "FMX_MMIO_BARRIER(); \\\n    fermix_trap(1); \\\n}") + clean_c,
+                encoding="utf-8",
+            )
+            proc_bvrw = run_fmx_tv("--source", str(fmx_p), "--c-out", str(bad_c_vol_rw), str(w_p))
+            self.assertEqual(proc_bvrw.returncode, 1)
+            v_bvrw = json.loads(proc_bvrw.stdout)
+            self.assertEqual(v_bvrw["failure"]["reason"], "forbiddenCDefineAlias")
+            self.assertEqual(v_bvrw["failure"]["macro"], "FMX_DEFINE_VOLATILE_RW")
+            self.assertEqual(v_bvrw["failure"]["target"], "FMX_TRAP")
+
             # Positive: bracket-generic helper fn mix_pair[T: Copy, U](...) monomorphized as mix_pair__i64 -> PASS
             fmx_gen = tmp / "ok_gen.fmx"
             fmx_gen.write_text(

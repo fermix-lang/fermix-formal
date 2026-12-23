@@ -547,17 +547,56 @@ def isWhitelistedTrapPreambleDefine (macroName : String) (rhs : List Tok) : Bool
   (macroName == "FMX_UNREACHABLE" &&
     rhs == [.sym '(', .sym ')', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_UNREACHABLE", .sym ')'])
 
-/-- Combined exact token-level whitelist for standard `emit_expr.fmx` top-level preamble macros. -/
+/-- Combined exact token-level whitelist for standard `emit_expr.fmx` / `emit_expr_types.fmx`
+top-level preamble macros. -/
 def isWhitelistedPreambleDefine (macroName : String) (rhs : List Tok) : Bool :=
   isWhitelistedLinkNameDefine macroName rhs ||
   isWhitelistedTrapPreambleDefine macroName rhs ||
   (macroName == "FMX_MMIO_BARRIER" &&
     rhs == [.sym '(', .sym ')', .ident "__asm__", .ident "__volatile__",
-            .sym '(', .strLit, .sym ':', .sym ':', .sym ':', .strLit, .sym ')'])
+            .sym '(', .strLit, .sym ':', .sym ':', .sym ':', .strLit, .sym ')']) ||
+  (macroName == "FMX_DEFINE_VOLATILE_RW" &&
+    rhs == [.sym '(', .ident "TAG", .sym ',', .ident "T", .sym ',', .ident "ALIGN", .sym ')',
+            .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "T",
+            .ident "fmx_vol_read_", .sym '#', .sym '#', .ident "TAG",
+            .sym '(', .ident "const", .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ')',
+            .sym '{',
+            .ident "T", .ident "v", .sym ';',
+            .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+            .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+            .sym '&',
+            .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+            .sym '-', .num "1u", .sym ')', .sym ')',
+            .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+            .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+            .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+            .ident "v", .sym '=', .sym '*', .sym '(', .ident "const", .ident "volatile",
+            .ident "T", .sym '*', .sym ')', .ident "p", .sym ';',
+            .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+            .ident "return", .ident "v", .sym ';',
+            .sym '}',
+            .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "void",
+            .ident "fmx_vol_write_", .sym '#', .sym '#', .ident "TAG",
+            .sym '(', .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ',',
+            .ident "T", .ident "v", .sym ')',
+            .sym '{',
+            .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+            .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+            .sym '&',
+            .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+            .sym '-', .num "1u", .sym ')', .sym ')',
+            .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+            .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+            .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+            .sym '*', .sym '(', .ident "volatile", .ident "T", .sym '*', .sym ')', .ident "p",
+            .sym '=', .ident "v", .sym ';',
+            .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+            .sym '}'])
 
 /-- Audit all `#define` directives in a C file against forbidden trap/evasion macros and
-audited `@flatten` function names, whitelisting ONLY the exact top-level `emit_expr.fmx`
-preamble macros (`FMX_LINK_NAME`, `FMX_TRAP`, `FMX_TRAP_MSG`, `FMX_UNREACHABLE`). -/
+audited `@flatten` function names, whitelisting ONLY the exact top-level `emit_expr.fmx` /
+`emit_expr_types.fmx` preamble macros (`FMX_LINK_NAME`, `FMX_TRAP`, `FMX_TRAP_MSG`,
+`FMX_UNREACHABLE`, `FMX_MMIO_BARRIER`, `FMX_DEFINE_VOLATILE_RW`). -/
 def auditCDefineList (auditedNames : List String) :
     List (String × List Tok) → CrossCheckResult
   | [] => .ok
@@ -1614,6 +1653,94 @@ theorem crossCheck_rejects_fmx_mmio_barrier_extra_payload :
     let badC := "#define FMX_MMIO_BARRIER() __asm__ __volatile__(\"\" ::: \"memory\"); fermix_trap(1)\n"
     auditCDefines ["f"] (lexSource badC) =
       .invalid (.forbiddenCDefineAlias "FMX_MMIO_BARRIER" "__asm__") := by
+  decide
+
+/-- Positive witness 6: exact `emit_expr_types.fmx` `FMX_DEFINE_VOLATILE_RW` preamble macro
+is accepted by `auditCDefineList` (pure kernel `decide`, zero extra axioms). -/
+theorem crossCheck_accepts_fmx_define_volatile_rw_preamble :
+    let rhs : List Tok :=
+      [.sym '(', .ident "TAG", .sym ',', .ident "T", .sym ',', .ident "ALIGN", .sym ')',
+       .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "T",
+       .ident "fmx_vol_read_", .sym '#', .sym '#', .ident "TAG",
+       .sym '(', .ident "const", .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ')',
+       .sym '{',
+       .ident "T", .ident "v", .sym ';',
+       .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+       .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+       .sym '&',
+       .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+       .sym '-', .num "1u", .sym ')', .sym ')',
+       .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+       .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .ident "v", .sym '=', .sym '*', .sym '(', .ident "const", .ident "volatile",
+       .ident "T", .sym '*', .sym ')', .ident "p", .sym ';',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .ident "return", .ident "v", .sym ';',
+       .sym '}',
+       .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "void",
+       .ident "fmx_vol_write_", .sym '#', .sym '#', .ident "TAG",
+       .sym '(', .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ',',
+       .ident "T", .ident "v", .sym ')',
+       .sym '{',
+       .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+       .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+       .sym '&',
+       .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+       .sym '-', .num "1u", .sym ')', .sym ')',
+       .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+       .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .sym '*', .sym '(', .ident "volatile", .ident "T", .sym '*', .sym ')', .ident "p",
+       .sym '=', .ident "v", .sym ';',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .sym '}']
+    auditCDefineList ["f"] [("FMX_DEFINE_VOLATILE_RW", rhs)] = .ok := by
+  decide
+
+/-- Adversarial witness 10b: tampered `FMX_DEFINE_VOLATILE_RW` macro (extra payload / altered trap)
+is REJECTED. -/
+theorem crossCheck_rejects_fmx_define_volatile_rw_tampered :
+    let badRhs : List Tok :=
+      [.sym '(', .ident "TAG", .sym ',', .ident "T", .sym ',', .ident "ALIGN", .sym ')',
+       .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "T",
+       .ident "fmx_vol_read_", .sym '#', .sym '#', .ident "TAG",
+       .sym '(', .ident "const", .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ')',
+       .sym '{',
+       .ident "T", .ident "v", .sym ';',
+       .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+       .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+       .sym '&',
+       .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+       .sym '-', .num "1u", .sym ')', .sym ')',
+       .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+       .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .ident "v", .sym '=', .sym '*', .sym '(', .ident "const", .ident "volatile",
+       .ident "T", .sym '*', .sym ')', .ident "p", .sym ';',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .ident "return", .ident "v", .sym ';',
+       .sym '}',
+       .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "void",
+       .ident "fmx_vol_write_", .sym '#', .sym '#', .ident "TAG",
+       .sym '(', .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ',',
+       .ident "T", .ident "v", .sym ')',
+       .sym '{',
+       .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+       .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+       .sym '&',
+       .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+       .sym '-', .num "1u", .sym ')', .sym ')',
+       .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+       .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .sym '*', .sym '(', .ident "volatile", .ident "T", .sym '*', .sym ')', .ident "p",
+       .sym '=', .ident "v", .sym ';',
+       .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+       .ident "fermix_trap", .sym '(', .num "1", .sym ')', .sym ';',
+       .sym '}']
+    auditCDefineList ["f"] [("FMX_DEFINE_VOLATILE_RW", badRhs)] =
+      .invalid (.forbiddenCDefineAlias "FMX_DEFINE_VOLATILE_RW" "FMX_TRAP") := by
   decide
 
 /-- Adversarial witness 10 (`fermix-formal#26` Bug #8):
