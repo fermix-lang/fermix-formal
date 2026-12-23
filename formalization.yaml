@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.2 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 40 verified modules under `FermixFormal/` (907 theorems — 820 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 762 `def` declarations, and 790 `#print axioms` audit entries,
+    Spans 41 verified modules under `FermixFormal/` (955 theorems — 838 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 804 `def` declarations, and 808 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -76,6 +76,7 @@ project:
     - "FermixFormal/FCoreV2Lowering.lean"
     - "FermixFormal/FCoreV2C23Bridge.lean"
     - "FermixFormal/FCoreV2PureExprAnf.lean"
+    - "FermixFormal/FCoreV2ControlExprAndCast.lean"
     - "FermixFormal/NativeX86Lowering.lean"
     - "FermixFormal/Elf64Wx.lean"
     - "FermixFormal/SimdPow2TailEquiv.lean"
@@ -101,9 +102,9 @@ related_formalizations: []
 
 status:
   scope: >-
-    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1") across 40 verified modules
-    (907 theorems — 820 public, including 33 comparator exports — 762 `def` declarations,
-    790 `#print axioms` audit entries): Core-Fermix structural
+    Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1") across 41 verified modules
+    (955 theorems — 838 public, including 33 comparator exports — 804 `def` declarations,
+    808 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -164,7 +165,7 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1")
-    across 40 verified modules (907 theorems — 820 public — 762 `def` declarations, 790 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 41 verified modules (955 theorems — 838 public — 804 `def` declarations, 808 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,

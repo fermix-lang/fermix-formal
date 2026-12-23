@@ -2457,6 +2457,80 @@ example :
 
 end SpecCheck.FCoreV2PureExprAnf
 
+/-! ## `FermixFormal.FCoreV2ControlExprAndCast` -/
+
+namespace SpecCheck.FCoreV2ControlExprAndCast
+
+open FermixFormal.FCoreV2
+open FermixFormal.FCoreV2PureExprAnf
+open FermixFormal.SourceCrossCheck
+open FermixFormal.FCoreV2ControlExprAndCast
+
+example (src dst : IntCastTy) (v : Word) :
+    evalIntCastC23 true src dst v = .ok (evalIntCast dst (evalIntCast src v)) ∧
+    evalIntCastC23 true src dst v ≠ .ub :=
+  int_cast_explicit_refines_c23 src dst v
+
+example (nextVar : Nat) (st : CtrlState) (e : CtrlExpr) (hb : CtrlVarsBelow nextVar e) :
+    let (entry, cfg) := lowerCtrlToCfg nextVar e
+    ∃ f,
+      match evalCtrl st e, execHirCfg f cfg entry st with
+      | .okVal s1 v1, .retOk s2 v2 =>
+        v2 = v1 ∧ s2.mem = s1.mem ∧ s2.trace = s1.trace ∧
+        s2.liveResources = st.liveResources ∧
+        (∀ x < nextVar, s2.env x = st.env x)
+      | .errVal s1 e1, .retErr s2 e2 =>
+        e2 = e1 ∧ s2.mem = s1.mem ∧ s2.trace = s1.trace ∧
+        s2.liveResources = st.liveResources ∧
+        (∀ x < nextVar, s2.env x = st.env x)
+      | .earlyRet s1 e1, .retErr s2 e2 =>
+        e2 = e1 ∧ s2.mem = s1.mem ∧ s2.trace = s1.trace ∧
+        s2.liveResources = st.liveResources ∧
+        (∀ x < nextVar, s2.env x = st.env x)
+      | .trap s1, .trap s2 =>
+        s2.mem = s1.mem ∧ s2.trace = s1.trace
+      | _, _ => False :=
+  ctrl_anf_lowering_to_hircfg_sound nextVar st e hb
+
+example (fnName : String) (nextVar : Nat) (e : CtrlExpr) :
+    checkTable3CtrlWitness (summarizeCtrlExpr fnName nextVar e) = .ok :=
+  summarizeCtrlExpr_passes_witness fnName nextVar e
+
+example (w : Table3CtrlWitness) (hw : checkTable3CtrlWitness w = .ok) :
+    w.implicitNarrowCount = 0 ∧
+    w.cleanupBalanced = true ∧
+    w.allMemChecked = true ∧
+    (w.matchExprCount > 0 → w.hasWildcardOrExhaustiveMatch = true) ∧
+    w.hirBlocks > 0 :=
+  checkTable3CtrlWitness_sound w hw
+
+example :
+    let st0 : CtrlState := {
+      env := fun _ => 0#64
+      mem := fun _ => 0#64
+      memCap := 8
+      liveResources := []
+      trace := []
+    }
+    let expr : CtrlExpr :=
+      .scoped 10 (.scoped 20
+        (.ifExpr (.pure (.constBool true))
+          (.matchExpr (.pure (.constInt 2#64))
+            (.cons 1#64 (.pure (.constInt 100#64))
+              (.cons 2#64 (.tryExpr (.failErr (.constInt 7#64))) .nil))
+            (.pure (.constInt 0#64)))
+          (.pure (.constInt 99#64))))
+    let (entry, cfg) := lowerCtrlToCfg 0 expr
+    ∃ s1 s2,
+      evalCtrl st0 expr = .earlyRet s1 7#64 ∧
+      execHirCfg 32 cfg entry st0 = .retErr s2 7#64 ∧
+      s1.trace = [.acquire 10, .acquire 20, .retEarly 7#64, .drop 20, .drop 10] ∧
+      s2.trace = s1.trace ∧
+      s2.liveResources = [] :=
+  ctrl_if_match_try_lifo_witness
+
+end SpecCheck.FCoreV2ControlExprAndCast
+
 /-! ## `FermixFormal.NativeX86Lowering` -/
 
 namespace SpecCheck.NativeX86Lowering

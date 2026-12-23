@@ -628,6 +628,26 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2PureExprAnf.anf_lowering_preserves_l2r_and_mem
 #print axioms FermixFormal.FCoreV2PureExprAnf.unordered_c_binop_violates_determinism_witness
 
+-- FermixFormal.FCoreV2ControlExprAndCast (Table 3 int casts, control-expr ANF→HirCfg soundness, LIFO cleanup & witnesses)
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.evalIntCast_deterministic
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.evalIntCast_idempotent
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.widen_signed_preserves_value
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.widen_unsigned_preserves_value
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.evalIntCast_in_range
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.int_cast_explicit_refines_c23
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.unguarded_narrowing_overflow_witness
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.widen_sign_and_zero_ext_witness
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.execHirCfg_fuel_mono
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.evalCtrl_preserves_env_and_live
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.ctrl_anf_lowering_to_hircfg_sound
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.checkTable3CtrlWitness_sound
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.table3_source_cross_check_aligned
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.summarizeCtrlExpr_passes_witness
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.ctrl_if_match_try_lifo_witness
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.ctrl_catch_recovery_and_restore_witness
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.ctrl_out_of_bounds_traps_safely_witness
+#print axioms FermixFormal.FCoreV2ControlExprAndCast.ctrl_table3_witness_rejects_bad_lowering
+
 -- FermixFormal.NativeX86Lowering (N1/N4 native x86_64 stack/reg/arith/branch lowering invariants)
 #print axioms FermixFormal.NativeX86Lowering.alignUp16_ge
 #print axioms FermixFormal.NativeX86Lowering.alignUp16_mod
