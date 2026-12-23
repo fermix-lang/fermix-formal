@@ -479,7 +479,7 @@ This `fmx-tv-v3` witness drives the independent source cross-checker (implemente
    (`paramModeMismatch`).
 2. **Comment/string-stripped C audit**: `#define` redefinitions or aliases of trap/asm/audited names
    are rejected (`forbiddenCDefine`, `forbiddenCDefineAlias`); the only whitelisted top-level
-   preambles are the exact `FMX_LINK_NAME(sym)` and `FMX_TRAP`/`FMX_TRAP_MSG`/`FMX_UNREACHABLE`
+   preambles are the exact `FMX_LINK_NAME(sym)`, `FMX_MMIO_BARRIER()`, and `FMX_TRAP`/`FMX_TRAP_MSG`/`FMX_UNREACHABLE`
    macros. Inline `asm`, `goto`, indirect function-pointer calls, `fmx_idx_check`, `fermix_trap`,
    `abort`, `__builtin_trap`, and undeclared raw/FFI calls inside `@flatten` C bodies fail with the
    corresponding `forbiddenAsmInCBody`, `forbiddenGotoInCBody`, `indirectFnPtrCall`,

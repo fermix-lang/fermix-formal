@@ -464,7 +464,7 @@ def forbiddenDefineRhsIdents : List String :=
 
 /-- Inline assembly keywords strictly prohibited inside audited `@flatten` C bodies. -/
 def forbiddenAsmIdents : List String :=
-  ["asm", "__asm", "__asm__"]
+  ["asm", "__asm", "__asm__", "FMX_MMIO_BARRIER"]
 
 /-- Pure C23 builtin/primitive callees allowed inside audited `@flatten` C bodies. -/
 def safeCBuiltinCallees : List String :=
@@ -549,7 +549,11 @@ def isWhitelistedTrapPreambleDefine (macroName : String) (rhs : List Tok) : Bool
 
 /-- Combined exact token-level whitelist for standard `emit_expr.fmx` top-level preamble macros. -/
 def isWhitelistedPreambleDefine (macroName : String) (rhs : List Tok) : Bool :=
-  isWhitelistedLinkNameDefine macroName rhs || isWhitelistedTrapPreambleDefine macroName rhs
+  isWhitelistedLinkNameDefine macroName rhs ||
+  isWhitelistedTrapPreambleDefine macroName rhs ||
+  (macroName == "FMX_MMIO_BARRIER" &&
+    rhs == [.sym '(', .sym ')', .ident "__asm__", .ident "__volatile__",
+            .sym '(', .strLit, .sym ':', .sym ':', .sym ':', .strLit, .sym ')'])
 
 /-- Audit all `#define` directives in a C file against forbidden trap/evasion macros and
 audited `@flatten` function names, whitelisting ONLY the exact top-level `emit_expr.fmx`
@@ -1596,6 +1600,20 @@ theorem crossCheck_rejects_fmx_trap_in_flatten_body :
 theorem crossCheck_rejects_evil_trap_define :
     auditCDefines ["f"] (lexSource "#define EVIL_TRAP(c) FMX_TRAP(c)\n") =
       .invalid (.forbiddenCDefineAlias "EVIL_TRAP" "FMX_TRAP") := by
+  decide
+
+/-- Positive witness 5: exact `emit_expr_types.fmx` `FMX_MMIO_BARRIER` compiler memory barrier
+preamble macro is accepted by `auditCDefines`. -/
+theorem crossCheck_accepts_fmx_mmio_barrier_preamble :
+    let cPreamble := "#define FMX_MMIO_BARRIER() __asm__ __volatile__(\"\" ::: \"memory\")\n"
+    auditCDefines ["f"] (lexSource cPreamble) = .ok := by
+  decide
+
+/-- Adversarial witness 10a: `FMX_MMIO_BARRIER` with extra payload is REJECTED. -/
+theorem crossCheck_rejects_fmx_mmio_barrier_extra_payload :
+    let badC := "#define FMX_MMIO_BARRIER() __asm__ __volatile__(\"\" ::: \"memory\"); fermix_trap(1)\n"
+    auditCDefines ["f"] (lexSource badC) =
+      .invalid (.forbiddenCDefineAlias "FMX_MMIO_BARRIER" "__asm__") := by
   decide
 
 /-- Adversarial witness 10 (`fermix-formal#26` Bug #8):
