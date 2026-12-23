@@ -466,6 +466,12 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.Interval.unsigned_sub_const_shifted_of_ge
 #print axioms FermixFormal.Interval.unsigned_sub_const_top_of_lt
 #print axioms FermixFormal.Interval.unsigned_sub_underflow_bug8_witness
+#print axioms FermixFormal.Interval.u64_ushiftRight_toNat
+#print axioms FermixFormal.Interval.unsigned_shr_const_sound
+#print axioms FermixFormal.Interval.unsigned_shr_const_exact_of_lt64
+#print axioms FermixFormal.Interval.unsigned_shr_const_top_of_ge64
+#print axioms FermixFormal.Interval.unsigned_shr_pow2_bounds_elim
+#print axioms FermixFormal.Interval.unsigned_shr_overshift_top_witness
 
 -- FermixFormal.FlattenAudit (fermix-formal#26 U1 unsigned subtraction BCE soundness)
 #print axioms FermixFormal.FlattenAudit.unsigned_sub_guarded_preserves_flatten_bce

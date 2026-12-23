@@ -43,7 +43,7 @@ Verification layers in CI:
 
 ---
 
-## Verified Core Modules (39 modules, 879 theorems — 800 public / 79 private helpers — / 744 defs, 770 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
+## Verified Core Modules (39 modules, 885 theorems — 806 public / 79 private helpers — / 745 defs, 776 `#print axioms` audit entries, `Lean v4.36.0`, zero `sorry`, zero custom axioms)
 
 | Module | Pillar | Key Proved Theorems & Compiler Gap Witnesses |
 | :--- | :--- | :--- |
