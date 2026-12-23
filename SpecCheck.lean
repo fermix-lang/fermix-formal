@@ -2374,6 +2374,89 @@ example :
 
 end SpecCheck.FCoreV2C23Bridge
 
+/-! ## `FermixFormal.FCoreV2PureExprAnf` -/
+
+namespace SpecCheck.FCoreV2PureExprAnf
+
+open FermixFormal.FCoreV2
+open FermixFormal.C23Refinement
+open FermixFormal.FCoreV2PureExprAnf
+
+example (env : ExprEnv) (e : PureExpr) (v1 v2 : Word)
+    (h1 : EvalPureExprRel env e v1) (h2 : EvalPureExprRel env e v2) :
+    v1 = v2 :=
+  fcore_v2_pure_expr_eval_deterministic env e v1 v2 h1 h2
+
+example (env : ExprEnv) (e : Expr) :
+    evalPureExpr env (embedExpr e) = evalExpr env e :=
+  evalPureExpr_embedExpr env e
+
+example :
+    isFc2PureScalarOp .binDiv = false ∧
+    isFc2PureScalarOp .binMod = false ∧
+    isFc2PureScalarOp .binShl = false ∧
+    isFc2PureScalarOp .binShr = false ∧
+    isFc2PureScalarOp .binAndAnd = false ∧
+    isFc2PureScalarOp .binOrOr = false ∧
+    isFc2PureScalarOp .call = false ∧
+    isFc2PureScalarOp .load = false ∧
+    isFc2PureScalarOp .store = false :=
+  pure_scalar_classifier_excludes_effectful_ops
+
+example (env : ExprEnv) (e : PureExpr) :
+    evalPureExprC23 true env e = .ok (evalPureExpr env e) ∧
+    evalPureExprC23 true env e ≠ .ub :=
+  pure_expr_wrapv_refines_c23 env e
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let i64Min : Word := 0x8000000000000000#64
+    let i64Max : Word := 0x7FFFFFFFFFFFFFFF#64
+    evalPureExprC23 true env (.binop .slt (.constInt i64Min) (.constInt 0#64)) = .ok 1#64 ∧
+    evalPureExprC23 true env (.binop .sgt (.constInt i64Max) (.constInt i64Min)) = .ok 1#64 ∧
+    evalPureExprC23 true env (.binop .sle (.constInt i64Min) (.constInt i64Min)) = .ok 1#64 ∧
+    evalPureExprC23 true env (.binop .sge (.constInt 0#64) (.constInt i64Max)) = .ok 0#64 ∧
+    evalPureExprC23 true env (.binop .eq (.constInt 7#64) (.constInt 7#64)) = .ok 1#64 ∧
+    evalPureExprC23 true env (.binop .ne (.constInt 7#64) (.constInt 8#64)) = .ok 1#64 ∧
+    evalPureExprC23 true env (.unop .logNot (.constInt 0#64)) = .ok 1#64 ∧
+    evalPureExprC23 true env (.unop .logNot (.constInt 42#64)) = .ok 0#64 ∧
+    evalPureExprC23 false env (.unop .neg (.constInt i64Min)) = .ub ∧
+    evalPureExprC23 true env (.unop .neg (.constInt i64Min)) = .ok i64Min :=
+  pure_cmp_lognot_c23_ub_free_witness
+
+example (callee : CalleeModel) (st : AnfState) (se : SrcExpr) (next : Nat)
+    (hfresh : SrcVarsBelow next se) :
+    match evalSrcL2R callee st se, evalAnf callee st (lowerToAnf next se) with
+    | .ok st1 v1, .ok st2 v2 =>
+      v2 = v1 ∧ st2.mem = st1.mem ∧ st2.trace = st1.trace ∧
+      (∀ x < next, st2.env x = st1.env x)
+    | .trap st1, .trap st2 =>
+      st2.mem = st1.mem ∧ st2.trace = st1.trace ∧
+      (∀ x < next, st2.env x = st1.env x)
+    | _, _ => False :=
+  anf_lowering_preserves_l2r_and_mem callee st se next hfresh
+
+example :
+    let callee : CalleeModel := fun _ _ m => (0#64, m)
+    let st0 : AnfState := { env := fun _ => 0#64, mem := fun _ => 1#64, trace := [] }
+    let lhs : SrcExpr := .store (.pure (.constInt 0#64)) (.pure (.constInt 10#64))
+    let rhs : SrcExpr := .load (.pure (.constInt 0#64))
+    let expr : SrcExpr := .binop .add lhs rhs
+    let l2r := evalSrcL2R callee st0 expr
+    let r2l := evalBinopR2L callee st0 .add lhs rhs
+    let anf := evalAnf callee st0 (lowerToAnf 0 expr)
+    (∃ s1 s2 s3,
+      l2r = .ok s1 20#64 ∧
+      s1.trace = [.store 0 10#64, .load 0 10#64] ∧
+      r2l = .ok s2 11#64 ∧
+      s2.trace = [.load 0 1#64, .store 0 10#64] ∧
+      anf = .ok s3 20#64 ∧
+      s3.trace = s1.trace ∧
+      s3.mem 0 = s1.mem 0) :=
+  unordered_c_binop_violates_determinism_witness
+
+end SpecCheck.FCoreV2PureExprAnf
+
 /-! ## `FermixFormal.NativeX86Lowering` -/
 
 namespace SpecCheck.NativeX86Lowering

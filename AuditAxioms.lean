@@ -616,6 +616,18 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2C23Bridge.exposing_resilient_offsets_breaks_abi_witness
 #print axioms FermixFormal.FCoreV2C23Bridge.unaligned_raw_deref_c23_ub_witness
 
+-- FermixFormal.FCoreV2PureExprAnf (fc2_expr_is_pure_scalar cmp/logNot + ANF-sequencing soundness)
+#print axioms FermixFormal.FCoreV2PureExprAnf.boolToWord_canonical
+#print axioms FermixFormal.FCoreV2PureExprAnf.evalPureExprRel_eq_evalPureExpr
+#print axioms FermixFormal.FCoreV2PureExprAnf.fcore_v2_pure_expr_eval_deterministic
+#print axioms FermixFormal.FCoreV2PureExprAnf.evalPureExpr_embedExpr
+#print axioms FermixFormal.FCoreV2PureExprAnf.pure_scalar_classifier_excludes_effectful_ops
+#print axioms FermixFormal.FCoreV2PureExprAnf.pure_expr_wrapv_refines_c23
+#print axioms FermixFormal.FCoreV2PureExprAnf.pure_cmp_produces_canonical_bool
+#print axioms FermixFormal.FCoreV2PureExprAnf.pure_cmp_lognot_c23_ub_free_witness
+#print axioms FermixFormal.FCoreV2PureExprAnf.anf_lowering_preserves_l2r_and_mem
+#print axioms FermixFormal.FCoreV2PureExprAnf.unordered_c_binop_violates_determinism_witness
+
 -- FermixFormal.NativeX86Lowering (N1/N4 native x86_64 stack/reg/arith/branch lowering invariants)
 #print axioms FermixFormal.NativeX86Lowering.alignUp16_ge
 #print axioms FermixFormal.NativeX86Lowering.alignUp16_mod

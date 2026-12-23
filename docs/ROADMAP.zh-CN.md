@@ -85,7 +85,7 @@
 
 ### 已完成 Wave 5–11 —— 已落地并机器校验的模块（`fermix-formal`）
 
-以下波次成果已在本仓**真实落地并通过内核校验**（全仓共 39 个模块、889 条定理——810 条公有 / 79 条私有辅助——745 个定义、780 条 `#print axioms` 审计项，零 `sorry`、零自定义公理）：
+以下波次成果已在本仓**真实落地并通过内核校验**（全仓共 40 个模块、907 条定理——820 条公有 / 87 条私有辅助——762 个定义、790 条 `#print axioms` 审计项，零 `sorry`、零自定义公理）：
 
 - [x] **Wave 5 — CFG 数据流与全函数 Core-IR 降级**：
   - [FermixFormal/CfgDataflow.lean](../FermixFormal/CfgDataflow.lean)（`fmx-tv-v3` `kind: "cfg"`）：`MoveLat`/`InitLat` 半格定律、基本块/后不动点健全性、死边剪枝与 `validateCfgWitness_sound`。
@@ -131,7 +131,7 @@ Phase 4 成果已**真实落地并通过机器校验**（不再仅是规划）�
     [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) 均已在
     `AuditAxioms.lean` 审计、在 `SpecCheck.lean` 锁定并由 `leanchecker` 重放。
 
-### 已验证模块清单（39 个模块、889 条定理——810 条公有）
+### 已验证模块清单（40 个模块、907 条定理——820 条公有）
 
 - `FermixFormal/Types.lean`
 - `FermixFormal/MVS.lean`
@@ -165,7 +165,7 @@ Phase 4 成果已**真实落地并通过机器校验**（不再仅是规划）�
 - `FermixFormal/FCoreV2.lean`
 - `FermixFormal/SimdVec.lean`
 - `FermixFormal/FCoreV2Lowering.lean`
-- `FermixFormal/FCoreV2C23Bridge.lean`
+- `FermixFormal/FCoreV2C23Bridge.lean`、`FermixFormal/FCoreV2PureExprAnf.lean`
 - `FermixFormal/NativeX86Lowering.lean`
 - `FermixFormal/Elf64Wx.lean`
 - `FermixFormal/SimdPow2TailEquiv.lean`
