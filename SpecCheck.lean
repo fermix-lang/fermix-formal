@@ -2531,6 +2531,143 @@ example :
 
 end SpecCheck.FCoreV2ControlExprAndCast
 
+/-! ## `FermixFormal.FCoreV2TrappingAndShortCircuit` -/
+
+namespace SpecCheck.FCoreV2TrappingAndShortCircuit
+
+open FermixFormal.FCoreV2
+open FermixFormal.C23Refinement
+open FermixFormal.FCoreV2PureExprAnf
+open FermixFormal.FCoreV2TrappingAndShortCircuit
+
+example (lhs rhs : Word) :
+    divModGuard lhs rhs = true ↔
+      rhs ≠ 0#64 ∧ ¬(lhs = i64MinWord ∧ rhs = i64NegOneWord) :=
+  divModGuard_eq_true_iff lhs rhs
+
+example (shift : Word) :
+    shiftGuard shift = true ↔ shift.toNat < 64 :=
+  shiftGuard_iff_toNat_lt_64 shift
+
+example (op : TrapBinOp) (l r : Word) :
+    (evalTrapBinOp op l r).isSome = true ↔ trapOpGuard op l r = true :=
+  evalTrapBinOp_isSome_iff_guard op l r
+
+example (l r : Word) (hg : divModGuard l r = true) :
+    evalTrapC23 .sdiv l r = .ok (l.sdiv r) ∧
+    evalTrapC23 .sdiv l r ≠ .ub ∧
+    evalTrapBinOp .sdiv l r = some (l.sdiv r) :=
+  guarded_sdiv_refines_c23 l r hg
+
+example (l r : Word) (hg : divModGuard l r = true) :
+    evalTrapC23 .smod l r = .ok (l.srem r) ∧
+    evalTrapC23 .smod l r ≠ .ub ∧
+    evalTrapBinOp .smod l r = some (l.srem r) :=
+  guarded_smod_refines_c23 l r hg
+
+example (l r : Word) (hg : shiftGuard r = true) :
+    evalTrapC23 .shl l r = .ok (l <<< r.toNat) ∧
+    evalTrapC23 .shl l r ≠ .ub ∧
+    evalTrapBinOp .shl l r = some (l <<< r.toNat) :=
+  guarded_shl_refines_c23 l r hg
+
+example (l r : Word) (hg : shiftGuard r = true) :
+    evalTrapC23 .shr l r = .ok (l.sshiftRight r.toNat) ∧
+    evalTrapC23 .shr l r ≠ .ub ∧
+    evalTrapBinOp .shr l r = some (l.sshiftRight r.toNat) :=
+  guarded_shr_refines_c23 l r hg
+
+example (l r : Word) (hz : r ≠ 0#64) :
+    evalWrappedDivModC23 .sdiv l r = .ok (l.sdiv r) ∧
+    evalWrappedDivModC23 .sdiv l r ≠ .ub :=
+  nonzero_wrap_div_refines_bv64 l r hz
+
+example :
+    divModGuard i64MinWord i64NegOneWord = false ∧
+    evalTrapC23 .sdiv i64MinWord i64NegOneWord = .ub ∧
+    evalTrapC23 .smod i64MinWord i64NegOneWord = .ub ∧
+    evalTrapBinOp .sdiv i64MinWord i64NegOneWord = none ∧
+    evalTrapBinOp .smod i64MinWord i64NegOneWord = none ∧
+    evalWrappedDivModC23 .sdiv i64MinWord i64NegOneWord = .ok i64MinWord ∧
+    evalWrappedDivModC23 .smod i64MinWord i64NegOneWord = .ok 0#64 :=
+  unguarded_div_overflow_ub_witness
+
+example :
+    divModGuard 42#64 0#64 = false ∧
+    evalTrapC23 .sdiv 42#64 0#64 = .ub ∧
+    evalTrapC23 .smod 42#64 0#64 = .ub ∧
+    evalWrappedDivModC23 .sdiv 42#64 0#64 = .trap ∧
+    evalWrappedDivModC23 .smod 42#64 0#64 = .trap ∧
+    evalTrapBinOp .sdiv 42#64 0#64 = none ∧
+    evalTrapBinOp .smod 42#64 0#64 = none :=
+  unguarded_div_by_zero_ub_witness
+
+example :
+    shiftGuard 64#64 = false ∧
+    shiftGuard i64NegOneWord = false ∧
+    evalTrapC23 .shl 1#64 64#64 = .ub ∧
+    evalTrapC23 .shr 1#64 64#64 = .ub ∧
+    evalTrapC23 .shl 1#64 i64NegOneWord = .ub ∧
+    evalTrapC23 .shr 1#64 i64NegOneWord = .ub ∧
+    evalTrapBinOp .shl 1#64 64#64 = none ∧
+    evalTrapBinOp .shr 1#64 64#64 = none ∧
+    evalTrapBinOp .shl 1#64 i64NegOneWord = none ∧
+    evalTrapBinOp .shr 1#64 i64NegOneWord = none :=
+  unguarded_shift_oob_ub_witness
+
+example (callee : CalleeModel) (st st1 : AnfState) (l r : SrcExpr) (next : Nat)
+    (hfresh : SrcVarsBelow next (.shortCircuit .andAnd l r))
+    (hl : evalSrcL2R callee st l = .ok st1 0#64) :
+    ∃ st2,
+      evalAnf callee st (lowerToAnf next (.shortCircuit .andAnd l r)) = .ok st2 0#64 ∧
+      st2.mem = st1.mem ∧
+      st2.trace = st1.trace ∧
+      (∀ x < next, st2.env x = st1.env x) :=
+  anf_and_shortcircuit_false_skips_rhs callee st st1 l r next hfresh hl
+
+example (callee : CalleeModel) (st st1 : AnfState) (l r : SrcExpr) (lv : Word) (next : Nat)
+    (hfresh : SrcVarsBelow next (.shortCircuit .orOr l r))
+    (hl : evalSrcL2R callee st l = .ok st1 lv) (hnz : lv ≠ 0#64) :
+    ∃ st2,
+      evalAnf callee st (lowerToAnf next (.shortCircuit .orOr l r)) = .ok st2 1#64 ∧
+      st2.mem = st1.mem ∧
+      st2.trace = st1.trace ∧
+      (∀ x < next, st2.env x = st1.env x) :=
+  anf_or_shortcircuit_true_skips_rhs callee st st1 l r lv next hfresh hl hnz
+
+example :
+    let callee : CalleeModel := fun _ _ m => (0#64, m)
+    let st0 : AnfState := { env := fun _ => 0#64, mem := fun _ => 1#64, trace := [] }
+    let lhs : SrcExpr := .pure (.constBool false)
+    let rhs : SrcExpr := .trapBinop .sdiv (.pure (.constInt 10#64)) (.pure (.constInt 0#64))
+    let expr : SrcExpr := .shortCircuit .andAnd lhs rhs
+    ∃ s1 s2 s3,
+      evalSrcL2R callee st0 expr = .ok s1 0#64 ∧
+      s1.trace = [] ∧
+      evalAnf callee st0 (lowerToAnf 0 expr) = .ok s2 0#64 ∧
+      s2.trace = [] ∧
+      evalShortCircuitEager callee st0 .andAnd lhs rhs = .trap s3 :=
+  eager_and_triggers_spurious_div0_trap_witness
+
+example :
+    let callee : CalleeModel := fun _ _ m => (0#64, m)
+    let st0 : AnfState := { env := fun _ => 0#64, mem := fun _ => 1#64, trace := [] }
+    let lhs : SrcExpr := .pure (.constBool true)
+    let rhs : SrcExpr := .binop .add
+      (.store (.pure (.constInt 0#64)) (.pure (.constInt 99#64)))
+      (.trapBinop .sdiv (.pure (.constInt 10#64)) (.pure (.constInt 0#64)))
+    let expr : SrcExpr := .shortCircuit .orOr lhs rhs
+    ∃ s1 s2 s3,
+      evalSrcL2R callee st0 expr = .ok s1 1#64 ∧
+      s1.mem 0 = 1#64 ∧ s1.trace = [] ∧
+      evalAnf callee st0 (lowerToAnf 0 expr) = .ok s2 1#64 ∧
+      s2.mem 0 = 1#64 ∧ s2.trace = [] ∧
+      evalShortCircuitEager callee st0 .orOr lhs rhs = .trap s3 ∧
+      s3.mem 0 = 99#64 ∧ s3.trace = [.store 0 99#64] :=
+  eager_or_triggers_spurious_trap_and_store_witness
+
+end SpecCheck.FCoreV2TrappingAndShortCircuit
+
 /-! ## `FermixFormal.NativeX86Lowering` -/
 
 namespace SpecCheck.NativeX86Lowering
