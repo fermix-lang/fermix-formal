@@ -155,23 +155,26 @@ private theorem truncAndSignExt_widen {w1 w2 : Nat} (h1 : 0 < w1) (h12 : w1 ≤ 
   intro i hi
   rw [getLsbD_truncAndSignExt (by omega) h2 _ hi, getLsbD_truncAndSignExt h1 (by omega) _ hi]
   by_cases hi2 : i < w2
-  · simp [hi2, getLsbD_truncAndSignExt h1 (by omega) v (by omega)]
+  · simp [hi2]
   · have hlast : ¬ (w2 - 1 < w1) ∨ w2 = w1 := by omega
     rcases hlast with hgt | heq
     · have hni : ¬ i < w1 := by omega
-      simp [hi2, hni, getLsbD_truncAndSignExt h1 (by omega) v (by omega), hgt]
-    · subst heq
-      have hni : ¬ i < w1 := by omega
-      simp [hi2, hni, getLsbD_truncAndSignExt h1 (by omega) v (by omega), show w1 - 1 < w1 by omega]
+      rw [ite_eq_right hi2, ite_eq_right hni]
+      rw [getLsbD_truncAndSignExt h1 (by omega) v (by omega)]
+      simp [hgt]
+    · have hni : ¬ i < w1 := by omega
+      rw [ite_eq_right hi2, ite_eq_right hni, heq]
+      rw [getLsbD_truncAndSignExt h1 (by omega) v (by omega)]
+      simp [show w1 - 1 < w1 by omega]
 
 /-- General zero-extension idempotence / unsigned widening lemma (`w1 ≤ w2 ≤ 64`). -/
-private theorem truncAndZeroExt_widen {w1 w2 : Nat} (h12 : w1 ≤ w2) (h2 : w2 ≤ 64) (v : Word) :
+private theorem truncAndZeroExt_widen {w1 w2 : Nat} (h12 : w1 ≤ w2) (_h2 : w2 ≤ 64) (v : Word) :
     truncAndZeroExt w2 (truncAndZeroExt w1 v) = truncAndZeroExt w1 v := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
   rw [getLsbD_truncAndZeroExt _ hi, getLsbD_truncAndZeroExt v hi]
   by_cases hi2 : i < w2
-  · simp [hi2, getLsbD_truncAndZeroExt v (by omega)]
+  · simp [hi2]
   · have hni : ¬ i < w1 := by omega
     simp [hi2, hni]
 
@@ -223,10 +226,10 @@ theorem widen_unsigned_preserves_value (src dst : IntCastTy) (v : Word)
       intro i hi
       rw [getLsbD_truncAndSignExt (by omega) h64 _ hi, getLsbD_truncAndZeroExt v hi]
       by_cases hi2 : i < dst.width
-      · simp [hi2, getLsbD_truncAndZeroExt v (by omega)]
+      · simp [hi2]
       · have hgt : ¬ (dst.width - 1 < src.width) := by omega
         have hni : ¬ i < src.width := by omega
-        simp [hi2, hni, getLsbD_truncAndZeroExt v (by omega), hgt]
+        rw [ite_eq_right hi2, ite_eq_right hni, getLsbD_truncAndZeroExt v (by omega), ite_eq_right hgt]
   refine ⟨heq, fun hlt64 => ?_⟩
   rw [heq]
   cases src <;> simp [IntCastTy.isSigned, IntCastTy.width] at hu hlt64
@@ -247,8 +250,39 @@ theorem widen_unsigned_preserves_value (src dst : IntCastTy) (v : Word)
 /-- Helper: sign-extending a `w`-bit word to 64 bits (`w ≤ 64`) preserves `toInt`. -/
 private theorem toInt_signExtend_64_of_le {w : Nat} (hw : w ≤ 64) (x : BitVec w) :
     (x.signExtend 64).toInt = x.toInt := by
+  have h1 : x.toInt.bmod (2 ^ w) = x.toInt := by
+    have hlo := x.le_toInt
+    have hhi := x.toInt_lt
+    unfold Int.bmod
+    cases w with
+    | zero =>
+      have hx : x = 0#0 := Subsingleton.elim _ _
+      subst hx
+      simp
+    | succ n =>
+      have hsplit : Int.ofNat (2 ^ (n + 1)) = 2 * Int.ofNat (2 ^ n) := by
+        have h : 2 ^ (n + 1) = 2 * 2 ^ n := by rw [Nat.pow_succ]; omega
+        rw [h]; simp only [Int.ofNat_eq_natCast, Int.natCast_mul]; rfl
+      have hpos : (0 : Int) < Int.ofNat (2 ^ n) := Int.ofNat_lt.mpr (Nat.two_pow_pos n)
+      have hlo' : -Int.ofNat (2 ^ n) ≤ x.toInt := by simpa [Int.ofNat_eq_natCast] using hlo
+      have hhi' : x.toInt < Int.ofNat (2 ^ n) := by simpa [Int.ofNat_eq_natCast] using hhi
+      by_cases hnonneg : 0 ≤ x.toInt
+      · have heq : x.toInt % Int.ofNat (2 ^ (n + 1)) = x.toInt :=
+          Int.emod_eq_of_lt hnonneg (by omega)
+        change (if x.toInt % Int.ofNat (2 ^ (n + 1)) < (Int.ofNat (2 ^ (n + 1)) + 1) / 2
+                then x.toInt % Int.ofNat (2 ^ (n + 1))
+                else x.toInt % Int.ofNat (2 ^ (n + 1)) - Int.ofNat (2 ^ (n + 1))) = x.toInt
+        rw [heq]
+        exact ite_eq_left (by omega)
+      · have heq : x.toInt % Int.ofNat (2 ^ (n + 1)) = x.toInt + Int.ofNat (2 ^ (n + 1)) := by
+          rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
+        change (if x.toInt % Int.ofNat (2 ^ (n + 1)) < (Int.ofNat (2 ^ (n + 1)) + 1) / 2
+                then x.toInt % Int.ofNat (2 ^ (n + 1))
+                else x.toInt % Int.ofNat (2 ^ (n + 1)) - Int.ofNat (2 ^ (n + 1))) = x.toInt
+        rw [heq, ite_eq_right (by omega)]
+        omega
   rw [BitVec.toInt_signExtend, Nat.min_eq_right hw]
-  exact Int.bmod_eq_self (by have := x.le_toInt; omega) (by have := x.toInt_lt; omega)
+  simpa using h1
 
 /-- Every `evalIntCast dst v` lies strictly within `[dst.minInt, dst.maxInt]`. -/
 theorem evalIntCast_in_range (dst : IntCastTy) (v : Word) :
@@ -270,16 +304,20 @@ theorem evalIntCast_in_range (dst : IntCastTy) (v : Word) :
     exact ⟨(v.setWidth 64).le_toInt, by have := (v.setWidth 64).toInt_lt; omega⟩
   · have hlt : (v.setWidth 8).toNat < 2 ^ 8 := (v.setWidth 8).isLt
     rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by rw [BitVec.toNat_setWidth]; omega)]
-    exact ⟨Int.natCast_nonneg _, by exact_mod_cast Nat.le_of_lt_succ (by omega)⟩
+    have hm : (v.setWidth 8).toNat ≤ 255 := by omega
+    exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr (by simpa [BitVec.toNat_setWidth] using hm)⟩
   · have hlt : (v.setWidth 16).toNat < 2 ^ 16 := (v.setWidth 16).isLt
     rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by rw [BitVec.toNat_setWidth]; omega)]
-    exact ⟨Int.natCast_nonneg _, by exact_mod_cast Nat.le_of_lt_succ (by omega)⟩
+    have hm : (v.setWidth 16).toNat ≤ 65535 := by omega
+    exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr (by simpa [BitVec.toNat_setWidth] using hm)⟩
   · have hlt : (v.setWidth 32).toNat < 2 ^ 32 := (v.setWidth 32).isLt
     rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by rw [BitVec.toNat_setWidth]; omega)]
-    exact ⟨Int.natCast_nonneg _, by exact_mod_cast Nat.le_of_lt_succ (by omega)⟩
+    have hm : (v.setWidth 32).toNat ≤ 4294967295 := by omega
+    exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr (by simpa [BitVec.toNat_setWidth] using hm)⟩
   · have hlt : (v.setWidth 64).toNat < 2 ^ 64 := (v.setWidth 64).isLt
     rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by rw [BitVec.toNat_setWidth]; omega)]
-    exact ⟨Int.natCast_nonneg _, by exact_mod_cast Nat.le_of_lt_succ (by omega)⟩
+    have hm : (v.setWidth 64).toNat ≤ 18446744073709551615 := by omega
+    exact ⟨Int.natCast_nonneg _, Int.ofNat_le.mpr (by simpa [BitVec.toNat_setWidth] using hm)⟩
 
 /-- Restricted C23 cast semantics:
 - `explicitTwoComp = true`: emits explicit two's-complement truncation + sign/zero-extension
@@ -646,7 +684,7 @@ theorem execHirCfg_fuel_mono : ∀ (f1 f2 : Nat) (cfg : HirCfg) (bb : BlockId) (
       | none => rfl
       | some blk =>
         cases hi : execHirInstrs st blk.instrs with
-        | error stErr => rfl
+        | error stErr => simp only [hblk, hi]
         | ok st' =>
           cases ht : blk.term with
           | jump target =>
@@ -663,9 +701,9 @@ theorem execHirCfg_fuel_mono : ∀ (f1 f2 : Nat) (cfg : HirCfg) (bb : BlockId) (
             simp only [hblk, hi, ht] at hne ⊢
             exact execHirCfg_fuel_mono f1 f2' cfg
               (lookupSwitchTag (evalPureExpr st'.env scrut) cases dBb) st' (by omega) hne
-          | retOk _ => rfl
-          | retErr _ => rfl
-          | trap => rfl
+          | retOk _ => simp only [hblk, hi, ht]
+          | retErr _ => simp only [hblk, hi, ht]
+          | trap => simp only [hblk, hi, ht]
 
 /-- Three continuation targets threaded during ANF-to-`HirCfg` lowering:
 normal value (`okBb`/`okDst`), catchable error (`errBb`/`errDst`), and committed `?` early
@@ -876,28 +914,26 @@ private theorem evalPureExpr_congr {bound : Nat} {e1 e2 : ExprEnv} {pe : PureExp
   | binop op l r ihl ihr => simp [evalPureExpr, ihl hb.1, ihr hb.2]
 
 mutual
-private theorem ctrlVarsBelow_mono {b1 b2 : Nat} {e : CtrlExpr}
-    (hle : b1 ≤ b2) (h : CtrlVarsBelow b1 e) : CtrlVarsBelow b2 e := by
-  cases e with
-  | pure pe => exact pureVarsBelow_mono hle h
-  | cast _ inner => exact ctrlVarsBelow_mono hle h
-  | load addr => exact ctrlVarsBelow_mono hle h
-  | store addr val => exact ⟨ctrlVarsBelow_mono hle h.1, ctrlVarsBelow_mono hle h.2⟩
-  | failErr err => exact pureVarsBelow_mono hle h
-  | scoped _ body => exact ctrlVarsBelow_mono hle h
-  | ifExpr c t f =>
-      exact ⟨ctrlVarsBelow_mono hle h.1, ctrlVarsBelow_mono hle h.2.1, ctrlVarsBelow_mono hle h.2.2⟩
-  | matchExpr s arms d =>
-      exact ⟨ctrlVarsBelow_mono hle h.1, ctrlArmsVarsBelow_mono hle h.2.1, ctrlVarsBelow_mono hle h.2.2⟩
-  | tryExpr inner => exact ctrlVarsBelow_mono hle h
-  | catchExpr inner ev handler =>
-      exact ⟨ctrlVarsBelow_mono hle h.1, Nat.lt_of_lt_of_le h.2.1 hle, ctrlVarsBelow_mono hle h.2.2⟩
+private theorem ctrlVarsBelow_mono {b1 b2 : Nat} : {e : CtrlExpr} →
+    b1 ≤ b2 → CtrlVarsBelow b1 e → CtrlVarsBelow b2 e
+  | .pure _, hle, h => pureVarsBelow_mono hle h
+  | .cast _ inner, hle, h => ctrlVarsBelow_mono (e := inner) hle h
+  | .load addr, hle, h => ctrlVarsBelow_mono (e := addr) hle h
+  | .store addr val, hle, h => ⟨ctrlVarsBelow_mono (e := addr) hle h.1, ctrlVarsBelow_mono (e := val) hle h.2⟩
+  | .failErr _, hle, h => pureVarsBelow_mono hle h
+  | .scoped _ body, hle, h => ctrlVarsBelow_mono (e := body) hle h
+  | .ifExpr c t f, hle, h =>
+      ⟨ctrlVarsBelow_mono (e := c) hle h.1, ctrlVarsBelow_mono (e := t) hle h.2.1, ctrlVarsBelow_mono (e := f) hle h.2.2⟩
+  | .matchExpr s arms d, hle, h =>
+      ⟨ctrlVarsBelow_mono (e := s) hle h.1, ctrlArmsVarsBelow_mono (arms := arms) hle h.2.1, ctrlVarsBelow_mono (e := d) hle h.2.2⟩
+  | .tryExpr inner, hle, h => ctrlVarsBelow_mono (e := inner) hle h
+  | .catchExpr inner _ handler, hle, h =>
+      ⟨ctrlVarsBelow_mono (e := inner) hle h.1, Nat.lt_of_lt_of_le h.2.1 hle, ctrlVarsBelow_mono (e := handler) hle h.2.2⟩
 
-private theorem ctrlArmsVarsBelow_mono {b1 b2 : Nat} {arms : CtrlArms}
-    (hle : b1 ≤ b2) (h : CtrlArmsVarsBelow b1 arms) : CtrlArmsVarsBelow b2 arms := by
-  cases arms with
-  | nil => trivial
-  | cons _ body rest => exact ⟨ctrlVarsBelow_mono hle h.1, ctrlArmsVarsBelow_mono hle h.2⟩
+private theorem ctrlArmsVarsBelow_mono {b1 b2 : Nat} : {arms : CtrlArms} →
+    b1 ≤ b2 → CtrlArmsVarsBelow b1 arms → CtrlArmsVarsBelow b2 arms
+  | .nil, _, _ => trivial
+  | .cons _ body rest, hle, h => ⟨ctrlVarsBelow_mono (e := body) hle h.1, ctrlArmsVarsBelow_mono (arms := rest) hle h.2⟩
 end
 
 /-- Helper stating `acquireResState` pushes `resId`. -/
@@ -962,19 +998,20 @@ theorem evalCtrl_preserves_env_and_live (st : CtrlState) (e : CtrlExpr) :
     | .earlyRet s' _ => s'.env = st.env ∧ s'.liveResources = st.liveResources ∧ s'.memCap = st.memCap
     | .trap _ => True := by
   cases e with
-  | pure _ => exact ⟨rfl, rfl, rfl⟩
+  | pure _ => simp [evalCtrl]
   | cast _ inner =>
     have hi := evalCtrl_preserves_env_and_live st inner
     simp only [evalCtrl]
-    cases evalCtrl st inner <;> exact hi
+    cases h1 : evalCtrl st inner <;> rw [h1] at hi <;> exact hi
   | load addr =>
     have ha := evalCtrl_preserves_env_and_live st addr
     simp only [evalCtrl]
     cases h1 : evalCtrl st addr with
     | okVal s1 av =>
-      rw [h1] at ha
-      dsimp only
-      split <;> exact ha
+      rw [h1] at ha; dsimp only at ha ⊢
+      by_cases hcap : av.toNat < s1.memCap
+      · simp only [hcap, ↓reduceIte]; exact ha
+      · simp only [hcap, ↓reduceIte]
     | errVal s1 e => rw [h1] at ha; exact ha
     | earlyRet s1 e => rw [h1] at ha; exact ha
     | trap s1 => trivial
@@ -983,24 +1020,23 @@ theorem evalCtrl_preserves_env_and_live (st : CtrlState) (e : CtrlExpr) :
     simp only [evalCtrl]
     cases h1 : evalCtrl st addr with
     | okVal s1 av =>
-      rw [h1] at ha
+      rw [h1] at ha; dsimp only at ha ⊢
       have hv := evalCtrl_preserves_env_and_live s1 val
-      dsimp only
       cases h2 : evalCtrl s1 val with
       | okVal s2 vv =>
-        rw [h2] at hv
-        dsimp only
-        split
-        · exact ⟨hv.1.trans ha.1, hv.2.1.trans ha.2.1, hv.2.2.trans ha.2.2⟩
-        · trivial
-      | errVal s2 e => rw [h2] at hv; exact ⟨hv.1.trans ha.1, hv.2.1.trans ha.2.1, hv.2.2.trans ha.2.2⟩
-      | earlyRet s2 e => rw [h2] at hv; exact ⟨hv.1.trans ha.1, hv.2.1.trans ha.2.1, hv.2.2.trans ha.2.2⟩
+        rw [h2] at hv; dsimp only at hv ⊢
+        by_cases hcap : av.toNat < s2.memCap
+        · simp only [hcap, ↓reduceIte]
+          exact ⟨hv.1.trans ha.1, hv.2.1.trans ha.2.1, hv.2.2.trans ha.2.2⟩
+        · simp only [hcap, ↓reduceIte]
+      | errVal s2 e => rw [h2] at hv; dsimp only at hv ⊢; exact ⟨hv.1.trans ha.1, hv.2.1.trans ha.2.1, hv.2.2.trans ha.2.2⟩
+      | earlyRet s2 e => rw [h2] at hv; dsimp only at hv ⊢; exact ⟨hv.1.trans ha.1, hv.2.1.trans ha.2.1, hv.2.2.trans ha.2.2⟩
       | trap s2 => trivial
     | errVal s1 e => rw [h1] at ha; exact ha
     | earlyRet s1 e => rw [h1] at ha; exact ha
     | trap s1 => trivial
-  | failErr _ => exact ⟨rfl, rfl, rfl⟩
-  | scoped resId body =>
+  | failErr _ => simp [evalCtrl]
+  | «scoped» resId body =>
     simp only [evalCtrl]
     cases haq : acquireResState st resId with
     | none => trivial
@@ -1018,37 +1054,29 @@ theorem evalCtrl_preserves_env_and_live (st : CtrlState) (e : CtrlExpr) :
                                       trace := st.trace ++ [.acquire resId] } body with
         | trap s1 => trivial
         | okVal s1 v =>
-          rw [he] at hb
-          simp only [exitScopeOutcome, dropResState, hb.2.1, beq_self_eq_true, ↓reduceIte]
-          exact ⟨hb.1, rfl, hb.2.2⟩
+          rw [he] at hb; dsimp only at hb
+          simp [exitScopeOutcome, dropResState, hb.2.1, hb.1, hb.2.2]
         | errVal s1 err =>
-          rw [he] at hb
-          simp only [exitScopeOutcome, dropResState, hb.2.1, beq_self_eq_true, ↓reduceIte]
-          exact ⟨hb.1, rfl, hb.2.2⟩
+          rw [he] at hb; dsimp only at hb
+          simp [exitScopeOutcome, dropResState, hb.2.1, hb.1, hb.2.2]
         | earlyRet s1 err =>
-          rw [he] at hb
-          simp only [exitScopeOutcome, dropResState, hb.2.1, beq_self_eq_true, ↓reduceIte]
-          exact ⟨hb.1, rfl, hb.2.2⟩
+          rw [he] at hb; dsimp only at hb
+          simp [exitScopeOutcome, dropResState, hb.2.1, hb.1, hb.2.2]
   | ifExpr cond t f =>
     have hc := evalCtrl_preserves_env_and_live st cond
     simp only [evalCtrl]
     cases h1 : evalCtrl st cond with
     | okVal s1 cv =>
-      rw [h1] at hc
-      dsimp only
-      split
-      · have ht := evalCtrl_preserves_env_and_live s1 t
-        cases h2 : evalCtrl s1 t <;> rw [h2] at ht
-        · exact ⟨ht.1.trans hc.1, ht.2.1.trans hc.2.1, ht.2.2.trans hc.2.2⟩
-        · exact ⟨ht.1.trans hc.1, ht.2.1.trans hc.2.1, ht.2.2.trans hc.2.2⟩
-        · exact ⟨ht.1.trans hc.1, ht.2.1.trans hc.2.1, ht.2.2.trans hc.2.2⟩
-        · trivial
-      · have hf := evalCtrl_preserves_env_and_live s1 f
-        cases h2 : evalCtrl s1 f <;> rw [h2] at hf
-        · exact ⟨hf.1.trans hc.1, hf.2.1.trans hc.2.1, hf.2.2.trans hc.2.2⟩
-        · exact ⟨hf.1.trans hc.1, hf.2.1.trans hc.2.1, hf.2.2.trans hc.2.2⟩
-        · exact ⟨hf.1.trans hc.1, hf.2.1.trans hc.2.1, hf.2.2.trans hc.2.2⟩
-        · trivial
+      rw [h1] at hc; dsimp only at hc ⊢
+      by_cases hcv : (cv != 0#64) = true
+      · simp only [hcv, ↓reduceIte]
+        have ht := evalCtrl_preserves_env_and_live s1 t
+        cases h2 : evalCtrl s1 t <;> rw [h2] at ht <;> dsimp only at ht ⊢
+        all_goals exact ⟨ht.1.trans hc.1, ht.2.1.trans hc.2.1, ht.2.2.trans hc.2.2⟩
+      · simp only [hcv, Bool.false_eq_true, ↓reduceIte]
+        have hf := evalCtrl_preserves_env_and_live s1 f
+        cases h2 : evalCtrl s1 f <;> rw [h2] at hf <;> dsimp only at hf ⊢
+        all_goals exact ⟨hf.1.trans hc.1, hf.2.1.trans hc.2.1, hf.2.2.trans hc.2.2⟩
     | errVal s1 e => rw [h1] at hc; exact hc
     | earlyRet s1 e => rw [h1] at hc; exact hc
     | trap s1 => trivial
@@ -1057,20 +1085,17 @@ theorem evalCtrl_preserves_env_and_live (st : CtrlState) (e : CtrlExpr) :
     simp only [evalCtrl]
     cases h1 : evalCtrl st scrut with
     | okVal s1 sv =>
-      rw [h1] at hs
+      rw [h1] at hs; dsimp only at hs ⊢
       have ha := evalCtrlArms_preserves_env_and_live s1 sv arms dflt
-      cases h2 : evalCtrlArms s1 sv arms dflt <;> rw [h2] at ha
-      · exact ⟨ha.1.trans hs.1, ha.2.1.trans hs.2.1, ha.2.2.trans hs.2.2⟩
-      · exact ⟨ha.1.trans hs.1, ha.2.1.trans hs.2.1, ha.2.2.trans hs.2.2⟩
-      · exact ⟨ha.1.trans hs.1, ha.2.1.trans hs.2.1, ha.2.2.trans hs.2.2⟩
-      · trivial
+      cases h2 : evalCtrlArms s1 sv arms dflt <;> rw [h2] at ha <;> dsimp only at ha ⊢
+      all_goals exact ⟨ha.1.trans hs.1, ha.2.1.trans hs.2.1, ha.2.2.trans hs.2.2⟩
     | errVal s1 e => rw [h1] at hs; exact hs
     | earlyRet s1 e => rw [h1] at hs; exact hs
     | trap s1 => trivial
   | tryExpr inner =>
     have hi := evalCtrl_preserves_env_and_live st inner
     simp only [evalCtrl]
-    cases evalCtrl st inner <;> exact hi
+    cases h1 : evalCtrl st inner <;> rw [h1] at hi <;> exact hi
   | catchExpr inner errVar handler =>
     have hi := evalCtrl_preserves_env_and_live st inner
     simp only [evalCtrl]
@@ -1079,22 +1104,22 @@ theorem evalCtrl_preserves_env_and_live (st : CtrlState) (e : CtrlExpr) :
     | earlyRet s1 e => rw [h1] at hi; exact hi
     | trap s1 => trivial
     | errVal s1 e =>
-      rw [h1] at hi
-      dsimp only
+      rw [h1] at hi; dsimp only at hi ⊢
       have hh := evalCtrl_preserves_env_and_live
         { s1 with env := updEnv s1.env errVar e, trace := s1.trace ++ [.caught e] } handler
       cases h2 : evalCtrl { s1 with env := updEnv s1.env errVar e,
                                     trace := s1.trace ++ [.caught e] } handler with
       | okVal s2 v =>
-        rw [h2] at hh
+        rw [h2] at hh; dsimp only at hh ⊢
         exact ⟨hi.1, hh.2.1.trans hi.2.1, hh.2.2.trans hi.2.2⟩
       | errVal s2 err =>
-        rw [h2] at hh
+        rw [h2] at hh; dsimp only at hh ⊢
         exact ⟨hi.1, hh.2.1.trans hi.2.1, hh.2.2.trans hi.2.2⟩
       | earlyRet s2 err =>
-        rw [h2] at hh
+        rw [h2] at hh; dsimp only at hh ⊢
         exact ⟨hi.1, hh.2.1.trans hi.2.1, hh.2.2.trans hi.2.2⟩
       | trap s2 => trivial
+termination_by sizeOf e
 
 private theorem evalCtrlArms_preserves_env_and_live (st : CtrlState) (sv : Word)
     (arms : CtrlArms) (dflt : CtrlExpr) :
@@ -1104,12 +1129,15 @@ private theorem evalCtrlArms_preserves_env_and_live (st : CtrlState) (sv : Word)
     | .earlyRet s' _ => s'.env = st.env ∧ s'.liveResources = st.liveResources ∧ s'.memCap = st.memCap
     | .trap _ => True := by
   cases arms with
-  | nil => exact evalCtrl_preserves_env_and_live st dflt
+  | nil => simpa [evalCtrlArms] using evalCtrl_preserves_env_and_live st dflt
   | cons tag body rest =>
     simp only [evalCtrlArms]
-    split
-    · exact evalCtrl_preserves_env_and_live st body
-    · exact evalCtrlArms_preserves_env_and_live st sv rest dflt
+    by_cases htag : (sv == tag) = true
+    · simp only [htag, ↓reduceIte]
+      exact evalCtrl_preserves_env_and_live st body
+    · simp only [htag, Bool.false_eq_true, ↓reduceIte]
+      exact evalCtrlArms_preserves_env_and_live st sv rest dflt
+termination_by sizeOf arms + sizeOf dflt
 end
 
 /-- Helper stating `evalCtrl` agrees on memory, `memCap`, `liveResources`, `trace`, and outcome
@@ -1186,7 +1214,7 @@ private theorem evalCtrl_congr_env {bound : Nat} {e : CtrlExpr} {s1 s2 : CtrlSta
     · exact ha
   | failErr err =>
     exact ⟨evalPureExpr_congr hb heq, hmem, hcap, hlive, htr⟩
-  | scoped resId body =>
+  | «scoped» resId body =>
     simp only [evalCtrl]
     have haq : (resId ∈ s1.liveResources) = (resId ∈ s2.liveResources) := by rw [hlive]
     by_cases hmemR : resId ∈ s1.liveResources
@@ -1440,7 +1468,7 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
     · simp only [b4, b3, b2, b1, emitBlock, allocBb, allocVar] at hv ha ⊢; omega
   | failErr err =>
     simp [compileCtrl, allocBb, emitBlock, setBlock, CfgExtends]
-  | scoped resId body =>
+  | «scoped» resId body =>
     simp only [compileCtrl]
     let cleanOk := b.nextBb
     let cleanErr := b.nextBb + 1
@@ -1914,7 +1942,7 @@ private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCon
     · simp only [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, hne,
         ne_eq, not_false_eq_true]
     · simpa [compileCtrl, allocBb, execHirCfg, hblk, execHirInstrs, execHirInstr, env'] using hp
-  | scoped resId body =>
+  | «scoped» resId body =>
     let cleanOk := b.nextBb
     let cleanErr := b.nextBb + 1
     let cleanRet := b.nextBb + 2
