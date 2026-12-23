@@ -1153,6 +1153,34 @@ private def CtrlOutcomeRel : CtrlOutcome → CtrlOutcome → Prop
   | .trap s1, .trap s2 => CtrlStateRel s1 s2
   | _, _ => False
 
+private theorem exitScopeOutcome_rel {r : Nat} {o1 o2 : CtrlOutcome}
+    (h : CtrlOutcomeRel o1 o2) :
+    CtrlOutcomeRel (exitScopeOutcome r o1) (exitScopeOutcome r o2) := by
+  have step : ∀ (s1 s2 : CtrlState), CtrlStateRel s1 s2 →
+      (match dropResState s1 r, dropResState s2 r with
+       | some a, some b => CtrlStateRel a b
+       | none, none => True
+       | _, _ => False) := by
+    intro s1 s2 ⟨hm, hc, hl, ht⟩
+    unfold dropResState
+    rw [hl]
+    cases s2.liveResources with
+    | nil => trivial
+    | cons top rest =>
+      by_cases heq : (top == r) = true
+      · simp [heq, CtrlStateRel, hm, hc, ht]
+      · simp [heq]
+  cases o1 <;> cases o2 <;> simp only [CtrlOutcomeRel] at h ⊢
+  all_goals try exact h
+  all_goals
+    rcases h with ⟨rfl, hrel⟩
+    have hs := step _ _ hrel
+    simp only [exitScopeOutcome]
+    cases hd1 : dropResState _ r <;> cases hd2 : dropResState _ r <;>
+      simp only [hd1, hd2] at hs ⊢
+    · exact hrel
+    · exact ⟨trivial, hs⟩
+
 mutual
 private theorem evalCtrl_congr_env {bound : Nat} {e : CtrlExpr} {s1 s2 : CtrlState}
     (hb : CtrlVarsBelow bound e)
@@ -1162,50 +1190,55 @@ private theorem evalCtrl_congr_env {bound : Nat} {e : CtrlExpr} {s1 s2 : CtrlSta
   rcases hrel with ⟨hmem, hcap, hlive, htr⟩
   cases e with
   | pure pe =>
+    simp only [evalCtrl, CtrlOutcomeRel, CtrlStateRel]
     exact ⟨evalPureExpr_congr hb heq, hmem, hcap, hlive, htr⟩
   | cast ty inner =>
-    have hi := evalCtrl_congr_env hb ⟨hmem, hcap, hlive, htr⟩ heq
+    have hi := evalCtrl_congr_env (e := inner) hb ⟨hmem, hcap, hlive, htr⟩ heq
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 inner <;> cases h2 : evalCtrl s2 inner <;>
-      rw [h1, h2] at hi <;> simp only [CtrlOutcomeRel] at hi ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at hi ⊢
     · exact ⟨congrArg (evalIntCast ty) hi.1, hi.2⟩
     · exact hi
     · exact hi
     · exact hi
   | load addr =>
-    have ha := evalCtrl_congr_env hb ⟨hmem, hcap, hlive, htr⟩ heq
+    have ha := evalCtrl_congr_env (e := addr) hb ⟨hmem, hcap, hlive, htr⟩ heq
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 addr <;> cases h2 : evalCtrl s2 addr <;>
-      rw [h1, h2] at ha <;> simp only [CtrlOutcomeRel] at ha ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at ha ⊢
     · rcases ha with ⟨rfl, hm, hc, hl, ht⟩
-      dsimp only
+      rename_i st1 v st2
       rw [hc]
-      split
-      · exact ⟨by rw [hm], hm, hc, hl, by rw [ht, hm]⟩
-      · exact ⟨hm, hc, hl, ht⟩
+      by_cases hlt : v.toNat < st2.memCap
+      · simp only [hlt, ↓reduceIte, CtrlStateRel]
+        exact ⟨by rw [hm], hm, trivial, hl, by rw [ht, hm]⟩
+      · simp only [hlt, ↓reduceIte, CtrlStateRel]
+        exact ⟨hm, hc, hl, ht⟩
     · exact ha
     · exact ha
     · exact ha
   | store addr val =>
-    have ha := evalCtrl_congr_env hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
+    have ha := evalCtrl_congr_env (e := addr) hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
     have hp1 := evalCtrl_preserves_env_and_live s1 addr
     have hp2 := evalCtrl_preserves_env_and_live s2 addr
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 addr <;> cases h2 : evalCtrl s2 addr <;>
-      rw [h1, h2] at ha hp1 hp2 <;> simp only [CtrlOutcomeRel] at ha ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at ha hp1 hp2 ⊢
     · rcases ha with ⟨rfl, hma, hca, hla, hta⟩
-      have heq1 : ∀ x < bound, s1_1.env x = s2_1.env x := fun x hx => by
+      rename_i st1 av st2
+      have heq1 : ∀ x < bound, st1.env x = st2.env x := fun x hx => by
         rw [hp1.1, hp2.1]; exact heq x hx
-      have hv := evalCtrl_congr_env hb.2 ⟨hma, hca, hla, hta⟩ heq1
-      dsimp only
-      cases hv1 : evalCtrl s1_1 val <;> cases hv2 : evalCtrl s2_1 val <;>
-        rw [hv1, hv2] at hv <;> simp only [CtrlOutcomeRel] at hv ⊢
+      have hv := evalCtrl_congr_env (e := val) hb.2 ⟨hma, hca, hla, hta⟩ heq1
+      cases hv1 : evalCtrl st1 val <;> cases hv2 : evalCtrl st2 val <;>
+        simp only [hv1, hv2, CtrlOutcomeRel] at hv ⊢
       · rcases hv with ⟨rfl, hmv, hcv, hlv, htv⟩
-        dsimp only
+        rename_i st1' vv st2'
         rw [hcv]
-        split
-        · exact ⟨rfl, by rw [hmv], hcv, hlv, by rw [htv]⟩
-        · exact ⟨hmv, hcv, hlv, htv⟩
+        by_cases hlt : av.toNat < st2'.memCap
+        · simp only [hlt, ↓reduceIte, CtrlStateRel]
+          exact ⟨trivial, by rw [hmv], trivial, hlv, by rw [htv]⟩
+        · simp only [hlt, ↓reduceIte, CtrlStateRel]
+          exact ⟨hmv, hcv, hlv, htv⟩
       · exact hv
       · exact hv
       · exact hv
@@ -1213,133 +1246,91 @@ private theorem evalCtrl_congr_env {bound : Nat} {e : CtrlExpr} {s1 s2 : CtrlSta
     · exact ha
     · exact ha
   | failErr err =>
+    simp only [evalCtrl, CtrlOutcomeRel, CtrlStateRel]
     exact ⟨evalPureExpr_congr hb heq, hmem, hcap, hlive, htr⟩
   | «scoped» resId body =>
     simp only [evalCtrl]
-    have haq : (resId ∈ s1.liveResources) = (resId ∈ s2.liveResources) := by rw [hlive]
     by_cases hmemR : resId ∈ s1.liveResources
     · have hmemR2 : resId ∈ s2.liveResources := by rwa [← hlive]
-      simp [acquireResState, hmemR, hmemR2, CtrlOutcomeRel, hmem, hcap, hlive, htr]
+      simp [acquireResState, hmemR2, CtrlOutcomeRel, CtrlStateRel, hmem, hcap, hlive, htr]
     · have hmemR2 : resId ∉ s2.liveResources := by rwa [← hlive]
       simp only [acquireResState, hmemR, hmemR2, ↓reduceIte]
-      have hbody := evalCtrl_congr_env hb
+      have hbody := evalCtrl_congr_env (e := body) hb
+        (s1 := { s1 with liveResources := resId :: s1.liveResources,
+                         trace := s1.trace ++ [.acquire resId] })
+        (s2 := { s2 with liveResources := resId :: s2.liveResources,
+                         trace := s2.trace ++ [.acquire resId] })
         ⟨hmem, hcap, by simp [hlive], by simp [htr]⟩ heq
-      cases hb1 : evalCtrl { s1 with liveResources := resId :: s1.liveResources,
-                                     trace := s1.trace ++ [.acquire resId] } body <;>
-      cases hb2 : evalCtrl { s2 with liveResources := resId :: s2.liveResources,
-                                     trace := s2.trace ++ [.acquire resId] } body <;>
-        rw [hb1, hb2] at hbody <;> simp only [CtrlOutcomeRel] at hbody ⊢
-      · rcases hbody with ⟨rfl, hm, hc, hl, ht⟩
-        simp only [exitScopeOutcome]
-        cases hd1 : dropResState _ resId <;> cases hd2 : dropResState _ resId
-        · exact ⟨hm, hc, hl, ht⟩
-        · exfalso; unfold dropResState at hd1 hd2; rw [hl] at hd1; simp_all
-        · exfalso; unfold dropResState at hd1 hd2; rw [hl] at hd1; simp_all
-        · unfold dropResState at hd1 hd2
-          cases hl1 : _ with
-          | nil => simp [hl1] at hd1
-          | cons t rs =>
-            rw [hl1] at hd1 hl; rw [← hl] at hd2
-            simp only at hd1 hd2
-            split at hd1
-            · rename_i htEq; simp only [htEq, ↓reduceIte] at hd2
-              cases hd1; cases hd2
-              exact ⟨rfl, hm, hc, rfl, by rw [ht]⟩
-            · cases hd1
-      · rcases hbody with ⟨rfl, hm, hc, hl, ht⟩
-        simp only [exitScopeOutcome]
-        cases hd1 : dropResState _ resId <;> cases hd2 : dropResState _ resId
-        · exact ⟨hm, hc, hl, ht⟩
-        · exfalso; unfold dropResState at hd1 hd2; rw [hl] at hd1; simp_all
-        · exfalso; unfold dropResState at hd1 hd2; rw [hl] at hd1; simp_all
-        · unfold dropResState at hd1 hd2
-          cases hl1 : _ with
-          | nil => simp [hl1] at hd1
-          | cons t rs =>
-            rw [hl1] at hd1 hl; rw [← hl] at hd2
-            simp only at hd1 hd2
-            split at hd1
-            · rename_i htEq; simp only [htEq, ↓reduceIte] at hd2
-              cases hd1; cases hd2
-              exact ⟨rfl, hm, hc, rfl, by rw [ht]⟩
-            · cases hd1
-      · rcases hbody with ⟨rfl, hm, hc, hl, ht⟩
-        simp only [exitScopeOutcome]
-        cases hd1 : dropResState _ resId <;> cases hd2 : dropResState _ resId
-        · exact ⟨hm, hc, hl, ht⟩
-        · exfalso; unfold dropResState at hd1 hd2; rw [hl] at hd1; simp_all
-        · exfalso; unfold dropResState at hd1 hd2; rw [hl] at hd1; simp_all
-        · unfold dropResState at hd1 hd2
-          cases hl1 : _ with
-          | nil => simp [hl1] at hd1
-          | cons t rs =>
-            rw [hl1] at hd1 hl; rw [← hl] at hd2
-            simp only at hd1 hd2
-            split at hd1
-            · rename_i htEq; simp only [htEq, ↓reduceIte] at hd2
-              cases hd1; cases hd2
-              exact ⟨rfl, hm, hc, rfl, by rw [ht]⟩
-            · cases hd1
-      · exact hbody
+      exact exitScopeOutcome_rel hbody
   | ifExpr c t f =>
-    have hc := evalCtrl_congr_env hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
+    have hc := evalCtrl_congr_env (e := c) hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
     have hp1 := evalCtrl_preserves_env_and_live s1 c
     have hp2 := evalCtrl_preserves_env_and_live s2 c
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 c <;> cases h2 : evalCtrl s2 c <;>
-      rw [h1, h2] at hc hp1 hp2 <;> simp only [CtrlOutcomeRel] at hc ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at hc hp1 hp2 ⊢
     · rcases hc with ⟨rfl, hmc, hcc, hlc, htc⟩
-      have heq1 : ∀ x < bound, _ = _ := fun x hx => by rw [hp1.1, hp2.1]; exact heq x hx
-      dsimp only
-      split
-      · exact evalCtrl_congr_env hb.2.1 ⟨hmc, hcc, hlc, htc⟩ heq1
-      · exact evalCtrl_congr_env hb.2.2 ⟨hmc, hcc, hlc, htc⟩ heq1
+      rename_i st1 cv st2
+      have heq1 : ∀ x < bound, st1.env x = st2.env x := fun x hx => by
+        rw [hp1.1, hp2.1]; exact heq x hx
+      by_cases hcond : (cv != 0#64) = true
+      · simp only [hcond, ↓reduceIte]
+        exact evalCtrl_congr_env (e := t) hb.2.1 ⟨hmc, hcc, hlc, htc⟩ heq1
+      · simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+        exact evalCtrl_congr_env (e := f) hb.2.2 ⟨hmc, hcc, hlc, htc⟩ heq1
     · exact hc
     · exact hc
     · exact hc
   | matchExpr s arms d =>
-    have hs := evalCtrl_congr_env hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
+    have hs := evalCtrl_congr_env (e := s) hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
     have hp1 := evalCtrl_preserves_env_and_live s1 s
     have hp2 := evalCtrl_preserves_env_and_live s2 s
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 s <;> cases h2 : evalCtrl s2 s <;>
-      rw [h1, h2] at hs hp1 hp2 <;> simp only [CtrlOutcomeRel] at hs ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at hs hp1 hp2 ⊢
     · rcases hs with ⟨rfl, hms, hcs, hls, hts⟩
-      have heq1 : ∀ x < bound, _ = _ := fun x hx => by rw [hp1.1, hp2.1]; exact heq x hx
+      rename_i st1 sv st2
+      have heq1 : ∀ x < bound, st1.env x = st2.env x := fun x hx => by
+        rw [hp1.1, hp2.1]; exact heq x hx
       exact evalCtrlArms_congr_env hb.2.1 hb.2.2 ⟨hms, hcs, hls, hts⟩ heq1
     · exact hs
     · exact hs
     · exact hs
   | tryExpr inner =>
-    have hi := evalCtrl_congr_env hb ⟨hmem, hcap, hlive, htr⟩ heq
+    have hi := evalCtrl_congr_env (e := inner) hb ⟨hmem, hcap, hlive, htr⟩ heq
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 inner <;> cases h2 : evalCtrl s2 inner <;>
-      rw [h1, h2] at hi <;> simp only [CtrlOutcomeRel] at hi ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at hi ⊢
     · exact hi
     · rcases hi with ⟨rfl, hm, hc, hl, ht⟩
       exact ⟨rfl, hm, hc, hl, by rw [ht]⟩
     · exact hi
     · exact hi
   | catchExpr inner errVar handler =>
-    have hi := evalCtrl_congr_env hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
+    have hi := evalCtrl_congr_env (e := inner) hb.1 ⟨hmem, hcap, hlive, htr⟩ heq
     have hp1 := evalCtrl_preserves_env_and_live s1 inner
     have hp2 := evalCtrl_preserves_env_and_live s2 inner
     simp only [evalCtrl]
     cases h1 : evalCtrl s1 inner <;> cases h2 : evalCtrl s2 inner <;>
-      rw [h1, h2] at hi hp1 hp2 <;> simp only [CtrlOutcomeRel] at hi ⊢
+      simp only [h1, h2, CtrlOutcomeRel] at hi hp1 hp2 ⊢
     · exact hi
     · rcases hi with ⟨rfl, hmi, hci, hli, hti⟩
-      have heqH : ∀ x < bound, updEnv _ errVar _ x = updEnv _ errVar _ x := by
+      rename_i st1 ev st2
+      have heqH : ∀ x < bound, updEnv st1.env errVar ev x = updEnv st2.env errVar ev x := by
         intro x hx
         by_cases hxe : x = errVar
         · simp [updEnv, hxe]
         · simp [updEnv, hxe, hp1.1, hp2.1, heq x hx]
-      have hh := evalCtrl_congr_env hb.2.2 ⟨hmi, hci, hli, by simp [hti]⟩ heqH
-      dsimp only
-      cases hh1 : evalCtrl _ handler <;> cases hh2 : evalCtrl _ handler <;>
-        rw [hh1, hh2] at hh <;> simp only [CtrlOutcomeRel] at hh ⊢ <;> exact hh
+      have hh := evalCtrl_congr_env (e := handler) hb.2.2
+        (s1 := { st1 with env := updEnv st1.env errVar ev, trace := st1.trace ++ [.caught ev] })
+        (s2 := { st2 with env := updEnv st2.env errVar ev, trace := st2.trace ++ [.caught ev] })
+        ⟨hmi, hci, hli, by simp [hti]⟩ heqH
+      cases hh1 : evalCtrl { st1 with env := updEnv st1.env errVar ev, trace := st1.trace ++ [.caught ev] } handler <;>
+        cases hh2 : evalCtrl { st2 with env := updEnv st2.env errVar ev, trace := st2.trace ++ [.caught ev] } handler <;>
+        simp only [hh1, hh2, CtrlOutcomeRel] at hh ⊢ <;> exact hh
     · exact hi
     · exact hi
+termination_by sizeOf e
 
 private theorem evalCtrlArms_congr_env {bound : Nat} {sv : Word}
     {arms : CtrlArms} {dflt : CtrlExpr} {s1 s2 : CtrlState}
@@ -1347,12 +1338,13 @@ private theorem evalCtrlArms_congr_env {bound : Nat} {sv : Word}
     (hrel : CtrlStateRel s1 s2) (heq : ∀ x < bound, s1.env x = s2.env x) :
     CtrlOutcomeRel (evalCtrlArms s1 sv arms dflt) (evalCtrlArms s2 sv arms dflt) := by
   cases arms with
-  | nil => exact evalCtrl_congr_env hbD hrel heq
+  | nil => simpa [evalCtrlArms] using evalCtrl_congr_env (e := dflt) hbD hrel heq
   | cons tag body rest =>
     simp only [evalCtrlArms]
     split
-    · exact evalCtrl_congr_env hbA.1 hrel heq
+    · exact evalCtrl_congr_env (e := body) hbA.1 hrel heq
     · exact evalCtrlArms_congr_env hbA.2 hbD hrel heq
+termination_by sizeOf arms + sizeOf dflt
 end
 
 /-- `CfgBuilder` monotonicity: `b1` extends `b2`'s blocks without overwriting any `< b1.nextBb`. -/
@@ -1384,7 +1376,7 @@ private theorem emitBlock_extends (b : CfgBuilder) (bb : BlockId) (blk : HirBloc
     (hge : b.nextBb ≤ bb) :
     CfgExtends b (emitBlock b bb blk) := by
   refine ⟨Nat.le_refl _, Nat.le_refl _, fun x hx => ?_⟩
-  have hne : x ≠ bb := by omega
+  have hne : x ≠ bb := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx hge)
   simp [emitBlock, setBlock, hne]
 
 private theorem emitBlock_preserves_other (b : CfgBuilder) (bb x : BlockId) (blk : HirBlock)
@@ -1399,6 +1391,44 @@ private theorem emitBlock_get_self (b : CfgBuilder) (bb : BlockId) (blk : HirBlo
 private def PreservesAt (b1 b2 : CfgBuilder) (bb : BlockId) : Prop :=
   b2.cfg bb = b1.cfg bb
 
+/-- Continuation destination slots lie in `[srcBound, nextVar)` so writes never clobber source vars. -/
+private def ContSlotsValid (srcBound nextVar : Nat) (k : CfgCont) : Prop :=
+  srcBound ≤ k.okDst ∧ k.okDst < nextVar ∧
+  srcBound ≤ k.errDst ∧ k.errDst < nextVar ∧
+  srcBound ≤ k.retDst ∧ k.retDst < nextVar
+
+/-- Two CFGs agree on all basic blocks in the half-open range `[lo, hi)`. -/
+private def CfgAgreeRange (c1 c2 : HirCfg) (lo hi : BlockId) : Prop :=
+  ∀ bb, lo ≤ bb → bb < hi → c2 bb = c1 bb
+
+private theorem cfgAgreeRange_trans {c1 c2 c3 : HirCfg} {lo hi : BlockId}
+    (h12 : CfgAgreeRange c1 c2 lo hi) (h23 : CfgAgreeRange c2 c3 lo hi) :
+    CfgAgreeRange c1 c3 lo hi :=
+  fun bb hlo hhi => (h23 bb hlo hhi).trans (h12 bb hlo hhi)
+
+private theorem cfgAgreeRange_of_extends {b1 b2 : CfgBuilder} {lo hi : BlockId}
+    (hext : CfgExtends b1 b2) (hhi : hi ≤ b1.nextBb) :
+    CfgAgreeRange b1.cfg b2.cfg lo hi :=
+  fun bb _ hlt => hext.2.2 bb (Nat.lt_of_lt_of_le hlt hhi)
+
+private theorem cfgAgreeRange_sub {c1 c2 : HirCfg} {lo1 hi1 lo2 hi2 : BlockId}
+    (h : CfgAgreeRange c1 c2 lo1 hi1) (hlo : lo1 ≤ lo2) (hhi : hi2 ≤ hi1) :
+    CfgAgreeRange c1 c2 lo2 hi2 :=
+  fun bb h1 h2 => h bb (Nat.le_trans hlo h1) (Nat.lt_of_lt_of_le h2 hhi)
+
+@[simp] private theorem allocBb_fst (b : CfgBuilder) : (allocBb b).1 = b.nextBb := rfl
+@[simp] private theorem allocBb_nextBb (b : CfgBuilder) : (allocBb b).2.nextBb = b.nextBb + 1 := rfl
+@[simp] private theorem allocBb_nextVar (b : CfgBuilder) : (allocBb b).2.nextVar = b.nextVar := rfl
+@[simp] private theorem allocBb_cfg (b : CfgBuilder) : (allocBb b).2.cfg = b.cfg := rfl
+@[simp] private theorem allocVar_fst (b : CfgBuilder) : (allocVar b).1 = b.nextVar := rfl
+@[simp] private theorem allocVar_nextBb (b : CfgBuilder) : (allocVar b).2.nextBb = b.nextBb := rfl
+@[simp] private theorem allocVar_nextVar (b : CfgBuilder) : (allocVar b).2.nextVar = b.nextVar + 1 := rfl
+@[simp] private theorem allocVar_cfg (b : CfgBuilder) : (allocVar b).2.cfg = b.cfg := rfl
+@[simp] private theorem emitBlock_nextBb (b : CfgBuilder) (bb : BlockId) (blk : HirBlock) :
+    (emitBlock b bb blk).nextBb = b.nextBb := rfl
+@[simp] private theorem emitBlock_nextVar (b : CfgBuilder) (bb : BlockId) (blk : HirBlock) :
+    (emitBlock b bb blk).nextVar = b.nextVar := rfl
+
 mutual
 /-- `compileCtrl` only allocates blocks `≥ b.nextBb` and variables `≥ b.nextVar`, never
 mutating any previously emitted block `< b.nextBb` (and returns an `entry < b'.nextBb`). -/
@@ -1407,41 +1437,36 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
     CfgExtends b b' ∧ b.nextBb ≤ entry ∧ entry < b'.nextBb := by
   cases e with
   | pure pe =>
-    simp [compileCtrl, allocBb, emitBlock, setBlock, CfgExtends]
+    simp only [compileCtrl, allocBb, emitBlock, setBlock, CfgExtends]
+    refine ⟨⟨Nat.le_succ _, Nat.le_refl _, fun x hx => ?_⟩, Nat.le_refl _, Nat.lt_succ_self _⟩
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    simp [hne]
   | cast ty inner =>
     simp only [compileCtrl]
     have hi := compileCtrl_extends (emitBlock (allocBb (allocVar b).2).2
       (allocBb (allocVar b).2).1
       { instrs := [.assignCast k.okDst ty (.var (allocVar b).1)], term := .jump k.okBb })
       { k with okBb := (allocBb (allocVar b).2).1, okDst := (allocVar b).1 } inner
-    dsimp only at hi ⊢
-    rcases hi with ⟨hext, hle, hlt⟩
-    refine ⟨?_, ?_, hlt⟩
-    · refine ⟨by simp [allocBb, allocVar, emitBlock] at hext ⊢; omega,
-              by simp [allocBb, allocVar, emitBlock] at hext ⊢; omega, ?_⟩
-      intro x hx
-      have h1 := hext.2.2 x (by simp [allocBb, allocVar, emitBlock]; omega)
-      simp only [emitBlock, setBlock, allocBb, allocVar] at h1 ⊢
-      have hne : x ≠ b.nextBb := by omega
-      simpa [hne] using h1
-    · simp [allocBb, allocVar, emitBlock] at hle ⊢; omega
+    dsimp only [allocBb, allocVar, emitBlock, CfgExtends] at hi ⊢
+    rcases hi with ⟨⟨hnb, hnv, hcfg⟩, hle, hlt⟩
+    refine ⟨⟨Nat.le_of_succ_le hnb, Nat.le_of_succ_le hnv, fun x hx => ?_⟩, Nat.le_of_succ_le hle, hlt⟩
+    have h1 := hcfg x (Nat.lt_succ_of_lt hx)
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    rw [h1]
+    simp [setBlock, hne]
   | load addr =>
     simp only [compileCtrl]
     have hi := compileCtrl_extends (emitBlock (allocBb (allocVar b).2).2
       (allocBb (allocVar b).2).1
       { instrs := [.assignLoad k.okDst (.var (allocVar b).1)], term := .jump k.okBb })
       { k with okBb := (allocBb (allocVar b).2).1, okDst := (allocVar b).1 } addr
-    dsimp only at hi ⊢
-    rcases hi with ⟨hext, hle, hlt⟩
-    refine ⟨?_, ?_, hlt⟩
-    · refine ⟨by simp [allocBb, allocVar, emitBlock] at hext ⊢; omega,
-              by simp [allocBb, allocVar, emitBlock] at hext ⊢; omega, ?_⟩
-      intro x hx
-      have h1 := hext.2.2 x (by simp [allocBb, allocVar, emitBlock]; omega)
-      simp only [emitBlock, setBlock, allocBb, allocVar] at h1 ⊢
-      have hne : x ≠ b.nextBb := by omega
-      simpa [hne] using h1
-    · simp [allocBb, allocVar, emitBlock] at hle ⊢; omega
+    dsimp only [allocBb, allocVar, emitBlock, CfgExtends] at hi ⊢
+    rcases hi with ⟨⟨hnb, hnv, hcfg⟩, hle, hlt⟩
+    refine ⟨⟨Nat.le_of_succ_le hnb, Nat.le_of_succ_le hnv, fun x hx => ?_⟩, Nat.le_of_succ_le hle, hlt⟩
+    have h1 := hcfg x (Nat.lt_succ_of_lt hx)
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    rw [h1]
+    simp [setBlock, hne]
   | store addr val =>
     simp only [compileCtrl]
     let b1 := (allocVar b).2
@@ -1455,19 +1480,24 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
     let valEntry := (compileCtrl b4 { k with okBb := storeBb, okDst := vVar } val).1
     let b5 := (compileCtrl b4 { k with okBb := storeBb, okDst := vVar } val).2
     have ha := compileCtrl_extends b5 { k with okBb := valEntry, okDst := aVar } addr
-    dsimp only at hv ha ⊢
-    refine ⟨?_, ?_, ha.2.2⟩
-    · refine ⟨by simp only [b4, b3, b2, b1, emitBlock, allocBb, allocVar] at hv ha ⊢; omega,
-              by simp only [b4, b3, b2, b1, emitBlock, allocBb, allocVar] at hv ha ⊢; omega, ?_⟩
-      intro x hx
-      have hx5 := ha.1.2.2 x (by simp only [b4, b3, b2, b1, emitBlock, allocBb, allocVar] at hv ⊢; omega)
-      have hx4 := hv.1.2.2 x (by simp only [b4, b3, b2, b1, emitBlock, allocBb, allocVar]; omega)
-      have hne : x ≠ b.nextBb := by omega
-      rw [hx5, hx4]
-      simp [b4, b3, b2, b1, storeBb, emitBlock, setBlock, allocBb, allocVar, hne]
-    · simp only [b4, b3, b2, b1, emitBlock, allocBb, allocVar] at hv ha ⊢; omega
+    dsimp only [b4, b3, b2, b1, aVar, vVar, storeBb, valEntry, b5, allocBb, allocVar, emitBlock, CfgExtends] at hv ha ⊢
+    rcases hv with ⟨⟨hvnb, hvnv, hvcfg⟩, hvle, _⟩
+    rcases ha with ⟨⟨hanb, hanv, hacfg⟩, hale, halt⟩
+    refine ⟨⟨Nat.le_of_succ_le (Nat.le_trans hvnb hanb),
+             Nat.le_trans (Nat.le_trans (Nat.le_succ _) (Nat.le_succ _)) (Nat.le_trans hvnv hanv),
+             fun x hx => ?_⟩,
+            Nat.le_of_succ_le (Nat.le_trans hvnb hale), halt⟩
+    have hx5 := hacfg x (Nat.lt_of_lt_of_le (Nat.lt_succ_of_lt hx) hvnb)
+    have hx4 := hvcfg x (Nat.lt_succ_of_lt hx)
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    rw [hx5]
+    rw [hx4]
+    simp [setBlock, hne]
   | failErr err =>
-    simp [compileCtrl, allocBb, emitBlock, setBlock, CfgExtends]
+    simp only [compileCtrl, allocBb, emitBlock, setBlock, CfgExtends]
+    refine ⟨⟨Nat.le_succ _, Nat.le_refl _, fun x hx => ?_⟩, Nat.le_refl _, Nat.lt_succ_self _⟩
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    simp [hne]
   | «scoped» resId body =>
     simp only [compileCtrl]
     let cleanOk := b.nextBb
@@ -1479,18 +1509,19 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
     let b6 := emitBlock b5 cleanErr { instrs := [.dropRes resId], term := .jump k.errBb }
     let b7 := emitBlock b6 cleanRet { instrs := [.dropRes resId], term := .jump k.retBb }
     have hb := compileCtrl_extends b7 { k with okBb := cleanOk, errBb := cleanErr, retBb := cleanRet } body
-    dsimp only [allocBb] at hb ⊢
-    refine ⟨?_, by omega, by simp [b7, b6, b5, b4, emitBlock] at hb ⊢; omega⟩
-    refine ⟨by simp [b7, b6, b5, b4, emitBlock] at hb ⊢; omega,
-            by simp [b7, b6, b5, b4, emitBlock] at hb ⊢; omega, ?_⟩
-    intro x hx
-    have hneE : x ≠ entry := by omega
-    have hneR : x ≠ cleanRet := by omega
-    have hneEr : x ≠ cleanErr := by omega
-    have hneO : x ≠ cleanOk := by omega
-    have hxB := hb.1.2.2 x (by simp [b7, b6, b5, b4, emitBlock]; omega)
-    simp only [emitBlock, setBlock, hneE, ↓reduceIte]
-    simpa [b7, b6, b5, b4, emitBlock, setBlock, hneR, hneEr, hneO] using hxB
+    dsimp only [b7, b6, b5, b4, cleanOk, cleanErr, cleanRet, entry, allocBb, allocVar, emitBlock, CfgExtends] at hb ⊢
+    rcases hb with ⟨⟨hbnb, hbnv, hbcfg⟩, _, _⟩
+    refine ⟨⟨Nat.le_trans (Nat.le_add_right _ _) hbnb, hbnv, fun x hx => ?_⟩,
+            Nat.le_trans (Nat.le_succ _) (Nat.le_trans (Nat.le_succ _) (Nat.le_succ _)),
+            Nat.lt_of_lt_of_le (Nat.lt_succ_self (b.nextBb + 3)) hbnb⟩
+    have hneE : x ≠ b.nextBb + 3 := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    have hneR : x ≠ b.nextBb + 2 := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    have hneEr : x ≠ b.nextBb + 1 := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    have hneO : x ≠ b.nextBb := Nat.ne_of_lt hx
+    have hxB := hbcfg x (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    simp only [setBlock, hneE, ↓reduceIte]
+    rw [hxB]
+    simp [setBlock, hneR, hneEr, hneO]
   | ifExpr c t f =>
     simp only [compileCtrl]
     let cVar := b.nextVar
@@ -1504,18 +1535,21 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
     let b4 := (compileCtrl b3 k f).2
     let b5 := emitBlock b4 branchBb { instrs := [], term := .branchIf (.var cVar) tEntry fEntry }
     have hc := compileCtrl_extends b5 { k with okBb := branchBb, okDst := cVar } c
-    dsimp only [allocVar, allocBb] at ht hf hc ⊢
-    refine ⟨?_, ?_, hc.2.2⟩
-    · refine ⟨by simp [b5, b2, emitBlock] at ht hf hc ⊢; omega,
-              by simp [b5, b2, emitBlock] at ht hf hc ⊢; omega, ?_⟩
-      intro x hx
-      have hx5 := hc.1.2.2 x (by simp [b5, b2, emitBlock] at ht hf ⊢; omega)
-      have hne : x ≠ branchBb := by omega
-      have hx4 := hf.1.2.2 x (by simp [b2] at ht ⊢; omega)
-      have hx3 := ht.1.2.2 x (by simp [b2]; omega)
-      rw [hx5]
-      simpa [b5, b2, emitBlock, setBlock, hne, hx4] using hx3
-    · simp [b5, b2, emitBlock] at ht hf hc ⊢; omega
+    dsimp only [b5, b4, b3, b2, cVar, branchBb, tEntry, fEntry, allocVar, allocBb, emitBlock, CfgExtends] at ht hf hc ⊢
+    rcases ht with ⟨⟨htnb, htnv, htcfg⟩, _, _⟩
+    rcases hf with ⟨⟨hfnb, hfnv, hfcfg⟩, _, _⟩
+    rcases hc with ⟨⟨hcnb, hcnv, hccfg⟩, hcle, hclt⟩
+    refine ⟨⟨Nat.le_of_succ_le (Nat.le_trans htnb (Nat.le_trans hfnb hcnb)),
+             Nat.le_of_succ_le (Nat.le_trans htnv (Nat.le_trans hfnv hcnv)),
+             fun x hx => ?_⟩,
+            Nat.le_of_succ_le (Nat.le_trans htnb (Nat.le_trans hfnb hcle)), hclt⟩
+    have hx5 := hccfg x (Nat.lt_of_lt_of_le (Nat.lt_of_lt_of_le (Nat.lt_succ_of_lt hx) htnb) hfnb)
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    have hx4 := hfcfg x (Nat.lt_of_lt_of_le (Nat.lt_succ_of_lt hx) htnb)
+    have hx3 := htcfg x (Nat.lt_succ_of_lt hx)
+    rw [hx5]
+    simp only [setBlock, hne, ↓reduceIte]
+    rw [hx4, hx3]
   | matchExpr s arms d =>
     simp only [compileCtrl]
     let sVar := b.nextVar
@@ -1530,18 +1564,21 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
       term := .switchTag (.var sVar) (compileCtrlArms b2 k arms).1 (compileCtrl b3 k d).1
     }
     have hs := compileCtrl_extends b5 { k with okBb := switchBb, okDst := sVar } s
-    dsimp only [allocVar, allocBb] at ha hd hs ⊢
-    refine ⟨?_, ?_, hs.2.2⟩
-    · refine ⟨by simp [b5, b2, emitBlock] at ha hd hs ⊢; omega,
-              by simp [b5, b2, emitBlock] at ha hd hs ⊢; omega, ?_⟩
-      intro x hx
-      have hx5 := hs.1.2.2 x (by simp [b5, b2, emitBlock] at ha hd ⊢; omega)
-      have hne : x ≠ switchBb := by omega
-      have hx4 := hd.1.2.2 x (by simp [b2] at ha ⊢; omega)
-      have hx3 := ha.2.2 x (by simp [b2]; omega)
-      rw [hx5]
-      simpa [b5, b2, emitBlock, setBlock, hne, hx4] using hx3
-    · simp [b5, b2, emitBlock] at ha hd hs ⊢; omega
+    dsimp only [b5, b4, b3, b2, sVar, switchBb, allocVar, allocBb, emitBlock, CfgExtends] at ha hd hs ⊢
+    rcases ha with ⟨hanb, hanv, hacfg⟩
+    rcases hd with ⟨⟨hdnb, hdnv, hdcfg⟩, _, _⟩
+    rcases hs with ⟨⟨hsnb, hsnv, hscfg⟩, hsle, hslt⟩
+    refine ⟨⟨Nat.le_of_succ_le (Nat.le_trans hanb (Nat.le_trans hdnb hsnb)),
+             Nat.le_of_succ_le (Nat.le_trans hanv (Nat.le_trans hdnv hsnv)),
+             fun x hx => ?_⟩,
+            Nat.le_of_succ_le (Nat.le_trans hanb (Nat.le_trans hdnb hsle)), hslt⟩
+    have hx5 := hscfg x (Nat.lt_of_lt_of_le (Nat.lt_of_lt_of_le (Nat.lt_succ_of_lt hx) hanb) hdnb)
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    have hx4 := hdcfg x (Nat.lt_of_lt_of_le (Nat.lt_succ_of_lt hx) hanb)
+    have hx3 := hacfg x (Nat.lt_succ_of_lt hx)
+    rw [hx5]
+    simp only [setBlock, hne, ↓reduceIte]
+    rw [hx4, hx3]
   | tryExpr inner =>
     simp only [compileCtrl]
     let tErrVar := b.nextVar
@@ -1552,15 +1589,13 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
       term := .jump k.retBb
     }
     have hi := compileCtrl_extends b3 { k with errBb := tryErrBb, errDst := tErrVar } inner
-    dsimp only [allocVar, allocBb] at hi ⊢
-    refine ⟨?_, ?_, hi.2.2⟩
-    · refine ⟨by simp [b3, b2, emitBlock] at hi ⊢; omega,
-              by simp [b3, b2, emitBlock] at hi ⊢; omega, ?_⟩
-      intro x hx
-      have hx3 := hi.1.2.2 x (by simp [b3, b2, emitBlock]; omega)
-      have hne : x ≠ tryErrBb := by omega
-      simpa [b3, b2, emitBlock, setBlock, hne] using hx3
-    · simp [b3, b2, emitBlock] at hi ⊢; omega
+    dsimp only [b3, b2, tErrVar, tryErrBb, allocVar, allocBb, emitBlock, CfgExtends] at hi ⊢
+    rcases hi with ⟨⟨hinb, hinv, hicfg⟩, hile, hilt⟩
+    refine ⟨⟨Nat.le_of_succ_le hinb, Nat.le_of_succ_le hinv, fun x hx => ?_⟩, Nat.le_of_succ_le hile, hilt⟩
+    have hx3 := hicfg x (Nat.lt_succ_of_lt hx)
+    have hne : x ≠ b.nextBb := Nat.ne_of_lt hx
+    rw [hx3]
+    simp [setBlock, hne]
   | catchExpr inner errVar handler =>
     simp only [compileCtrl]
     let cErrVar := b.nextVar
@@ -1598,22 +1633,24 @@ private theorem compileCtrl_extends (b : CfgBuilder) (k : CfgCont) (e : CtrlExpr
       term := .jump hEntry
     }
     have hi := compileCtrl_extends b14 { k with errBb := catchBb, errDst := cErrVar } inner
-    dsimp only [allocVar, allocBb] at hh hi ⊢
-    refine ⟨?_, ?_, hi.2.2⟩
-    · refine ⟨by simp [b14, b12, b11, b10, b9, emitBlock] at hh hi ⊢; omega,
-              by simp [b14, b12, b11, b10, b9, emitBlock] at hh hi ⊢; omega, ?_⟩
-      intro x hx
-      have hneC : x ≠ catchBb := by omega
-      have hneRt : x ≠ retR := by omega
-      have hneEr : x ≠ errR := by omega
-      have hneOk : x ≠ okR := by omega
-      have hx14 := hi.1.2.2 x (by simp [b14, b12, b11, b10, b9, emitBlock] at hh ⊢; omega)
-      have hx12 := hh.1.2.2 x (by simp [b12, b11, b10, b9, emitBlock]; omega)
-      rw [hx14]
-      simp only [b14, emitBlock, setBlock, hneC, ↓reduceIte]
-      rw [hx12]
-      simp [b12, b11, b10, b9, emitBlock, setBlock, hneRt, hneEr, hneOk]
-    · simp [b14, b12, b11, b10, b9, emitBlock] at hh hi ⊢; omega
+    dsimp only [b14, b13, b12, b11, b10, b9, hk, hEntry, cErrVar, savedVar, hOkVar, hErrVar, hRetVar, okR, errR, retR, catchBb, allocVar, allocBb, emitBlock, CfgExtends] at hh hi ⊢
+    rcases hh with ⟨⟨hhnb, hhnv, hhcfg⟩, _, _⟩
+    rcases hi with ⟨⟨hinb, hinv, hicfg⟩, hile, hilt⟩
+    refine ⟨⟨Nat.le_trans (Nat.le_add_right _ _) (Nat.le_trans hhnb hinb),
+             Nat.le_trans (Nat.le_add_right _ _) (Nat.le_trans hhnv hinv),
+             fun x hx => ?_⟩,
+            Nat.le_trans (Nat.le_add_right _ _) (Nat.le_trans hhnb hile), hilt⟩
+    have hneC : x ≠ b.nextBb + 3 := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    have hneRt : x ≠ b.nextBb + 2 := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    have hneEr : x ≠ b.nextBb + 1 := Nat.ne_of_lt (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    have hneOk : x ≠ b.nextBb := Nat.ne_of_lt hx
+    have hx14 := hicfg x (Nat.lt_of_lt_of_le (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _)) hhnb)
+    have hx12 := hhcfg x (Nat.lt_of_lt_of_le hx (Nat.le_add_right _ _))
+    rw [hx14]
+    simp only [setBlock, hneC, ↓reduceIte]
+    rw [hx12]
+    simp [setBlock, hneRt, hneEr, hneOk]
+termination_by sizeOf e
 
 private theorem compileCtrlArms_extends (b : CfgBuilder) (k : CfgCont) (arms : CtrlArms) :
     CfgExtends b (compileCtrlArms b k arms).2 := by
@@ -1624,13 +1661,14 @@ private theorem compileCtrlArms_extends (b : CfgBuilder) (k : CfgCont) (arms : C
     have hb := compileCtrl_extends b k body
     have hr := compileCtrlArms_extends (compileCtrl b k body).2 k rest
     exact CfgExtends_trans hb.1 hr
+termination_by sizeOf arms
 end
 
+mutual
 /-- Target specification: for any continuation behavior, running `finalCfg` from `entry`
 produces the exact same `CfgOutcome` as evaluating `evalCtrl st e` and jumping to the matching
 continuation block, preserving every variable `< b.nextVar` other than the chosen continuation
 destination slot. -/
-mutual
 private theorem compileCtrl_sim {finalCfg : HirCfg} {b : CfgBuilder} {k : CfgCont}
     {e : CtrlExpr} {srcBound : Nat} {st : CtrlState}
     (hb : CtrlVarsBelow srcBound e)
