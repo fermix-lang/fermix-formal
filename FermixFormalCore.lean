@@ -33,6 +33,7 @@ import FermixFormal.FCoreV2Lowering
 import FermixFormal.FCoreV2C23Bridge
 import FermixFormal.FCoreV2PureExprAnf
 import FermixFormal.FCoreV2ControlExprAndCast
+import FermixFormal.FCoreV2TrappingAndShortCircuit
 import FermixFormal.NativeX86Lowering
 import FermixFormal.Elf64Wx
 import FermixFormal.SimdPow2TailEquiv
