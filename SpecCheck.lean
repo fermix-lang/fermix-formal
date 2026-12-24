@@ -2659,6 +2659,7 @@ namespace SpecCheck.FCoreV2TrappingAndShortCircuit
 open FermixFormal.FCoreV2
 open FermixFormal.C23Refinement
 open FermixFormal.FCoreV2PureExprAnf
+open FermixFormal.FCoreV2C23Bridge
 open FermixFormal.FCoreV2TrappingAndShortCircuit
 
 example (lhs rhs : Word) :
@@ -2786,6 +2787,130 @@ example :
       evalShortCircuitEager callee st0 .orOr lhs rhs = .trap s3 ∧
       s3.mem 0 = 99#64 ∧ s3.trace = [.store 0 99#64] :=
   eager_or_triggers_spurious_trap_and_store_witness
+
+example : i32MinBv = 0x80000000#32 := rfl
+example : i32NegOneBv = 0xFFFFFFFF#32 := rfl
+example (env : ExprEnv) (v : Word) : evalExprC23Full true false env (.const v) = .ok v := rfl
+
+example (lhs rhs : BitVec 32) :
+    divModGuard32 lhs rhs = true ↔
+      rhs ≠ 0#32 ∧ ¬(lhs = i32MinBv ∧ rhs = i32NegOneBv) :=
+  divModGuard32_eq_true_iff lhs rhs
+
+example (shift : BitVec 32) :
+    shiftGuard32 shift = true ↔ shift.toNat < 32 :=
+  shiftGuard32_iff_toNat_lt_32 shift
+
+example (op : TrapBinOp) (l r : BitVec 32) (hg : trapOpGuard32 op l r = true) :
+    evalTrapC23_32 op l r = .ok (evalTrapBv32 op l r) ∧
+    evalTrapC23_32 op l r ≠ .ub ∧
+    evalWrappedDivModC23_32 op l r = .ok (evalTrapBv32 op l r) :=
+  guarded_trap_op32_refines_c23 op l r hg
+
+example (l r : BitVec 32) (hz : r ≠ 0#32) :
+    evalWrappedDivModC23_32 .sdiv l r = .ok (l.sdiv r) ∧
+    evalWrappedDivModC23_32 .sdiv l r ≠ .ub :=
+  nonzero_wrap_div32_refines_bv32 l r hz
+
+example (l r : BitVec 32) (hz : r ≠ 0#32) :
+    evalWrappedDivModC23_32 .smod l r = .ok (l.srem r) ∧
+    evalWrappedDivModC23_32 .smod l r ≠ .ub :=
+  nonzero_wrap_mod32_refines_bv32 l r hz
+
+example (wrapv wrappedDivMod : Bool) (env : ExprEnv) (e : Expr) :
+    evalExprC23Full wrapv wrappedDivMod env (embedExprToFull e) =
+      evalExprC23 wrapv env e :=
+  evalExprC23Full_embedExpr_eq_evalExprC23 wrapv wrappedDivMod env e
+
+example (env : ExprEnv) (e : Expr) :
+    evalExprC23Full true false env (embedExprToFull e) = .ok (evalExpr env e) ∧
+    evalExprC23Full true false env (embedExprToFull e) ≠ .ub :=
+  evalExprC23Full_embedExpr_wrapv_refines env e
+
+example (env : ExprEnv) (e : C23FullExpr) :
+    evalExprC23Full true false env e =
+      match evalExprC23FullGuarded env e with
+      | some v => .ok v
+      | none => .ub :=
+  evalExprC23Full_wrapv_eq_guarded env e
+
+example (env : ExprEnv) (e : C23FullExpr) (v : Word)
+    (hg : evalExprC23FullGuarded env e = some v) :
+    evalExprC23Full true false env e = .ok v ∧
+    evalExprC23Full true false env e ≠ .ub ∧
+    evalExprC23Full true true env e = .ok v :=
+  evalExprC23Full_wrapv_guarded_refines env e v hg
+
+example (env : ExprEnv) (e : C23FullExpr) (hsh : allShiftsGuarded env e) :
+    evalExprC23Full true true env e ≠ .ub :=
+  evalExprC23Full_wrapv_wrapped_shifts_ub_free env e hsh
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let eDiv : C23FullExpr := .trapBinop .sdiv (.const 42#64) (.const 0#64)
+    let eMod : C23FullExpr := .trapBinop .smod (.const 42#64) (.const 0#64)
+    let eNested : C23FullExpr := .binop .add (.const 1#64) eDiv
+    evalExprC23Full true false env eDiv = .ub ∧
+    evalExprC23Full true false env eMod = .ub ∧
+    evalExprC23Full true false env eNested = .ub ∧
+    evalExprC23Full true true env eDiv = .trap ∧
+    evalExprC23Full true true env eMod = .trap ∧
+    evalExprC23Full true true env eNested = .trap :=
+  full_expr_div_by_zero_ub_witness
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let eDiv : C23FullExpr := .trapBinop .sdiv (.const i64MinWord) (.const i64NegOneWord)
+    let eMod : C23FullExpr := .trapBinop .smod (.const i64MinWord) (.const i64NegOneWord)
+    evalExprC23Full true false env eDiv = .ub ∧
+    evalExprC23Full true false env eMod = .ub ∧
+    evalExprC23Full true true env eDiv = .ok i64MinWord ∧
+    evalExprC23Full true true env eMod = .ok 0#64 :=
+  full_expr_int64_min_neg1_ub_witness
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let i32Min64 : Word := i32MinBv.signExtend 64
+    let eDivOv : C23FullExpr := .trapBinop32 .sdiv (.const i32Min64) (.const i64NegOneWord)
+    let eModOv : C23FullExpr := .trapBinop32 .smod (.const i32Min64) (.const i64NegOneWord)
+    let eDiv0 : C23FullExpr := .trapBinop32 .sdiv (.const 42#64) (.const 0#64)
+    let eMod0 : C23FullExpr := .trapBinop32 .smod (.const 42#64) (.const 0#64)
+    evalExprC23Full true false env eDivOv = .ub ∧
+    evalExprC23Full true false env eModOv = .ub ∧
+    evalExprC23Full true false env eDiv0 = .ub ∧
+    evalExprC23Full true false env eMod0 = .ub ∧
+    evalExprC23Full true true env eDivOv = .ok i32Min64 ∧
+    evalExprC23Full true true env eModOv = .ok 0#64 ∧
+    evalExprC23Full true true env eDiv0 = .trap ∧
+    evalExprC23Full true true env eMod0 = .trap :=
+  full_expr_int32_min_neg1_ub_witness
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let neg64 : Word := BitVec.ofInt 64 (-64)
+    evalExprC23Full true false env (.trapBinop .shl (.const 1#64) (.const i64NegOneWord)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop .shr (.const 1#64) (.const i64NegOneWord)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop .shl (.const 1#64) (.const neg64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop .shl (.const 1#64) (.const 64#64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop .shr (.const 1#64) (.const 64#64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop .shl (.const 1#64) (.const 65#64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop .shl (.const 1#64) (.const 0#64)) = .ok 1#64 ∧
+    evalExprC23Full true false env (.trapBinop .shl (.const 1#64) (.const 63#64)) = .ok i64MinWord :=
+  full_expr_shift64_ub_witness
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let neg32 : Word := BitVec.ofInt 64 (-32)
+    let i32Min64 : Word := i32MinBv.signExtend 64
+    evalExprC23Full true false env (.trapBinop32 .shl (.const 1#64) (.const i64NegOneWord)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop32 .shr (.const 1#64) (.const i64NegOneWord)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop32 .shl (.const 1#64) (.const neg32)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop32 .shl (.const 1#64) (.const 32#64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop32 .shr (.const 1#64) (.const 32#64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop32 .shl (.const 1#64) (.const 33#64)) = .ub ∧
+    evalExprC23Full true false env (.trapBinop32 .shl (.const 1#64) (.const 0#64)) = .ok 1#64 ∧
+    evalExprC23Full true false env (.trapBinop32 .shl (.const 1#64) (.const 31#64)) = .ok i32Min64 :=
+  full_expr_shift32_ub_witness
 
 end SpecCheck.FCoreV2TrappingAndShortCircuit
 
