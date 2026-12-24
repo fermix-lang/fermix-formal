@@ -637,6 +637,7 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2C23Bridge.unguarded_signed_overflow_without_wrapv_ub_witness
 #print axioms FermixFormal.FCoreV2C23Bridge.exposing_resilient_offsets_breaks_abi_witness
 #print axioms FermixFormal.FCoreV2C23Bridge.unaligned_raw_deref_c23_ub_witness
+#print axioms FermixFormal.FCoreV2C23Bridge.non_safe_mem_flags_rejected_witness
 
 -- FermixFormal.FCoreV2PureExprAnf (fc2_expr_is_pure_scalar cmp/logNot + ANF-sequencing soundness)
 #print axioms FermixFormal.FCoreV2PureExprAnf.boolToWord_canonical

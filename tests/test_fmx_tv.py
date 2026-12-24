@@ -1094,6 +1094,16 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertEqual(proc3.returncode, 1)
             self.assertEqual(json.loads(proc3.stdout)["failure"]["reason"], "rawUnalignedDerefDetected")
 
+            # Negative 2b: signed overflow UB count > 0
+            neg_signed = json.loads(json.dumps(pos_c23))
+            neg_signed["functions"][0]["signedOverflowUbCount"] = 2
+            p3b = write_witness(tmp, "neg_v3_c23_signed.json", neg_signed)
+            proc3b = run_fmx_tv("--check", str(p3b))
+            self.assertEqual(proc3b.returncode, 1)
+            v3b = json.loads(proc3b.stdout)
+            self.assertEqual(v3b["failure"]["reason"], "signedOverflowUbDetected")
+            self.assertEqual(v3b["failure"]["count"], 2)
+
             # Negative 3: unguarded memcpy_fixed
             neg_memcpy = json.loads(json.dumps(pos_c23))
             neg_memcpy["functions"][0]["ops"][1]["boundsGuarded"] = False

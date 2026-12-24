@@ -19,10 +19,11 @@ refinement & UB-freedom (`C23Refinement`).
    - `v2_load_store_c23_ub_free`: composes `lower_store_load_roundtrip` with alignment-free
      fixed-width `memcpy` (`memcpy_fixed_alignment_free_ub_free`) and `C23StepSafe`.
 2. **`LAYOUT_OPAQUE_VWT` Resilient-Struct ABI Bridge (`resilient_v2_c23_abi_safe`)**:
-   - Proves that lowering a `resilient struct` to an opaque C23 handle + non-escaping stack slot
-     hides all internal field offsets (`exposesInternalOffsets = false`), remains bit-for-bit
-     invariant across field additions/reordering (`lowerResilientToC23 v1 = lowerResilientToC23 v2`),
-     and satisfies `c23StackFrameValid` and `stack_frame_lifetime_ub_free`.
+   - Proves that lowering a `resilient struct` to an opaque C23 handle + caller-supplied
+     stack slot hides all internal field offsets (`exposesInternalOffsets = false`), remains
+     bit-for-bit invariant across field additions/reordering
+     (`lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame`), and—given
+     `c23StackFrameValid frame`—satisfies `c23StackFrameValid` and `stack_frame_lifetime_ub_free`.
 3. **`Simd[T, N]` C23 Emission Refinement & UB-Freedom (`simd_v2_c23_refines_ub_free`)**:
    - Composes pow2-chunk + scalar-tail multi-step lowering (`simd_multistep_chunk_tail_equiv`),
      guarded `__SSE2__`/`__AVX__` target selection (`selectVectorTier_legal`,
@@ -132,14 +133,30 @@ theorem expr_v2_lowering_c23_wrapv_bridge (proven : Nat → Bool) (ts : TargetSt
   refine ⟨evalExpr ts.regs e, lowerExpr_sound proven ts e, ?_⟩
   exact fcore_v2_expr_wrapv_refines_c23 ts.regs e
 
-/-- Lower a legal fixed-width F-Core v2 memory operation (`LoadOp` or `StoreOp` width) to its
-restricted C23 witness operations (`boundsAccess` + alignment-free `memcpyFixed`). -/
-def v2MemWidthToC23Ops (width : Nat) : List C23Op :=
-  [.boundsAccess true true, .memcpyFixed width false true true]
+/-- Derive whether an F-Core v2 memory operation's bounds are guarded (runtime-checked or
+statically proven elided) directly from its `MemFlags` and proof table. -/
+def v2MemBoundsGuarded (proven : Nat → Bool) (proofId : Option Nat) (flags : MemFlags) : Bool :=
+  flags.checked || (flags.elidedExact && memProofLegal proven proofId flags)
+
+/-- Lower a fixed-width F-Core v2 memory operation to its restricted C23 witness operations
+(`boundsAccess` + `memcpyFixed`), taking alignment, bounds-guard, overlap-safety, and
+OOB-trap behavior as explicit inputs instead of hardcoding self-certified flags. -/
+def v2MemWidthToC23Ops (width : Nat)
+    (alignedRequired boundsGuarded nonOverlapping oobTraps : Bool) : List C23Op :=
+  [.boundsAccess boundsGuarded oobTraps,
+   .memcpyFixed width alignedRequired boundsGuarded nonOverlapping]
+
+/-- Derive restricted C23 witness operations directly from an F-Core v2 memory operation's
+`MemFlags` and proof table. -/
+def v2MemFlagsToC23Ops (proven : Nat → Bool) (width : Nat) (proofId : Option Nat)
+    (flags : MemFlags) (oobTraps : Bool) : List C23Op :=
+  v2MemWidthToC23Ops width (!flags.unalignedOk)
+    (v2MemBoundsGuarded proven proofId flags) flags.overlapSafe oobTraps
 
 /-- **Lowered `Load`/`Store` → C23 Fixed-Width `memcpy` UB-Freedom Bridge**:
-For any legal F-Core v2 `StoreOp` and `LoadOp` with matching effective addresses and valid fixed
-width (`width ∈ {1, 2, 4, 8, 16}`):
+For any legal F-Core v2 `StoreOp` and `LoadOp` with matching effective addresses, valid fixed
+width (`width ∈ {1, 2, 4, 8, 16}`), alignment-free `unalignedOk`, guarded bounds, overlap-safe
+flag, and trapping OOB behavior:
 1. Lowered `V2Stmt` execution succeeds with `ts'.lastBytes = payload`.
 2. Both `memcpyFixed` operations are UB-free (`≠ .ub`) for any pointer alignment `ptrAddr`.
 3. All emitted `C23Op`s satisfy `C23StepSafe frames`. -/
@@ -151,6 +168,10 @@ theorem v2_load_store_c23_ub_free (proven : Nat → Bool) (st : V2State) (stk : 
     (haddr : loadAddr st.env ldOp = storeAddr st.env stOp)
     (hwidth : ldOp.width = stOp.width)
     (hFixed : isValidFixedWidth stOp.width = true)
+    (hUnalignedOk : stOp.flags.unalignedOk = true)
+    (hBounds : v2MemBoundsGuarded proven stOp.proofId stOp.flags = true)
+    (hNonOverlap : stOp.flags.overlapSafe = true)
+    (oobTraps : Bool) (hOobTraps : oobTraps = true)
     (src dst : List UInt8) (srcOff dstOff ptrAddr : Nat)
     (frames : List StackFrameSpec) :
     (∃ ts',
@@ -158,63 +179,64 @@ theorem v2_load_store_c23_ub_free (proven : Nat → Bool) (st : V2State) (stk : 
         (lowerV2Stmt (.seq (.storeBytes stOp payload) (.loadBytes ldOp))) = some ts' ∧
       ts'.lastBytes = payload ∧
       ts'.evalStack = stk) ∧
-    evalC23MemcpyFixed src srcOff dst dstOff stOp.width ptrAddr false true true ≠ .ub ∧
-    (∀ op ∈ v2MemWidthToC23Ops stOp.width, C23StepSafe frames op) := by
+    evalC23MemcpyFixed src srcOff dst dstOff stOp.width ptrAddr
+      (!stOp.flags.unalignedOk) (v2MemBoundsGuarded proven stOp.proofId stOp.flags)
+      stOp.flags.overlapSafe ≠ .ub ∧
+    (∀ op ∈ v2MemFlagsToC23Ops proven stOp.width stOp.proofId stOp.flags oobTraps,
+      C23StepSafe frames op) := by
   refine ⟨lower_store_load_roundtrip proven st stk stOp ldOp payload
       hstProof hlen hldProof haddr hwidth, ?_, ?_⟩
   · exact memcpy_fixed_alignment_free_ub_free src srcOff dst dstOff stOp.width ptrAddr
-      false true true hFixed rfl rfl rfl
+      (!stOp.flags.unalignedOk) (v2MemBoundsGuarded proven stOp.proofId stOp.flags)
+      stOp.flags.overlapSafe hFixed (by simp [hUnalignedOk]) hBounds hNonOverlap
   · intro op hop
-    simp only [v2MemWidthToC23Ops, List.mem_cons, List.not_mem_nil, or_false] at hop
+    simp only [v2MemFlagsToC23Ops, v2MemWidthToC23Ops,
+      List.mem_cons, List.not_mem_nil, or_false] at hop
     rcases hop with rfl | rfl
-    · exact ⟨rfl, rfl⟩
-    · exact ⟨hFixed, rfl, rfl, rfl⟩
+    · exact ⟨hBounds, hOobTraps⟩
+    · exact ⟨hFixed, by simp [hUnalignedOk], hBounds, hNonOverlap⟩
 
 /-! ## 2. `LAYOUT_OPAQUE_VWT` Resilient-Struct → C23 ABI Bridge -/
 
 /-- Caller-visible C23 lowering record for an F-Core v2 `resilient struct` under
-`LAYOUT_OPAQUE_VWT`: pairs the `"FMX1"` handle contract with a non-escaping 16-byte / 8-byte-aligned
-C23 stack-frame slot and an offset-exposure flag. -/
+`LAYOUT_OPAQUE_VWT`: pairs the `"FMX1"` handle contract with the caller/IR-supplied C23
+stack-frame slot descriptor and an offset-exposure flag. -/
 structure ResilientC23Handle where
   handleContract : ResilientHandleContract
   stackFrame : StackFrameSpec
   exposesOffsets : Bool
   deriving DecidableEq, Repr
 
-/-- Lower a `ResilientStructDef` to its caller-visible C23 ABI handle and stack-frame contract. -/
-def lowerResilientToC23 (d : ResilientStructDef) : ResilientC23Handle :=
+/-- Lower a `ResilientStructDef` to its caller-visible C23 ABI handle and stack-frame contract.
+The caller/IR provides the concrete `StackFrameSpec` (`slot`, `sizeBytes`, `alignBytes`,
+`initBeforeRead`, `escapesFrame`) rather than hardcoding self-certified constants. -/
+def lowerResilientToC23 (d : ResilientStructDef) (frame : StackFrameSpec) : ResilientC23Handle :=
   { handleContract := resilientHandleContract d
-  , stackFrame :=
-      { slot := "resilient_vwt_handle"
-      , sizeBytes := 16
-      , alignBytes := 8
-      , initBeforeRead := true
-      , escapesFrame := false }
+  , stackFrame := frame
   , exposesOffsets := exposesInternalOffsets (resilientCallerLayout d) }
 
 /-- **Resilient-Struct F-Core v2 → C23 ABI & Lifetime Safety (`resilient_v2_c23_abi_safe`)**:
 Across any two versions `v1`, `v2` of a `resilient struct` with `"FMX1"` VWT magic (regardless of
-adding, removing, or reordering `privateFields`):
+adding, removing, or reordering `privateFields`) and any valid `StackFrameSpec`:
 1. Caller-visible C23 lowering never exposes static internal offsets (`exposesOffsets = false`).
-2. `lowerResilientToC23 v1 = lowerResilientToC23 v2` (bit-identical caller ABI & stack slot).
+2. `lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame` (bit-identical caller ABI & slot).
 3. The layout remains `.opaqueVwt fmx1Magic`.
 4. Reading the initialized handle slot in C23 satisfies `c23StackFrameValid` and is UB-free
    (`evalC23StackRead ... = .ok val ∧ ≠ .ub`). -/
-theorem resilient_v2_c23_abi_safe (v1 v2 : ResilientStructDef)
-    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic) (val : Word) :
-    (lowerResilientToC23 v1).exposesOffsets = false ∧
-    lowerResilientToC23 v1 = lowerResilientToC23 v2 ∧
-    (lowerResilientToC23 v1).handleContract.layout = .opaqueVwt fmx1Magic ∧
-    c23StackFrameValid (lowerResilientToC23 v1).stackFrame ∧
-    evalC23StackRead (lowerResilientToC23 v1).stackFrame true val = .ok val ∧
-    evalC23StackRead (lowerResilientToC23 v1).stackFrame true val ≠ .ub := by
+theorem resilient_v2_c23_abi_safe (v1 v2 : ResilientStructDef) (frame : StackFrameSpec)
+    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    (hFrame : c23StackFrameValid frame) (val : Word) :
+    (lowerResilientToC23 v1 frame).exposesOffsets = false ∧
+    lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame ∧
+    (lowerResilientToC23 v1 frame).handleContract.layout = .opaqueVwt fmx1Magic ∧
+    c23StackFrameValid (lowerResilientToC23 v1 frame).stackFrame ∧
+    evalC23StackRead (lowerResilientToC23 v1 frame).stackFrame true val = .ok val ∧
+    evalC23StackRead (lowerResilientToC23 v1 frame).stackFrame true val ≠ .ub := by
   have hOpq := opaque_vwt_hides_internal_offsets v1 v2 (hm1.trans hm2.symm)
   have hEvo := resilient_layout_evolution_preserves_handle v1 v2 hm1 hm2
-  have hStackValid : c23StackFrameValid (lowerResilientToC23 v1).stackFrame := by
-    simp [lowerResilientToC23, c23StackFrameValid, isValidFixedWidth]
-  have hStack := stack_frame_lifetime_ub_free (lowerResilientToC23 v1).stackFrame true val
-    hStackValid.1 hStackValid.2.1 hStackValid.2.2.1 hStackValid.2.2.2.1 hStackValid.2.2.2.2 rfl
-  refine ⟨?_, ?_, ?_, hStackValid, hStack.1, hStack.2⟩
+  have hStack := stack_frame_lifetime_ub_free frame true val
+    hFrame.1 hFrame.2.1 hFrame.2.2.1 hFrame.2.2.2.1 hFrame.2.2.2.2 rfl
+  refine ⟨?_, ?_, ?_, hFrame, hStack.1, hStack.2⟩
   · simp [lowerResilientToC23, hOpq.1]
   · simp [lowerResilientToC23, hEvo.1, hOpq.2]
   · exact hEvo.2
@@ -237,7 +259,11 @@ theorem simd_v2_c23_refines_ub_free {w n : Nat} (feat : C23TargetFeatures)
     (f : BitVec w → BitVec w → BitVec w) (a b init : SimdVec w n)
     (hwHasAvx2 : Bool) (op : CoreArithOp) (x y : Word)
     (src dst : List UInt8) (srcOff dstOff width ptrAddr : Nat)
-    (hWidth : isValidFixedWidth width = true) :
+    (alignedRequired boundsGuarded nonOverlapping : Bool)
+    (hWidth : isValidFixedWidth width = true)
+    (hUnalignedOk : alignedRequired = false)
+    (hBounds : boundsGuarded = true)
+    (hNonOverlap : nonOverlapping = true) :
     let tier := selectVectorTier feat
     let k := tierChunkWidth tier
     let hk := tierChunkWidth_pos tier
@@ -254,7 +280,8 @@ theorem simd_v2_c23_refines_ub_free {w n : Nat} (feat : C23TargetFeatures)
     evalCapBranch hwHasAvx2 prog (a, b) = some (mapBinary f a b, b) ∧
     evalC23Arith true op x y = .ok (evalCoreBv64 op x y) ∧
     evalC23Arith true op x y ≠ .ub ∧
-    evalC23MemcpyFixed src srcOff dst dstOff width ptrAddr false true true ≠ .ub := by
+    evalC23MemcpyFixed src srcOff dst dstOff width ptrAddr
+      alignedRequired boundsGuarded nonOverlapping ≠ .ub := by
   intro tier k hk fastFn scalarFn prog
   have hLegal := selectVectorTier_legal feat
   have hMulti := simd_multistep_chunk_tail_equiv hk f a b init
@@ -267,7 +294,7 @@ theorem simd_v2_c23_refines_ub_free {w n : Nat} (feat : C23TargetFeatures)
     | sub => exact wrapv_sub_refines_core_bv64 x y
     | mul => exact wrapv_mul_refines_core_bv64 x y
   have hMem := memcpy_fixed_alignment_free_ub_free src srcOff dst dstOff width ptrAddr
-    false true true hWidth rfl rfl rfl
+    alignedRequired boundsGuarded nonOverlapping hWidth hUnalignedOk hBounds hNonOverlap
   exact ⟨hLegal, hMulti.1, hGuard.1, hDisp.1, hDisp.2 hwHasAvx2 a b, hArith.1, hArith.2, hMem⟩
 
 /-! ## 4. End-to-End Composition (`fcore_v2_to_c23_e2e_sound`) -/
@@ -278,7 +305,7 @@ Composes all four Wave 2.3 pillars into a single machine-checked bridge:
 2. Any F-Core v2 `V2Stmt` lowers faithfully to target machine instructions (`lowerV2Stmt_sound`),
    and every pure `Expr` refines restricted C23 `-fwrapv` with zero signed-overflow UB.
 3. Resilient struct evolution across `v1 → v2` under `LAYOUT_OPAQUE_VWT` preserves the C23 ABI
-   handle and stack-frame lifetime safety (`resilient_v2_c23_abi_safe`).
+   handle and caller-supplied valid stack-frame lifetime safety (`resilient_v2_c23_abi_safe`).
 4. `Simd[T, N]` guarded pow2-chunk + scalar-tail + `@cpu_has(Avx2)` C23 emission refines
    `SimdVec` bit-for-bit with zero signed-overflow or unaligned-access UB.
 5. Any accepted `C23Witness` (`validateC23Witness w = .ok`) enforces `-std=c23 -fwrapv` and
@@ -286,7 +313,9 @@ Composes all four Wave 2.3 pillars into a single machine-checked bridge:
 theorem fcore_v2_to_c23_e2e_sound
     (mod : FCoreV2Module) (hMod : ModuleValid mod)
     (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt) (e : Expr)
-    (v1 v2 : ResilientStructDef) (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    (v1 v2 : ResilientStructDef) (frame : StackFrameSpec)
+    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    (hFrame : c23StackFrameValid frame)
     {w n : Nat} (feat : C23TargetFeatures) (f : BitVec w → BitVec w → BitVec w)
     (a b init : SimdVec w n) (hwHasAvx2 : Bool)
     (wit : C23Witness) (hWit : validateC23Witness wit = .ok) :
@@ -294,9 +323,9 @@ theorem fcore_v2_to_c23_e2e_sound
     evalTargetProg proven (liftState st stk) (lowerV2Stmt s) =
       (execV2Stmt proven st s).map (fun st' => liftState st' stk) ∧
     (evalExprC23 true st.env e = .ok (evalExpr st.env e) ∧ evalExprC23 true st.env e ≠ .ub) ∧
-    ((lowerResilientToC23 v1).exposesOffsets = false ∧
-      lowerResilientToC23 v1 = lowerResilientToC23 v2 ∧
-      c23StackFrameValid (lowerResilientToC23 v1).stackFrame) ∧
+    ((lowerResilientToC23 v1 frame).exposesOffsets = false ∧
+      lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame ∧
+      c23StackFrameValid (lowerResilientToC23 v1 frame).stackFrame) ∧
     (tierLegalForTarget feat (selectVectorTier feat) = true ∧
       evalGuardedSimdBinary feat f a b = mapBinary f a b ∧
       runSimdSteps (tierChunkWidth_pos (selectVectorTier feat)) f a b init
@@ -311,9 +340,9 @@ theorem fcore_v2_to_c23_e2e_sound
       "-fwrapv" ∈ wit.compilerFlags ∧
       ∀ fn ∈ wit.functions, c23FunctionValid fn) := by
   have hExpr := fcore_v2_expr_wrapv_refines_c23 st.env e
-  have hRes := resilient_v2_c23_abi_safe v1 v2 hm1 hm2 0#64
+  have hRes := resilient_v2_c23_abi_safe v1 v2 frame hm1 hm2 hFrame 0#64
   have hSimd := simd_v2_c23_refines_ub_free feat f a b init hwHasAvx2 .add 0#64 0#64
-    [] [] 0 0 8 0 (by decide)
+    [] [] 0 0 8 0 false true true (by decide) rfl rfl rfl
   have hC23 := validateC23Witness_sound wit hWit
   refine ⟨hMod, lowerV2Stmt_sound proven st stk s, hExpr, ?_, ?_, ?_⟩
   · exact ⟨hRes.1, hRes.2.1, hRes.2.2.2.1⟩
@@ -341,19 +370,27 @@ and changes `buildFrozenLayout`, breaking caller ABI compatibility across versio
 theorem exposing_resilient_offsets_breaks_abi_witness :
     let v1 : ResilientStructDef := { vwtMagic := fmx1Magic, privateFields := [⟨0, 4, 4⟩] }
     let v2 : ResilientStructDef := { vwtMagic := fmx1Magic, privateFields := [⟨0, 8, 8⟩, ⟨1, 4, 4⟩] }
+    let frame : StackFrameSpec := {
+      slot := "resilient_vwt_handle"
+      sizeBytes := 16
+      alignBytes := 8
+      initBeforeRead := true
+      escapesFrame := false
+    }
     let badLay1 := buildFrozenLayout v1.privateFields
     let badLay2 := buildFrozenLayout v2.privateFields
     exposesInternalOffsets badLay1 = true ∧
     badLay1 ≠ badLay2 ∧
-    (lowerResilientToC23 v1).exposesOffsets = false ∧
-    lowerResilientToC23 v1 = lowerResilientToC23 v2 := by
+    (lowerResilientToC23 v1 frame).exposesOffsets = false ∧
+    lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame := by
   decide
 
 /-- **Counterexample Witness 3 (Raw Unaligned Dereference & Missing `-fwrapv` Trigger UB)**:
 Issuing a raw aligned 4-byte dereference (`alignedRequired = true`) at unaligned address
 `ptrAddr = 3` yields `.ub`, and omitting `-fwrapv` from `C23Witness` is rejected with
-`.invalid .missingWrapvFlag`—whereas `alignedRequired = false` fixed-width `memcpy` is UB-free. -/
-theorem unaligned_raw_deref_c23_ub_witness :
+`.invalid .missingWrapvFlag` for arbitrary UB-counter inputs—whereas `alignedRequired = false`
+fixed-width `memcpy` is UB-free. -/
+theorem unaligned_raw_deref_c23_ub_witness (rawUnaligned signedOverflow : Nat) :
     let src : List UInt8 := [1, 2, 3, 4]
     let dst : List UInt8 := [0, 0, 0, 0]
     let badWit : C23Witness := {
@@ -363,13 +400,38 @@ theorem unaligned_raw_deref_c23_ub_witness :
         name := "v2_add", wrapvEnabled := true,
         stackFrames := [],
         ops := [.arithWrapv "add_i64" "(a + b)" true],
-        rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+        rawUnalignedDerefCount := rawUnaligned, signedOverflowUbCount := signedOverflow,
         uninitReadCount := 0, danglingEscapeCount := 0
       }]
     }
     evalC23MemcpyFixed src 0 dst 0 4 3 true true true = .ub ∧
     evalC23MemcpyFixed src 0 dst 0 4 3 false true true = .ok [1, 2, 3, 4] ∧
     validateC23Witness badWit = .invalid .missingWrapvFlag := by
-  decide
+  refine ⟨by decide, by decide, ?_⟩
+  simp [validateC23Witness]
+
+/-- **Counterexample Witness 4 (Unsafe `MemFlags` Are Never Silently Masked as Safe)**:
+`v2MemFlagsToC23Ops` preserves `checked = false, elidedExact = false, overlapSafe = false`,
+so the lowered operations fail `C23StepSafe` and `evalC23MemcpyFixed` returns `.ub`. -/
+theorem non_safe_mem_flags_rejected_witness :
+    let unsafeFlags : MemFlags := {
+      checked := false, elidedExact := false, volatile := false,
+      unalignedOk := true, overlapSafe := false
+    }
+    let ops := v2MemFlagsToC23Ops (fun _ => false) 8 none unsafeFlags true
+    (¬ ∀ op ∈ ops, C23StepSafe [] op) ∧
+    evalC23MemcpyFixed [1, 2, 3, 4, 5, 6, 7, 8] 0 [0, 0, 0, 0, 0, 0, 0, 0] 0
+      8 0 (!unsafeFlags.unalignedOk)
+      (v2MemBoundsGuarded (fun _ => false) none unsafeFlags)
+      unsafeFlags.overlapSafe = .ub := by
+  refine ⟨?_, by decide⟩
+  intro h
+  have hmem : C23Op.boundsAccess false true ∈
+      v2MemFlagsToC23Ops (fun _ => false) 8 none
+        { checked := false, elidedExact := false, volatile := false,
+          unalignedOk := true, overlapSafe := false } true := by
+    simp [v2MemFlagsToC23Ops, v2MemWidthToC23Ops, v2MemBoundsGuarded]
+  have hsafe := h _ hmem
+  simp [C23StepSafe] at hsafe
 
 end FermixFormal.FCoreV2C23Bridge
