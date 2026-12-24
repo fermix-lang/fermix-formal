@@ -494,6 +494,12 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_early_exit_guarded_unsigned_sub_index
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_accepts_positive_branch_guarded_unsigned_sub_index
 #print axioms FermixFormal.SourceCrossCheck.crossCheck_rejects_insufficient_lower_bound_unsigned_sub
+#print axioms FermixFormal.SourceCrossCheck.validatePreambleManifest_sound
+#print axioms FermixFormal.SourceCrossCheck.auditCDefinesWithManifest_sound
+#print axioms FermixFormal.SourceCrossCheck.crossCheckSourceAndCWithManifest_sound
+#print axioms FermixFormal.SourceCrossCheck.crossCheckWithManifest_accepts_fermix_62fd733_preamble
+#print axioms FermixFormal.SourceCrossCheck.crossCheckWithManifest_rejects_drift_witness
+#print axioms FermixFormal.SourceCrossCheck.crossCheckWithManifest_rejects_traps_in_body_witness
 
 -- FermixFormal.PwtMonotonicPrefix (fermix#138 Phase 1 P4 monotonic-prefix PWT)
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_header_zero_padding_layout
@@ -567,6 +573,16 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2.fcore_v2_expr_eval_deterministic
 #print axioms FermixFormal.FCoreV2.fcore_v2_load_store_sound
 #print axioms FermixFormal.FCoreV2.fcore_v2_module_valid_witness
+#print axioms FermixFormal.FCoreV2.fnv1a32Bytes_empty
+#print axioms FermixFormal.FCoreV2.parseHex8_encodeHex8_append
+#print axioms FermixFormal.FCoreV2.parseDecNat_encodeDecNat_append
+#print axioms FermixFormal.FCoreV2.validateWireEnvelope_sound
+#print axioms FermixFormal.FCoreV2.emit_validate_wire_envelope_roundtrip
+#print axioms FermixFormal.FCoreV2.checkModuleValid_sound
+#print axioms FermixFormal.FCoreV2.validateEnvelopedModule_sound
+#print axioms FermixFormal.FCoreV2.wire_envelope_valid_roundtrip_witness
+#print axioms FermixFormal.FCoreV2.wire_envelope_rejects_adversarial_cases_witness
+#print axioms FermixFormal.FCoreV2.validateEnvelopedModule_rejects_bad_refs_witness
 
 -- FermixFormal.SimdVec (fermix#167 radix-agnostic SimdVec, pow2 chunk+tail lowering, AVX2 cap discharge)
 #print axioms FermixFormal.SimdVec.joinLane_splitLane
@@ -604,6 +620,9 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FCoreV2Lowering.cpu_has_branch_confinement_and_equiv
 #print axioms FermixFormal.FCoreV2Lowering.cpu_has_simd_dispatch_equiv
 #print axioms FermixFormal.FCoreV2Lowering.unguarded_avx2_call_violates_confinement_witness
+#print axioms FermixFormal.FCoreV2Lowering.lowerEnvelopedV2Stmt_fail_closed
+#print axioms FermixFormal.FCoreV2Lowering.lowerEnvelopedV2Stmt_sound
+#print axioms FermixFormal.FCoreV2Lowering.enveloped_lowering_rejects_bad_envelope_and_refs_witness
 
 -- FermixFormal.FCoreV2C23Bridge (fermix#167 Phase 2.3 end-to-end F-Core v2 -> C23 refinement & UB-freedom bridge)
 #print axioms FermixFormal.FCoreV2C23Bridge.fcore_v2_expr_wrapv_refines_c23

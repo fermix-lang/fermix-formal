@@ -91,7 +91,7 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 ### Completed Waves 5–11 — Verified Modules Landed (`fermix-formal`)
 
 The following wave deliverables are **landed and machine-checked** in the repository (42 modules
-total, 984 theorems — 867 public / 117 private helpers — 813 definitions, 837 `#print axioms` audit
+total, 1011 theorems — 886 public / 125 private helpers — 877 definitions, 856 `#print axioms` audit
 entries, zero `sorry`, zero custom axioms):
 
 - [x] **Wave 5 — CFG dataflow & whole-function Core-IR lowering**:
@@ -140,7 +140,7 @@ The Phase 4 deliverables are now **landed and machine-checked** (not plans):
     and [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) are all audited in
     `AuditAxioms.lean`, locked in `SpecCheck.lean`, and replayed by `leanchecker`.
 
-### Verified Module Inventory (42 modules, 984 theorems — 867 public)
+### Verified Module Inventory (42 modules, 1011 theorems — 886 public)
 
 - `FermixFormal/Types.lean`
 - `FermixFormal/MVS.lean`
