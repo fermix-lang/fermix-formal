@@ -1,7 +1,10 @@
 # `fermix1 emit-lean` & Implementation Bridge Contract (`fmx-lean-v1` & `fmx-lean-v2`)
 
+> **Note / 说明** *(last synced at commit `432453f` / 最后同步基线：`432453f`)*: The implementation covered by this document is evolving rapidly; the source code in this repository is the source of truth.  
+> 文件涉及的相关代码正在快速演化中，一切以仓库内的实际代码为准。
+
 This document specifies the two zero-external-dependency Lean 4 export contracts maintained for
-`fermix v1.0.0-beta.1` / `ABI 1.0.0-beta.1` (`FMX1`):
+`fermix v1.0.0-beta.1` / `ABI 1.0.0-beta.2` (`FMX1`):
 
 - **`fmx-lean-v1`** — standalone `.lean` proof-obligation export emitted by `fermix1 emit-lean` when a
   `static requires` contract evaluates to `ContractVerdict.unknown` in Fermix's `BitVec 64` interval
@@ -119,10 +122,12 @@ the same namespace and operate directly on the extracted `def`s.
 | `v.field = rhs` | `let v := { v with field := rhs }` |
 | `if cond { ... }` / `match scrut { Pat => { ... } }` | Pure Lean `if ... then ... else ...` / `match ... with` |
 
-#### 4.2.1 F-Core v2 Four-Table Mapping (Draft — `fermix#167`, not yet implemented)
+#### 4.2.1 F-Core v2 Four-Table Mapping (Lean 4 landed; extractor pending — `fermix#167`)
 
-> **Draft status:** This subsection is a forward-looking mapping proposal for `fermix#167`. No
-> F-Core v2 table structures, extractor support, or soundness theorems have landed yet.
+> **Status:** The Lean 4 formalization has landed in `FermixFormal/FCoreV2.lean`,
+> `FCoreV2Lowering.lean`, `FCoreV2C23Bridge.lean`, `FCoreV2PureExprAnf.lean`,
+> `FCoreV2ControlExprAndCast.lean`, and `FCoreV2TrappingAndShortCircuit.lean`. `bridge/fmx_to_lean.py`
+> extractor support and `TvCli.lean` `kind: "fcore-v2"` decoding are not yet implemented.
 
 Planned F-Core v2 lowering supplies four well-formed metadata tables that map into Lean 4 data types
 without external dependencies:
@@ -137,9 +142,11 @@ without external dependencies:
 The planned witness contract is sketched (as a draft) in
 [docs/TRANSLATION_VALIDATION_SCHEMA.md](TRANSLATION_VALIDATION_SCHEMA.md) under `kind: "fcore-v2"`.
 
-#### 4.2.2 Radix-Independent `Simd[T, N]` Mapping (Draft — `fermix#167`, not yet implemented)
+#### 4.2.2 Radix-Independent `Simd[T, N]` Mapping (Lean 4 landed; extractor pending — `fermix#167`)
 
-> **Draft status:** Planned only; does not exist in `bridge/fmx_to_lean.py` or any verified module.
+> **Status:** The Lean 4 formalization has landed in `FermixFormal/SimdVec.lean` and
+> `FermixFormal/SimdPow2TailEquiv.lean`. `bridge/fmx_to_lean.py` extractor support and `TvCli.lean`
+> `kind: "simd-vec"` decoding are not yet implemented.
 
 Planned `Simd[T, N]` extraction is radix-independent and width-exact:
 

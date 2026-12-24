@@ -2,6 +2,9 @@
 
 # Fermix Strict Memory Safety: Formal Proof Architecture & Compiler Hardening Roadmap
 
+> **Note / 说明** *(last synced at commit `432453f` / 最后同步基线：`432453f`)*: The implementation covered by this document is evolving rapidly; the source code in this repository is the source of truth.  
+> 文件涉及的相关代码正在快速演化中，一切以仓库内的实际代码为准。
+
 This document lays out:
 1. **How Fermix achieves strict memory safety without `'a` lifetime annotations** (Five Formal Pillars),
 2. **Concrete soundness gaps discovered by auditing Fermix's current Stage-0/Stage-1 compiler** against our Lean 4 theorems,

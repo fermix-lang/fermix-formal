@@ -1,5 +1,8 @@
 # Fermix Translation Validation JSON Witness Schema (`fmx-tv-v1`, `fmx-tv-v2` & `fmx-tv-v3`)
 
+> **Note / 说明** *(last synced at commit `432453f` / 最后同步基线：`432453f`)*: The implementation covered by this document is evolving rapidly; the source code in this repository is the source of truth.  
+> 文件涉及的相关代码正在快速演化中，一切以仓库内的实际代码为准。
+
 This document specifies the deterministic JSON witness formats consumed by the executable Lean 4 translation validator CLI (`lake exe fmx-tv`, implemented in `TvCli.lean` on top of the pure-kernel soundness core in `FermixFormal/TranslationValidator.lean`).
 
 `fermix1` (`Refs fermix-lang/fermix#106`) serializes surface IR and compiler-lowered core IR directly to these schemas and invokes `lake exe fmx-tv --check <witness.json>` to obtain a machine-checked semantic equivalence verdict:
@@ -16,7 +19,7 @@ This document specifies the deterministic JSON witness formats consumed by the e
   - `kind: "flatten-audit"` — zero-cost `@flatten` audit (`FermixFormal.FlattenAudit`).
   - `kind: "borrow-slice"` — explicit `in` borrow, `Slice` MVS and `@flatten` parameter ABI (`FermixFormal.BorrowSlice`).
   - `kind: "source-cross-check"` — independent `.fmx` / `.c` source cross-check (`FermixFormal.SourceCrossCheck`).
-- **Draft (not yet implemented in `TvCli.lean` / Lean validators):** `kind: "backend-tv"` (schema `fmx-tv-backend-v1`), `kind: "fcore-v2"`, and `kind: "simd-vec"` — see the clearly marked draft sections below.
+- **Draft CLI kinds (Lean 4 modules landed, `TvCli.lean` decoders not yet implemented):** `kind: "backend-tv"` (schema `fmx-tv-backend-v1`; Lean module `FermixFormal/BackendTV.lean`), `kind: "fcore-v2"` (`FermixFormal/FCoreV2.lean` & companions), and `kind: "simd-vec"` (`FermixFormal/SimdVec.lean`, `FermixFormal/SimdPow2TailEquiv.lean`) — see the draft CLI sections below.
 
 ---
 
@@ -562,12 +565,13 @@ lake exe fmx-tv --source path/to/input.fmx --c-out path/to/output.c [--preamble-
 
 ---
 
-## Draft Witness Kinds for `fermix#121` / `fermix#167` (NOT YET IMPLEMENTED)
+## Draft CLI Witness Kinds for `fermix#121` / `fermix#167` (`TvCli.lean` NOT YET IMPLEMENTED)
 
-> **DRAFT STATUS:** The following `kind` definitions and
-> [schemas/fmx-tv-backend-v1.schema.json](../schemas/fmx-tv-backend-v1.schema.json) are forward-looking
-> specifications for planned work. They are **not** accepted by `lake exe fmx-tv` yet, have **no**
-> Lean 4 soundness theorem or `#print axioms` entry, and must not be presented as landed features.
+> **DRAFT CLI STATUS:** The corresponding Lean 4 formalizations and `#print axioms` entries have
+> landed (`FermixFormal/BackendTV.lean`, `FermixFormal/FCoreV2.lean` & companions,
+> `FermixFormal/SimdVec.lean`, `FermixFormal/SimdPow2TailEquiv.lean`), but the `kind` decoders below
+> and [schemas/fmx-tv-backend-v1.schema.json](../schemas/fmx-tv-backend-v1.schema.json) are **not**
+> yet accepted by `lake exe fmx-tv` (`TvCli.lean`).
 
 ### Draft `kind: "backend-tv"` (`fermix#121`, schema `fmx-tv-backend-v1`)
 
