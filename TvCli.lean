@@ -409,6 +409,10 @@ def decodeCoreIrStep (j : Json) : Except String CoreIrStep := do
       let instanceName ← getStrField j "instanceName"
       let topoOrderIndex ← getNatField j "topoOrderIndex"
       pure (.monomorph templateName typeArgs instanceName topoOrderIndex)
+  | "anf_seq" =>
+      let evalOrder ← getStrField j "evalOrder"
+      let bindingCount ← getNatField j "bindingCount"
+      pure (.anfSeq evalOrder bindingCount)
   | other =>
       throw s!"unknown fmx-tv-v3 core-ir pass: '{other}'"
 
@@ -996,6 +1000,9 @@ def encodeCoreIrFailure : CoreIrFailure → Json
   | .conflictingMonomorphInstance fnName instName =>
       Json.mkObj [("reason", Json.str "conflictingMonomorphInstance"), ("function", Json.str fnName),
         ("instanceName", Json.str instName)]
+  | .invalidAnfSeq fnName evalOrder bindingCount =>
+      Json.mkObj [("reason", Json.str "invalidAnfSeq"), ("function", Json.str fnName),
+        ("evalOrder", Json.str evalOrder), ("bindingCount", Json.num bindingCount)]
 
 def encodeCoreIrVerdict (w : CoreIrWitness) (res : CoreIrValidationResult) : Json :=
   match res with
@@ -1514,6 +1521,33 @@ def selfTestCases : List SelfTestCase :=
         functions := [{
           name := "bad_closure", isGenericInstance := false, mangledName := "bad_closure",
           loweringSteps := [.closureEnv "__closure_0" ["x"] true 1],
+          surfaceOpCount := 2, coreOpCount := 2
+        }]
+      } },
+    { name := "pos_v3_core_ir_anf_seq", expectPass := true,
+      payload := .v3CoreIr {
+        source := "self_test_core_ir_anf_seq.fmx",
+        functions := [{
+          name := "anf_ok", isGenericInstance := false, mangledName := "anf_ok",
+          loweringSteps := [.anfSeq "left-to-right" 3],
+          surfaceOpCount := 3, coreOpCount := 3
+        }]
+      } },
+    { name := "neg_v3_core_ir_invalid_anf_eval_order", expectPass := false,
+      payload := .v3CoreIr {
+        source := "self_test_core_ir_bad_anf_order.fmx",
+        functions := [{
+          name := "bad_anf_order", isGenericInstance := false, mangledName := "bad_anf_order",
+          loweringSteps := [.anfSeq "right-to-left" 2],
+          surfaceOpCount := 2, coreOpCount := 2
+        }]
+      } },
+    { name := "neg_v3_core_ir_zero_anf_bindings", expectPass := false,
+      payload := .v3CoreIr {
+        source := "self_test_core_ir_zero_anf.fmx",
+        functions := [{
+          name := "bad_anf_zero", isGenericInstance := false, mangledName := "bad_anf_zero",
+          loweringSteps := [.anfSeq "left-to-right" 0],
           surfaceOpCount := 2, coreOpCount := 2
         }]
       } },

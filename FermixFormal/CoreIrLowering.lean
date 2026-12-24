@@ -2,7 +2,7 @@
 # `FermixFormal.CoreIrLowering` — Whole-Function Surface HIR → Core-IR Lowering Soundness (`fermix#113` F1)
 
 Pure-kernel Lean 4 formalization of Fermix's whole-function Surface HIR → Core-IR lowering
-witnesses (`fmx-tv-v3`, `kind: "core-ir"`), proving soundness for all four lowering passes:
+witnesses (`fmx-tv-v3`, `kind: "core-ir"`), proving soundness for all five lowering passes:
 1. **Payload-Enum `match` Decision-Tree Lowering (`match_enum`)**: exhaustive variant coverage
    (all variants covered or wildcard fallback) guarantees zero stuck/missing-variant traps for
    every runtime tag `tag < variantCount`.
@@ -15,6 +15,8 @@ witnesses (`fmx-tv-v3`, `kind: "core-ir"`), proving soundness for all four lower
 4. **Monomorphization Topological Ordering (`monomorph`)**: non-decreasing `topoOrderIndex`
    eliminates instantiation cycles and unique `(templateName, typeArgs)` per `instanceName`
    prevents mangling collisions.
+5. **ANF Left-to-Right Sequencing (`anf_seq`)**: enforces `evalOrder = "left-to-right"` and
+   `bindingCount > 0`, ensuring deterministic strictly ascending binding order.
 
 Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
 -/
@@ -46,6 +48,9 @@ inductive CoreIrStep where
       (typeArgs : List String)
       (instanceName : String)
       (topoOrderIndex : Nat)
+  | anfSeq
+      (evalOrder : String)
+      (bindingCount : Nat)
   deriving Repr, DecidableEq
 
 /-- A single function in a `fmx-tv-v3` `kind: "core-ir"` witness. -/
@@ -64,7 +69,7 @@ structure CoreIrWitness where
   functions : List CoreIrFunction
   deriving Repr, DecidableEq
 
-/-! ## 2. Semantic Models & Soundness Theorems for the Four Lowering Passes -/
+/-! ## 2. Semantic Models & Soundness Theorems for the Five Lowering Passes -/
 
 /-- Outcome of dispatching a runtime enum tag through a lowered `match` decision tree. -/
 inductive MatchDispatchOutcome where
@@ -182,6 +187,25 @@ theorem monomorph_instance_unique {entries : List MonoEntry}
     e1.templateName = e2.templateName ∧ e1.typeArgs = e2.typeArgs :=
   hNoConf e1 h1 e2 h2 hEq
 
+/-- Pass 5 Theorem (ANF Left-to-Right Sequencing Soundness):
+When a lowered ANF sequence specifies `"left-to-right"` evaluation order with
+`bindingCount > 0`, the binding index sequence `List.range bindingCount` is non-empty,
+has exact length `bindingCount`, and is strictly ascending (`Pairwise (· < ·)`). -/
+theorem anf_seq_left_to_right_sound
+    (evalOrder : String) (bindingCount : Nat)
+    (hOrder : evalOrder = "left-to-right")
+    (hCount : bindingCount > 0) :
+    evalOrder = "left-to-right" ∧
+    bindingCount > 0 ∧
+    List.range bindingCount ≠ [] ∧
+    (List.range bindingCount).length = bindingCount ∧
+    (List.range bindingCount).Pairwise (· < ·) := by
+  refine ⟨hOrder, hCount, ?_, List.length_range, List.pairwise_lt_range⟩
+  intro hEmpty
+  have hLen := congrArg List.length hEmpty
+  simp only [List.length_range, List.length_nil] at hLen
+  omega
+
 /-! ## 3. Pure-Kernel `core-ir` Validator -/
 
 /-- Failure diagnostic for `fmx-tv-v3` `kind: "core-ir"` validation. -/
@@ -196,6 +220,7 @@ inductive CoreIrFailure where
   | invalidMonomorph (fnName : String) (instanceName : String)
   | nonMonotoneTopoOrder (fnName : String) (prevIdx : Nat) (currIdx : Nat)
   | conflictingMonomorphInstance (fnName : String) (instanceName : String)
+  | invalidAnfSeq (fnName : String) (evalOrder : String) (bindingCount : Nat)
   deriving Repr, DecidableEq
 
 /-- Validation result for `fmx-tv-v3` `kind: "core-ir"` witnesses. -/
@@ -259,6 +284,11 @@ def validateLoweringSteps (fnName : String)
                 else
                   validateLoweringSteps fnName (some topoOrderIndex)
                     ((instanceName, templateName, typeArgs) :: seenMono) rest
+      | .anfSeq evalOrder bindingCount =>
+          if evalOrder == "left-to-right" && bindingCount > 0 then
+            validateLoweringSteps fnName lastTopo seenMono rest
+          else
+            .invalid (.invalidAnfSeq fnName evalOrder bindingCount)
 
 /-- Pure-kernel validator for a single `CoreIrFunction`. -/
 def validateCoreIrFunction (fn : CoreIrFunction) : CoreIrValidationResult :=
@@ -299,6 +329,8 @@ def coreIrStepValid : CoreIrStep → Prop
       escaping = false ∧ closureName ≠ "" ∧ envStructFields = capturedSyms.length
   | .monomorph templateName typeArgs instanceName _ =>
       templateName ≠ "" ∧ typeArgs ≠ [] ∧ instanceName ≠ ""
+  | .anfSeq evalOrder bindingCount =>
+      evalOrder = "left-to-right" ∧ bindingCount > 0
 
 private theorem validateLoweringSteps_stepValid (fnName : String)
     (steps : List CoreIrStep) :
@@ -368,6 +400,16 @@ private theorem validateLoweringSteps_stepValid (fnName : String)
                     cases hs with
                     | head => exact hValidHd
                     | tail _ hmem => exact ih _ _ hOk s hmem
+      | anfSeq evalOrder bindingCount =>
+          simp only [validateLoweringSteps] at hOk
+          split at hOk
+          · rename_i hCond
+            cases hs with
+            | head =>
+                simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hCond
+                exact ⟨hCond.1, hCond.2⟩
+            | tail _ hmem => exact ih lastTopo seenMono hOk s hmem
+          · cases hOk
 
 /-- Declarative soundness predicate for a `CoreIrFunction`. -/
 def coreIrFunctionValid (fn : CoreIrFunction) : Prop :=
@@ -379,7 +421,7 @@ def coreIrFunctionValid (fn : CoreIrFunction) : Prop :=
 /-- Theorem (`validateCoreIrFunction_sound`):
 If `validateCoreIrFunction fn = .ok`, then `fn` has non-empty name and mangledName, preserves
 non-zero ops (`surfaceOpCount > 0 → coreOpCount > 0`), and every lowering step satisfies
-`coreIrStepValid` (implying all 4 pass soundness theorems). -/
+`coreIrStepValid` (implying all 5 pass soundness theorems). -/
 theorem validateCoreIrFunction_sound (fn : CoreIrFunction)
     (h : validateCoreIrFunction fn = .ok) :
     coreIrFunctionValid fn := by
@@ -418,7 +460,8 @@ private theorem validateCoreIrFunctions_mem {fns : List CoreIrFunction}
 /-- Main Theorem (`fermix#113` F1 — Whole-Function Core-IR Witness Soundness):
 If `validateCoreIrWitness w = .ok`, then `w.functions` is non-empty and every function in `w`
 satisfies `coreIrFunctionValid` (guaranteeing exhaustive `match_enum`, `errdefer`-preserving
-`try_catch`, stack-confined `closure_env`, and well-formed `monomorph`). -/
+`try_catch`, stack-confined `closure_env`, well-formed `monomorph`, and left-to-right non-empty
+`anf_seq`). -/
 theorem validateCoreIrWitness_sound (w : CoreIrWitness)
     (h : validateCoreIrWitness w = .ok) :
     w.functions ≠ [] ∧ ∀ fn ∈ w.functions, coreIrFunctionValid fn := by
@@ -502,6 +545,32 @@ theorem validateCoreIrWitness_rejects_non_monotone_topo_order :
       }]
     }
     validateCoreIrWitness w = .invalid (.nonMonotoneTopoOrder "m" 2 1) := by
+  decide
+
+/-- Counterexample: `anf_seq` with invalid `evalOrder` (not `"left-to-right"`) is rejected. -/
+theorem validateCoreIrWitness_rejects_invalid_anf_eval_order :
+    let w : CoreIrWitness := {
+      source := "test.fmx",
+      functions := [{
+        name := "a", isGenericInstance := false, mangledName := "a",
+        loweringSteps := [.anfSeq "right-to-left" 2],
+        surfaceOpCount := 2, coreOpCount := 2
+      }]
+    }
+    validateCoreIrWitness w = .invalid (.invalidAnfSeq "a" "right-to-left" 2) := by
+  decide
+
+/-- Counterexample: `anf_seq` with zero `bindingCount` is rejected. -/
+theorem validateCoreIrWitness_rejects_zero_anf_bindings :
+    let w : CoreIrWitness := {
+      source := "test.fmx",
+      functions := [{
+        name := "a", isGenericInstance := false, mangledName := "a",
+        loweringSteps := [.anfSeq "left-to-right" 0],
+        surfaceOpCount := 2, coreOpCount := 2
+      }]
+    }
+    validateCoreIrWitness w = .invalid (.invalidAnfSeq "a" "left-to-right" 0) := by
   decide
 
 

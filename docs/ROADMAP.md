@@ -91,12 +91,12 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 ### Completed Waves 5–11 — Verified Modules Landed (`fermix-formal`)
 
 The following wave deliverables are **landed and machine-checked** in the repository (42 modules
-total, 1011 theorems — 886 public / 125 private helpers — 877 definitions, 856 `#print axioms` audit
+total, 1014 theorems — 889 public / 125 private helpers — 877 definitions, 859 `#print axioms` audit
 entries, zero `sorry`, zero custom axioms):
 
 - [x] **Wave 5 — CFG dataflow & whole-function Core-IR lowering**:
   - [FermixFormal/CfgDataflow.lean](../FermixFormal/CfgDataflow.lean) (`fmx-tv-v3` `kind: "cfg"`): `MoveLat`/`InitLat` lattice laws, block/post-fixpoint soundness, dead-edge pruning, `validateCfgWitness_sound`.
-  - [FermixFormal/CoreIrLowering.lean](../FermixFormal/CoreIrLowering.lean) (`fmx-tv-v3` `kind: "core-ir"`): `match_enum`, `try_catch`, `closure_env`, `monomorph`, flattened binary branch lowering.
+  - [FermixFormal/CoreIrLowering.lean](../FermixFormal/CoreIrLowering.lean) (`fmx-tv-v3` `kind: "core-ir"`): `match_enum`, `try_catch`, `closure_env`, `monomorph`, `anf_seq`, flattened binary branch lowering.
 - [x] **Wave 6 — Core-IR → restricted C23 refinement**:
   - [FermixFormal/C23Refinement.lean](../FermixFormal/C23Refinement.lean) (`kind: "c23-refinement"`): `-std=c23`/`-fwrapv` arithmetic refinement, alignment-free fixed-width `memcpy`, stack-frame UB-freedom, `validateC23Witness_sound`.
 - [x] **Wave 7 — Zero-cost abstraction audit**:
@@ -140,7 +140,7 @@ The Phase 4 deliverables are now **landed and machine-checked** (not plans):
     and [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) are all audited in
     `AuditAxioms.lean`, locked in `SpecCheck.lean`, and replayed by `leanchecker`.
 
-### Verified Module Inventory (42 modules, 1011 theorems — 886 public)
+### Verified Module Inventory (42 modules, 1014 theorems — 889 public)
 
 - `FermixFormal/Types.lean`
 - `FermixFormal/MVS.lean`

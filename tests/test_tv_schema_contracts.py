@@ -166,6 +166,11 @@ def v3_core_ir_payload() -> dict[str, Any]:
                         "instanceName": "id__i64",
                         "topoOrderIndex": 0,
                     },
+                    {
+                        "pass": "anf_seq",
+                        "evalOrder": "left-to-right",
+                        "bindingCount": 3,
+                    },
                 ],
             }
         ],
@@ -408,6 +413,27 @@ class NegativeContractTests(unittest.TestCase):
         bad_closure = v3_core_ir_payload()
         bad_closure["functions"][0]["loweringSteps"][2]["escaping"] = True
         self.assertTrue(validator.validate_payload(bad_closure))
+
+    def test_v3_core_ir_rejects_invalid_anf_seq(self) -> None:
+        bad_order = v3_core_ir_payload()
+        bad_order["functions"][0]["loweringSteps"][4]["evalOrder"] = "right-to-left"
+        self.assertTrue(validator.validate_payload(bad_order))
+
+        bad_zero = v3_core_ir_payload()
+        bad_zero["functions"][0]["loweringSteps"][4]["bindingCount"] = 0
+        self.assertTrue(validator.validate_payload(bad_zero))
+
+        bad_extra = v3_core_ir_payload()
+        bad_extra["functions"][0]["loweringSteps"][4]["extra"] = True
+        self.assertTrue(validator.validate_payload(bad_extra))
+
+        missing_count = v3_core_ir_payload()
+        del missing_count["functions"][0]["loweringSteps"][4]["bindingCount"]
+        self.assertTrue(validator.validate_payload(missing_count))
+
+        # Direct invariant check (bypassing JSON Schema)
+        self.assertTrue(validator._check_core_ir(bad_order))
+        self.assertTrue(validator._check_core_ir(bad_zero))
 
     def test_v3_c23_rejects_missing_flag_and_ub_counter(self) -> None:
         bad_flags = v3_c23_payload()

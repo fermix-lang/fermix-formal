@@ -1481,6 +1481,42 @@ example (w : CoreIrWitness) (h : validateCoreIrWitness w = .ok) :
     w.functions ≠ [] ∧ ∀ fn ∈ w.functions, coreIrFunctionValid fn :=
   validateCoreIrWitness_sound w h
 
+example (evalOrder : String) (bindingCount : Nat)
+    (hOrder : evalOrder = "left-to-right")
+    (hCount : bindingCount > 0) :
+    evalOrder = "left-to-right" ∧
+    bindingCount > 0 ∧
+    List.range bindingCount ≠ [] ∧
+    (List.range bindingCount).length = bindingCount ∧
+    (List.range bindingCount).Pairwise (· < ·) :=
+  anf_seq_left_to_right_sound evalOrder bindingCount hOrder hCount
+
+example :
+    let w : CoreIrWitness := {
+      source := "test.fmx",
+      functions := [{
+        name := "a", isGenericInstance := false, mangledName := "a",
+        loweringSteps := [.anfSeq "right-to-left" 2],
+        surfaceOpCount := 2, coreOpCount := 2
+      }]
+    }
+    validateCoreIrWitness w = .invalid (.invalidAnfSeq "a" "right-to-left" 2) :=
+  validateCoreIrWitness_rejects_invalid_anf_eval_order
+
+example :
+    let w : CoreIrWitness := {
+      source := "test.fmx",
+      functions := [{
+        name := "a", isGenericInstance := false, mangledName := "a",
+        loweringSteps := [.anfSeq "left-to-right" 0],
+        surfaceOpCount := 2, coreOpCount := 2
+      }]
+    }
+    validateCoreIrWitness w = .invalid (.invalidAnfSeq "a" "left-to-right" 0) :=
+  validateCoreIrWitness_rejects_zero_anf_bindings
+
+example : coreIrStepValid (.anfSeq "left-to-right" 1) := by simp [coreIrStepValid]
+
 example : evalMatchDecisionTree 2 false 1 = .matchedBranch 1 := by decide
 example : evalTryCatchErrorExit [1, 2] true = { errdeferCleanupOrder := [2, 1], returnedErr := true } := by decide
 

@@ -194,6 +194,20 @@
             "instanceName": {"type": "string"},
             "topoOrderIndex": {"$ref": "#/$defs/nat"}
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "pass",
+            "evalOrder",
+            "bindingCount"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "pass": {"const": "anf_seq"},
+            "evalOrder": {"const": "left-to-right"},
+            "bindingCount": {"type": "integer", "minimum": 1}
+          }
         }
       ]
     },
