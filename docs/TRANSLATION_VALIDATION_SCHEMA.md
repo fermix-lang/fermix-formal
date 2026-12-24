@@ -340,12 +340,13 @@ Validates basic-block move (`MoveLat`: `0=Unreached`, `1=Owned`, `2=Moved`, `3=M
 
 ### `kind: "core-ir"` — Whole-Function Surface HIR → Core-IR Witness (`FermixFormal/CoreIrLowering.lean`)
 
-Validates whole-function lowering passes (`match_enum`, `try_catch`, `closure_env`, `monomorph`):
+Validates whole-function lowering passes (`match_enum`, `try_catch`, `closure_env`, `monomorph`, `anf_seq`):
 - Non-empty `functions`, non-empty `name` and `mangledName`, and `surfaceOpCount > 0 → coreOpCount > 0`.
 - `match_enum`: `variantCount > 0`, `exhaustive == true`, and (`coveredVariants >= variantCount` or `hasWildcard == true`).
 - `try_catch`: `errDefersRunBeforeReturn == true` and `fallibleCalls <= catchHandlers + errPropagations`.
 - `closure_env`: `escaping == false`, non-empty `closureName`, and `envStructFields == capturedSyms.length`.
 - `monomorph`: non-empty `templateName`/`typeArgs`/`instanceName`, non-decreasing `topoOrderIndex`, and no conflicting duplicate `instanceName` with different `(templateName, typeArgs)`.
+- `anf_seq`: `evalOrder == "left-to-right"` and `bindingCount >= 1` (`{"pass":"anf_seq","evalOrder":"left-to-right","bindingCount":<int>}`).
 
 ### `kind: "c23-refinement"` — Core-IR → Restricted C23 Refinement & UB-Freedom Witness (`FermixFormal/C23Refinement.lean`)
 

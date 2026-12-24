@@ -308,6 +308,11 @@ def _check_core_ir(payload: dict[str, Any]) -> list[str]:
                 if prev is not None and prev != sig:
                     errors.append(f"{prefix}: conflicting duplicate instanceName")
                 instances[step["instanceName"]] = sig
+            elif pass_name == "anf_seq":
+                if step["evalOrder"] != "left-to-right":
+                    errors.append(f"{prefix}: anf_seq requires evalOrder == 'left-to-right'")
+                if step["bindingCount"] <= 0:
+                    errors.append(f"{prefix}: anf_seq requires bindingCount > 0")
     return errors
 
 

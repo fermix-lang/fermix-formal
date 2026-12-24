@@ -85,11 +85,11 @@
 
 ### 已完成 Wave 5–11 —— 已落地并机器校验的模块（`fermix-formal`）
 
-以下波次成果已在本仓**真实落地并通过内核校验**（全仓共 42 个模块、1011 条定理——886 条公有 / 125 条私有辅助——877 个定义、856 条 `#print axioms` 审计项，零 `sorry`、零自定义公理）：
+以下波次成果已在本仓**真实落地并通过内核校验**（全仓共 42 个模块、1014 条定理——889 条公有 / 125 条私有辅助——877 个定义、859 条 `#print axioms` 审计项，零 `sorry`、零自定义公理）：
 
 - [x] **Wave 5 — CFG 数据流与全函数 Core-IR 降级**：
   - [FermixFormal/CfgDataflow.lean](../FermixFormal/CfgDataflow.lean)（`fmx-tv-v3` `kind: "cfg"`）：`MoveLat`/`InitLat` 半格定律、基本块/后不动点健全性、死边剪枝与 `validateCfgWitness_sound`。
-  - [FermixFormal/CoreIrLowering.lean](../FermixFormal/CoreIrLowering.lean)（`fmx-tv-v3` `kind: "core-ir"`）：`match_enum`、`try_catch`、`closure_env`、`monomorph` 与扁平二元分支降级。
+  - [FermixFormal/CoreIrLowering.lean](../FermixFormal/CoreIrLowering.lean)（`fmx-tv-v3` `kind: "core-ir"`）：`match_enum`、`try_catch`、`closure_env`、`monomorph`、`anf_seq` 与扁平二元分支降级。
 - [x] **Wave 6 — Core-IR → 受限 C23 语义精化**：
   - [FermixFormal/C23Refinement.lean](../FermixFormal/C23Refinement.lean)（`kind: "c23-refinement"`）：`-std=c23`/`-fwrapv` 算术精化、无对齐要求的定宽 `memcpy`、栈帧无 UB 与 `validateC23Witness_sound`。
 - [x] **Wave 7 — 零成本抽象审计**：
@@ -131,7 +131,7 @@ Phase 4 成果已**真实落地并通过机器校验**（不再仅是规划）�
     [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) 均已在
     `AuditAxioms.lean` 审计、在 `SpecCheck.lean` 锁定并由 `leanchecker` 重放。
 
-### 已验证模块清单（42 个模块、1011 条定理——886 条公有）
+### 已验证模块清单（42 个模块、1014 条定理——889 条公有）
 
 - `FermixFormal/Types.lean`
 - `FermixFormal/MVS.lean`

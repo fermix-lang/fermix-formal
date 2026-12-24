@@ -347,6 +347,9 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_escaping_closure
 #print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_conflicting_monomorph
 #print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_non_monotone_topo_order
+#print axioms FermixFormal.CoreIrLowering.anf_seq_left_to_right_sound
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_invalid_anf_eval_order
+#print axioms FermixFormal.CoreIrLowering.validateCoreIrWitness_rejects_zero_anf_bindings
 
 -- FermixFormal.C23Refinement
 #print axioms FermixFormal.C23Refinement.wrapv_add_refines_core_bv64

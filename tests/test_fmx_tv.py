@@ -74,6 +74,9 @@ class FmxTvCliTests(unittest.TestCase):
         self.assertIn("pos_v3_core_ir_all_four_passes", proc.stdout)
         self.assertIn("neg_v3_core_ir_non_exhaustive_match", proc.stdout)
         self.assertIn("neg_v3_core_ir_escaping_closure", proc.stdout)
+        self.assertIn("pos_v3_core_ir_anf_seq", proc.stdout)
+        self.assertIn("neg_v3_core_ir_invalid_anf_eval_order", proc.stdout)
+        self.assertIn("neg_v3_core_ir_zero_anf_bindings", proc.stdout)
         # v3 c23-refinement cases
         self.assertIn("pos_v3_c23_refinement_all_ops", proc.stdout)
         self.assertIn("neg_v3_c23_missing_wrapv", proc.stdout)
@@ -830,6 +833,11 @@ class FmxTvCliTests(unittest.TestCase):
                                 "instanceName": "id__u64",
                                 "topoOrderIndex": 1,
                             },
+                            {
+                                "pass": "anf_seq",
+                                "evalOrder": "left-to-right",
+                                "bindingCount": 3,
+                            },
                         ],
                         "surfaceOpCount": 5,
                         "coreOpCount": 5,
@@ -946,6 +954,54 @@ class FmxTvCliTests(unittest.TestCase):
             proc5 = run_fmx_tv("--check", str(p5))
             self.assertEqual(proc5.returncode, 1)
             self.assertEqual(json.loads(proc5.stdout)["failure"]["reason"], "nonMonotoneTopoOrder")
+
+            # Negative 5: anf_seq invalid evalOrder
+            neg_anf_order = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/bad_anf_order.fmx",
+                "functions": [
+                    {
+                        "name": "a1", "isGenericInstance": False, "mangledName": "a1",
+                        "loweringSteps": [
+                            {
+                                "pass": "anf_seq",
+                                "evalOrder": "right-to-left",
+                                "bindingCount": 2,
+                            },
+                        ],
+                        "surfaceOpCount": 2, "coreOpCount": 2,
+                    }
+                ],
+            }
+            p5b = write_witness(tmp, "neg_v3_core_anf_order.json", neg_anf_order)
+            proc5b = run_fmx_tv("--check", str(p5b))
+            self.assertEqual(proc5b.returncode, 1)
+            self.assertEqual(json.loads(proc5b.stdout)["failure"]["reason"], "invalidAnfSeq")
+
+            # Negative 6: anf_seq zero bindingCount
+            neg_anf_zero = {
+                "schema": "fmx-tv-v3",
+                "kind": "core-ir",
+                "source": "examples/bad_anf_zero.fmx",
+                "functions": [
+                    {
+                        "name": "a2", "isGenericInstance": False, "mangledName": "a2",
+                        "loweringSteps": [
+                            {
+                                "pass": "anf_seq",
+                                "evalOrder": "left-to-right",
+                                "bindingCount": 0,
+                            },
+                        ],
+                        "surfaceOpCount": 2, "coreOpCount": 2,
+                    }
+                ],
+            }
+            p5c = write_witness(tmp, "neg_v3_core_anf_zero.json", neg_anf_zero)
+            proc5c = run_fmx_tv("--check", str(p5c))
+            self.assertEqual(proc5c.returncode, 1)
+            self.assertEqual(json.loads(proc5c.stdout)["failure"]["reason"], "invalidAnfSeq")
 
             # Decode error: unknown v3 kind -> exit code 2
             bad_v3_kind = {
