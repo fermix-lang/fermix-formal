@@ -665,4 +665,98 @@ theorem unguarded_avx2_call_violates_confinement_witness :
     evalCapBranch true guarded 41#64 = some 42#64 := by
   decide
 
+/-! ## 5. Seam 1 Wire-Envelope-Guarded `HirCfg` Lowering Gate (`fermix#433` / `fermix-formal#97`) -/
+
+/-- Compile-time Seam 1 gate: refuses to emit lowered `TargetInstr` unless the `FMX-ENV-V1`
+wire envelope validates (`schema=fcore_v2_hir_cfg`, `ir_ver=2`, `hir_cfg_lowered=1`, matching
+`payload_len` and FNV-1a 32-bit checksum, no bypass marker) and the four-table `FCoreV2Module`
+passes `checkModuleValid`. -/
+def compileEnvelopedV2Stmt (envBuf : List Byte) (mod : FCoreV2Module) (s : V2Stmt) :
+    Except WireEnvelopeError (ValidatedWireEnvelope × List TargetInstr) :=
+  match validateEnvelopedModule envBuf mod with
+  | .error e => .error e
+  | .ok ve => .ok (ve, lowerV2Stmt s)
+
+/-- Execute Seam 1 envelope-validated `HirCfg` lowering into the C23 / N1 target machine. -/
+def lowerEnvelopedV2Stmt (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt) :
+    Except WireEnvelopeError (ValidatedWireEnvelope × Option TargetState) :=
+  match compileEnvelopedV2Stmt envBuf mod s with
+  | .error e => .error e
+  | .ok (ve, instrs) => .ok (ve, evalTargetProg proven (liftState st stk) instrs)
+
+/-- **Seam 1 Fail-Closed Gate**: Any envelope error or malformed module reference immediately
+halts compilation and execution without emitting target instructions. -/
+theorem lowerEnvelopedV2Stmt_fail_closed (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt)
+    (e : WireEnvelopeError) (herr : validateEnvelopedModule envBuf mod = .error e) :
+    compileEnvelopedV2Stmt envBuf mod s = .error e ∧
+    lowerEnvelopedV2Stmt envBuf mod proven st stk s = .error e := by
+  simp [compileEnvelopedV2Stmt, lowerEnvelopedV2Stmt, herr]
+
+/-- **Seam 1 Envelope-Guarded Lowering Soundness**: Whenever `lowerEnvelopedV2Stmt` accepts and
+lowers an input, the `FMX-ENV-V1` envelope satisfies `WireEnvelopeValid`, the module satisfies
+`ModuleValid`, and executing the emitted target program matches `execV2Stmt` verbatim. -/
+theorem lowerEnvelopedV2Stmt_sound (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt)
+    (ve : ValidatedWireEnvelope) (res : Option TargetState)
+    (h : lowerEnvelopedV2Stmt envBuf mod proven st stk s = .ok (ve, res)) :
+    validateWireEnvelope envBuf = .ok ve ∧
+    WireEnvelopeValid ve ∧
+    ModuleValid mod ∧
+    res = (execV2Stmt proven st s).map (fun st' => liftState st' stk) := by
+  unfold lowerEnvelopedV2Stmt compileEnvelopedV2Stmt at h
+  cases hVal : validateEnvelopedModule envBuf mod with
+  | error e => simp [hVal] at h
+  | ok ve' =>
+    simp only [hVal, Except.ok.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨hVeEq, hResEq⟩
+    subst hVeEq
+    have hs := validateEnvelopedModule_sound envBuf mod ve' hVal
+    refine ⟨hs.1, hs.2.1, hs.2.2, ?_⟩
+    rw [← hResEq, lowerV2Stmt_sound]
+
+private def decEqExcept {ε α : Type} [DecidableEq ε] [DecidableEq α] :
+    (a b : Except ε α) → Decidable (a = b)
+  | .ok x, .ok y =>
+    match decEq x y with
+    | isTrue h => isTrue (by subst h; rfl)
+    | isFalse h => isFalse (by intro he; cases he; exact h rfl)
+  | .error x, .error y =>
+    match decEq x y with
+    | isTrue h => isTrue (by subst h; rfl)
+    | isFalse h => isFalse (by intro he; cases he; exact h rfl)
+  | .ok _, .error _ => isFalse (by intro he; cases he)
+  | .error _, .ok _ => isFalse (by intro he; cases he)
+
+local instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) :=
+  decEqExcept
+
+section EnvelopeLoweringWitnesses
+set_option maxRecDepth 8192
+
+/-- Concrete witness: valid `FMX-ENV-V1` envelope + valid `FCoreV2Module` lowers cleanly,
+while version mismatch, truncated buffer, bad checksum, and malformed section ref all fail closed. -/
+theorem enveloped_lowering_rejects_bad_envelope_and_refs_witness :
+    let okEnv := emitWireEnvelope sampleWireAbiHash sampleWirePayload
+    let badVer := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=1 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc5\n"
+    let badCsum := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc4\n"
+    let okMod : FCoreV2Module :=
+      { types := [⟨.struct, 0, 0, { resilient := true }⟩]
+      , layouts := [⟨.opaqueVwt fmx1Magic⟩]
+      , fnSigs := [⟨1, 0, 0, 1, none, {}, { isPub := true }⟩]
+      , params := [⟨0, .inMode, 2⟩]
+      , globals := [⟨0, .bytes, 0, 2, { isConst := true, tlsForbidden := true }⟩]
+      , dataBlob := [0x46#8, 0x4D#8] }
+    let badMod := { okMod with fnSigs := [⟨1, 7, 0, 1, none, {}, { isPub := true }⟩] }
+    let stmt : V2Stmt := .assign 0 (.binop .add (.const 20#64) (.const 22#64))
+    (compileEnvelopedV2Stmt okEnv okMod stmt).isOk = true ∧
+    compileEnvelopedV2Stmt badVer okMod stmt = .error .badSchema ∧
+    compileEnvelopedV2Stmt okEnv.dropLast okMod stmt = .error .badEnvelope ∧
+    compileEnvelopedV2Stmt badCsum okMod stmt = .error .badChecksum ∧
+    compileEnvelopedV2Stmt okEnv badMod stmt = .error .badSectionRef := by
+  decide
+
+end EnvelopeLoweringWitnesses
+
 end FermixFormal.FCoreV2Lowering

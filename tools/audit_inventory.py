@@ -35,17 +35,17 @@ YAML_MODULE_RE = re.compile(r'^\s*-\s*"(FermixFormal/[^"]+\.lean)"\s*$', re.MULT
 
 EN_PATTERNS = {
     "modules": re.compile(r"\b42\s+(?:verified\s+)?(?:core\s+)?modules\b"),
-    "theorems": re.compile(r"\b984\s+theorems?\b"),
-    "public_theorems": re.compile(r"\b867\s+public\b"),
-    "defs": re.compile(r"\b813\s+(?:`?defs?`?|definitions)\b"),
-    "print_axioms": re.compile(r"\b837\s+`?#print axioms`?"),
+    "theorems": re.compile(r"\b1011\s+theorems?\b"),
+    "public_theorems": re.compile(r"\b886\s+public\b"),
+    "defs": re.compile(r"\b877\s+(?:`?defs?`?|definitions)\b"),
+    "print_axioms": re.compile(r"\b856\s+`?#print axioms`?"),
 }
 ZH_PATTERNS = {
     "modules": re.compile(r"42\s*个(?:已验证的?)?(?:核心)?(?:形式化)?模块"),
-    "theorems": re.compile(r"984\s*条定理"),
-    "public_theorems": re.compile(r"867\s*条公有"),
-    "defs": re.compile(r"813\s*个定义"),
-    "print_axioms": re.compile(r"837\s*(?:条|个)?\s*`?#print axioms`?"),
+    "theorems": re.compile(r"1011\s*条定理"),
+    "public_theorems": re.compile(r"886\s*条公有"),
+    "defs": re.compile(r"877\s*个定义"),
+    "print_axioms": re.compile(r"856\s*(?:条|个)?\s*`?#print axioms`?"),
 }
 STALE_PATTERNS = {
     "modules": re.compile(r"\b(?:27|31|38)\s+(?:verified\s+)?(?:core\s+)?modules\b"),
@@ -144,10 +144,10 @@ def check_docs(root: Path = ROOT) -> list[str]:
     }
     canonical = {
         "modules": 42,
-        "theorems": 984,
-        "public_theorems": 867,
-        "defs": 813,
-        "print_axioms": 837,
+        "theorems": 1011,
+        "public_theorems": 886,
+        "defs": 877,
+        "print_axioms": 856,
     }
     if expected_raw != canonical:
         errors.append(

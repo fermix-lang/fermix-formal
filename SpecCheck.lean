@@ -1778,6 +1778,38 @@ example (fmxSrc cSrc : String) (w : CrossCheckWitness)
         SkeletonAligned fmxFn cFn wf) :=
   source_cross_check_sound fmxSrc cSrc w h
 
+example (m : PreambleAbiManifest) (auditedNames : List String)
+    (h : validatePreambleManifest auditedNames m = .ok) :
+    PreambleManifestValid auditedNames m :=
+  validatePreambleManifest_sound auditedNames m h
+
+example (m : PreambleAbiManifest) (auditedNames : List String) (cToks : List Tok)
+    (h : auditCDefinesWithManifest m auditedNames cToks = .ok) :
+    PreambleManifestValid auditedNames m ∧
+    ∀ d ∈ extractCDefines cToks, CDefineHygieneWithManifest m auditedNames d :=
+  auditCDefinesWithManifest_sound m auditedNames cToks h
+
+example (m : PreambleAbiManifest) (fmxSrc cSrc : String) (w : CrossCheckWitness)
+    (h : crossCheckSourceAndCWithManifest m fmxSrc cSrc w = .ok) :
+    let fmxToks := lexSource fmxSrc
+    let cToks := lexSource cSrc
+    let fmxAll := extractFmxFns fmxToks
+    let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+    let witFlat := witnessFlattenFns w
+    let cFns := extractCFns cToks
+    let allowed := computeAllowedCallees w fmxAll cFns
+    witFlat ≠ [] ∧
+    PreambleManifestValid (witFlat.map (fun f => f.name)) m ∧
+    (∀ d ∈ extractCDefines cToks, CDefineHygieneWithManifest m (witFlat.map (fun f => f.name)) d) ∧
+    (∀ wf ∈ witFlat,
+      ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+        fmxFn.name = wf.name ∧
+        cFnMatchesName wf.name cFn.name = true ∧
+        CBodyTrapFreeAndClean allowed cFn.body ∧
+        SkeletonAligned fmxFn cFn wf ∧
+        FmxUnsignedSubGuarded wf.name fmxFn.body) :=
+  crossCheckSourceAndCWithManifest_sound m fmxSrc cSrc w h
+
 end SpecCheck.SourceCrossCheck
 
 namespace SpecCheck.UnsignedSubAudit26
@@ -2078,6 +2110,42 @@ example :
     checkFnSimdAbi types paramsByRef exportSig = .ok :=
   simd_byval_abi_rejected_e6002
 
+example : envelopeMagicPrefix = "; FMX-ENV-V1 " := rfl
+example : envelopeSchemaName = "fcore_v2_hir_cfg" := rfl
+example : envelopeIrVer = 2 := rfl
+example : fnv1a32Offset = 0x811C9DC5#32 := rfl
+example : fnv1a32Prime = 0x01000193#32 := rfl
+
+example (buf : List Byte) (ve : ValidatedWireEnvelope)
+    (h : validateWireEnvelope buf = .ok ve) :
+    WireEnvelopeValid ve :=
+  validateWireEnvelope_sound buf ve h
+
+example (abiHash : BitVec 32) (payload : List Byte)
+    (hNoByp : hasPayloadBypassMarker payload = false) :
+    validateWireEnvelope (emitWireEnvelope abiHash payload) =
+      .ok
+        { header :=
+            { schema := envelopeSchemaName
+            , irVer := envelopeIrVer
+            , abiHash := abiHash
+            , hirCfgLowered := true
+            , payloadLen := payload.length
+            , checksum := fnv1a32Bytes payload }
+        , payload := payload } :=
+  emit_validate_wire_envelope_roundtrip abiHash payload hNoByp
+
+example (mod : FCoreV2Module) (h : checkModuleValid mod = true) :
+    ModuleValid mod :=
+  checkModuleValid_sound mod h
+
+example (envBuf : List Byte) (mod : FCoreV2Module) (ve : ValidatedWireEnvelope)
+    (h : validateEnvelopedModule envBuf mod = .ok ve) :
+    validateWireEnvelope envBuf = .ok ve ∧
+    WireEnvelopeValid ve ∧
+    ModuleValid mod :=
+  validateEnvelopedModule_sound envBuf mod ve h
+
 end SpecCheck.FCoreV2
 
 /-! ## `FermixFormal.SimdVec` -/
@@ -2221,6 +2289,23 @@ example :
     evalCapBranch false guarded 41#64 = some 42#64 ∧
     evalCapBranch true guarded 41#64 = some 42#64 :=
   unguarded_avx2_call_violates_confinement_witness
+
+example (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt)
+    (e : WireEnvelopeError) (herr : validateEnvelopedModule envBuf mod = .error e) :
+    compileEnvelopedV2Stmt envBuf mod s = .error e ∧
+    lowerEnvelopedV2Stmt envBuf mod proven st stk s = .error e :=
+  lowerEnvelopedV2Stmt_fail_closed envBuf mod proven st stk s e herr
+
+example (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt)
+    (ve : ValidatedWireEnvelope) (res : Option TargetState)
+    (h : lowerEnvelopedV2Stmt envBuf mod proven st stk s = .ok (ve, res)) :
+    validateWireEnvelope envBuf = .ok ve ∧
+    WireEnvelopeValid ve ∧
+    ModuleValid mod ∧
+    res = (execV2Stmt proven st s).map (fun st' => liftState st' stk) :=
+  lowerEnvelopedV2Stmt_sound envBuf mod proven st stk s ve res h
 
 end SpecCheck.FCoreV2Lowering
 

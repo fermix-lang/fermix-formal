@@ -782,4 +782,905 @@ theorem fcore_v2_module_valid_witness :
     intro _
     decide
 
+/-! ## 6. Seam 1 — Versioned Checksummed `FcoreV2`/`HirCfg` Wire Envelope (`FMX-ENV-V1`, `fermix#433`)
+
+Mirrors `backends/native/native_core.fmx` (`fermix` PR `#499` / `#433`) verbatim:
+- Header line starting at byte 0 (no un-checksummed leading comments permitted):
+  `; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=<hex8> hir_cfg_lowered=1 payload_len=<dec> checksum=<hex8>\n`
+- Exact payload bytes of length `payload_len` immediately following `\n`.
+- 32-bit FNV-1a checksum (`offset = 0x811C9DC5`, `prime = 0x01000193`) computed over the exact
+  payload byte slice.
+- Fail-closed error codes matching `native_core.fmx` (`5` = bad schema/version, `6` = bypass,
+  `7` = bad envelope/magic/length/hex, `8` = bad checksum, plus `9` = malformed table/handle ref).
+-/
+
+/-- `NATIVE_IR_SCHEMA_V1` constant from `backends/native/native_core.fmx`. -/
+def nativeIrSchemaV1 : Nat := 1
+
+/-- `NATIVE_IR_SCHEMA_V2` constant from `backends/native/native_core.fmx`. -/
+def nativeIrSchemaV2 : Nat := 2
+
+/-- `NATIVE_IR_BOUNDARY_OK` constant from `backends/native/native_core.fmx`. -/
+def nativeIrBoundaryOk : Nat := 0
+
+/-- `NATIVE_IR_ERR_BAD_SCHEMA` constant (`5`) from `backends/native/native_core.fmx`. -/
+def nativeIrErrBadSchema : Nat := 5
+
+/-- `NATIVE_IR_ERR_BYPASS` constant (`6`) from `backends/native/native_core.fmx`. -/
+def nativeIrErrBypass : Nat := 6
+
+/-- `NATIVE_IR_ERR_BAD_ENVELOPE` constant (`7`) from `backends/native/native_core.fmx`. -/
+def nativeIrErrBadEnvelope : Nat := 7
+
+/-- `NATIVE_IR_ERR_BAD_CHECKSUM` constant (`8`) from `backends/native/native_core.fmx`. -/
+def nativeIrErrBadChecksum : Nat := 8
+
+/-- Error code (`9`) for malformed section/handle references inside an `FCoreV2Module`. -/
+def nativeIrErrBadSectionRef : Nat := 9
+
+/-- FNV-1a 32-bit offset basis (`2166136261 = 0x811C9DC5`). -/
+def fnv1a32Offset : BitVec 32 := 0x811C9DC5#32
+
+/-- FNV-1a 32-bit prime (`16777619 = 0x01000193`). -/
+def fnv1a32Prime : BitVec 32 := 0x01000193#32
+
+/-- Canonical Seam 1 wire envelope prefix (`; FMX-ENV-V1 `). -/
+def envelopeMagicPrefix : String := "; FMX-ENV-V1 "
+
+/-- Canonical Seam 1 schema identifier (`fcore_v2_hir_cfg`). -/
+def envelopeSchemaName : String := "fcore_v2_hir_cfg"
+
+/-- Canonical Seam 1 IR version (`2`). -/
+def envelopeIrVer : Nat := 2
+
+/-- Fail-closed error classification for Seam 1 wire envelope and module validation. -/
+inductive WireEnvelopeError where
+  | badSchema
+  | bypass
+  | badEnvelope
+  | badChecksum
+  | badSectionRef
+  deriving DecidableEq, Repr
+
+/-- Numeric error code aligned with `backends/native/native_core.fmx`. -/
+def WireEnvelopeError.code : WireEnvelopeError → Nat
+  | .badSchema => nativeIrErrBadSchema
+  | .bypass => nativeIrErrBypass
+  | .badEnvelope => nativeIrErrBadEnvelope
+  | .badChecksum => nativeIrErrBadChecksum
+  | .badSectionRef => nativeIrErrBadSectionRef
+
+/-- Parsed Seam 1 `FMX-ENV-V1` wire envelope header. -/
+structure WireEnvelopeHeader where
+  schema : String
+  irVer : Nat
+  abiHash : BitVec 32
+  hirCfgLowered : Bool
+  payloadLen : Nat
+  checksum : BitVec 32
+  deriving DecidableEq, Repr
+
+/-- Successfully validated Seam 1 wire envelope paired with its exact payload bytes. -/
+structure ValidatedWireEnvelope where
+  header : WireEnvelopeHeader
+  payload : List Byte
+  deriving DecidableEq, Repr
+
+/-- Convert an ASCII string to raw bytes (`BitVec 8`). -/
+def bytesOfAscii (s : String) : List Byte :=
+  s.toList.map (fun c => BitVec.ofNat 8 c.toNat)
+
+/-- Single FNV-1a 32-bit mixing step matching `fcore_fnv1a_32_slice`. -/
+def fnv1a32Step (h : BitVec 32) (b : Byte) : BitVec 32 :=
+  (h ^^^ b.zeroExtend 32) * fnv1a32Prime
+
+/-- Compute the 32-bit FNV-1a checksum over a byte list. -/
+def fnv1a32Bytes (bs : List Byte) : BitVec 32 :=
+  bs.foldl fnv1a32Step fnv1a32Offset
+
+theorem fnv1a32Bytes_empty : fnv1a32Bytes [] = fnv1a32Offset := rfl
+
+/-- Encode a 4-bit nibble (`0..15`) as its canonical lowercase ASCII hex byte. -/
+def hexNibbleLowerByte (nib : Nat) : Byte :=
+  let n := nib &&& 0xF
+  if n < 10 then BitVec.ofNat 8 (48 + n) else BitVec.ofNat 8 (87 + n)
+
+/-- Decode a canonical lowercase ASCII hex byte (`'0'..'9'`, `'a'..'f'`). Rejects uppercase. -/
+def parseHexNibbleLower (b : Byte) : Option Nat :=
+  let v := b.toNat
+  if 48 ≤ v && v ≤ 57 then some (v - 48)
+  else if 97 ≤ v && v ≤ 102 then some (v - 87)
+  else none
+
+/-- Encode a 32-bit word as 8 canonical lowercase ASCII hex bytes. -/
+def encodeHex8 (val : BitVec 32) : List Byte :=
+  [ hexNibbleLowerByte ((val.toNat >>> 28) &&& 0xF)
+  , hexNibbleLowerByte ((val.toNat >>> 24) &&& 0xF)
+  , hexNibbleLowerByte ((val.toNat >>> 20) &&& 0xF)
+  , hexNibbleLowerByte ((val.toNat >>> 16) &&& 0xF)
+  , hexNibbleLowerByte ((val.toNat >>> 12) &&& 0xF)
+  , hexNibbleLowerByte ((val.toNat >>> 8) &&& 0xF)
+  , hexNibbleLowerByte ((val.toNat >>> 4) &&& 0xF)
+  , hexNibbleLowerByte (val.toNat &&& 0xF) ]
+
+/-- Parse exactly 8 canonical lowercase hex bytes from the front of `bs`. -/
+def parseHex8 (bs : List Byte) : Option (BitVec 32 × List Byte) :=
+  match bs with
+  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest =>
+    match parseHexNibbleLower b0, parseHexNibbleLower b1,
+          parseHexNibbleLower b2, parseHexNibbleLower b3,
+          parseHexNibbleLower b4, parseHexNibbleLower b5,
+          parseHexNibbleLower b6, parseHexNibbleLower b7 with
+    | some n0, some n1, some n2, some n3, some n4, some n5, some n6, some n7 =>
+      let v :=
+        (n0 <<< 28) ||| (n1 <<< 24) ||| (n2 <<< 20) ||| (n3 <<< 16) |||
+        (n4 <<< 12) ||| (n5 <<< 8) ||| (n6 <<< 4) ||| n7
+      some (BitVec.ofNat 32 v, rest)
+    | _, _, _, _, _, _, _, _ => none
+  | _ => none
+
+private theorem parseHexNibbleLower_encode (n : Nat) (hn : n < 16) :
+    parseHexNibbleLower (hexNibbleLowerByte n) = some n := by
+  have hall : ∀ k : Fin 16, parseHexNibbleLower (hexNibbleLowerByte k.val) = some k.val := by
+    decide
+  exact hall ⟨n, hn⟩
+
+private theorem nibble_reassemble (v : BitVec 32) :
+    BitVec.ofNat 32
+      ((((v.toNat >>> 28) &&& 0xF) <<< 28) ||| (((v.toNat >>> 24) &&& 0xF) <<< 24) |||
+       (((v.toNat >>> 20) &&& 0xF) <<< 20) ||| (((v.toNat >>> 16) &&& 0xF) <<< 16) |||
+       (((v.toNat >>> 12) &&& 0xF) <<< 12) ||| (((v.toNat >>> 8) &&& 0xF) <<< 8) |||
+       (((v.toNat >>> 4) &&& 0xF) <<< 4) ||| (v.toNat &&& 0xF)) = v := by
+  apply BitVec.eq_of_toNat_eq
+  have hv : v.toNat < 2 ^ 32 := v.isLt
+  rw [BitVec.toNat_ofNat]
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_mod_two_pow]
+  by_cases hi : i < 32
+  · simp only [hi, decide_true, Bool.true_and, Nat.testBit_or, Nat.testBit_shiftLeft,
+      Nat.testBit_and, Nat.testBit_shiftRight]
+    have h4 : ∀ j : Nat, Nat.testBit 0xF j = decide (j < 4) := by
+      intro j
+      match j with
+      | 0 | 1 | 2 | 3 => decide
+      | j + 4 =>
+        have hlt : 0xF < 2 ^ (j + 4) := by
+          have : 16 ≤ 2 ^ (j + 4) := by
+            rw [Nat.pow_add]
+            have : 1 ≤ 2 ^ j := Nat.one_le_pow j 2 (by omega)
+            omega
+          omega
+        simp [Nat.testBit_lt_two_pow hlt]
+    simp only [h4]
+    have hcases :
+        i < 4 ∨ (4 ≤ i ∧ i < 8) ∨ (8 ≤ i ∧ i < 12) ∨ (12 ≤ i ∧ i < 16) ∨
+        (16 ≤ i ∧ i < 20) ∨ (20 ≤ i ∧ i < 24) ∨ (24 ≤ i ∧ i < 28) ∨ (28 ≤ i ∧ i < 32) := by
+      omega
+    rcases hcases with h | h | h | h | h | h | h | h
+    · simp [show i < 4 by omega, show ¬ 4 ≤ i by omega, show ¬ 8 ≤ i by omega,
+        show ¬ 12 ≤ i by omega, show ¬ 16 ≤ i by omega, show ¬ 20 ≤ i by omega,
+        show ¬ 24 ≤ i by omega, show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show i - 4 < 4 by omega,
+        show 4 + (i - 4) = i by omega, show ¬ 8 ≤ i by omega, show ¬ 12 ≤ i by omega,
+        show ¬ 16 ≤ i by omega, show ¬ 20 ≤ i by omega, show ¬ 24 ≤ i by omega,
+        show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show ¬ i - 4 < 4 by omega,
+        show 8 ≤ i by omega, show i - 8 < 4 by omega, show 8 + (i - 8) = i by omega,
+        show ¬ 12 ≤ i by omega, show ¬ 16 ≤ i by omega, show ¬ 20 ≤ i by omega,
+        show ¬ 24 ≤ i by omega, show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show ¬ i - 4 < 4 by omega,
+        show 8 ≤ i by omega, show ¬ i - 8 < 4 by omega, show 12 ≤ i by omega,
+        show i - 12 < 4 by omega, show 12 + (i - 12) = i by omega,
+        show ¬ 16 ≤ i by omega, show ¬ 20 ≤ i by omega, show ¬ 24 ≤ i by omega,
+        show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show ¬ i - 4 < 4 by omega,
+        show 8 ≤ i by omega, show ¬ i - 8 < 4 by omega, show 12 ≤ i by omega,
+        show ¬ i - 12 < 4 by omega, show 16 ≤ i by omega, show i - 16 < 4 by omega,
+        show 16 + (i - 16) = i by omega, show ¬ 20 ≤ i by omega, show ¬ 24 ≤ i by omega,
+        show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show ¬ i - 4 < 4 by omega,
+        show 8 ≤ i by omega, show ¬ i - 8 < 4 by omega, show 12 ≤ i by omega,
+        show ¬ i - 12 < 4 by omega, show 16 ≤ i by omega, show ¬ i - 16 < 4 by omega,
+        show 20 ≤ i by omega, show i - 20 < 4 by omega, show 20 + (i - 20) = i by omega,
+        show ¬ 24 ≤ i by omega, show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show ¬ i - 4 < 4 by omega,
+        show 8 ≤ i by omega, show ¬ i - 8 < 4 by omega, show 12 ≤ i by omega,
+        show ¬ i - 12 < 4 by omega, show 16 ≤ i by omega, show ¬ i - 16 < 4 by omega,
+        show 20 ≤ i by omega, show ¬ i - 20 < 4 by omega, show 24 ≤ i by omega,
+        show i - 24 < 4 by omega, show 24 + (i - 24) = i by omega, show ¬ 28 ≤ i by omega]
+    · simp [show ¬ i < 4 by omega, show 4 ≤ i by omega, show ¬ i - 4 < 4 by omega,
+        show 8 ≤ i by omega, show ¬ i - 8 < 4 by omega, show 12 ≤ i by omega,
+        show ¬ i - 12 < 4 by omega, show 16 ≤ i by omega, show ¬ i - 16 < 4 by omega,
+        show 20 ≤ i by omega, show ¬ i - 20 < 4 by omega, show 24 ≤ i by omega,
+        show ¬ i - 24 < 4 by omega, show 28 ≤ i by omega, show i - 28 < 4 by omega,
+        show 28 + (i - 28) = i by omega]
+  · simp only [hi, decide_false, Bool.false_and]
+    symm
+    apply Nat.testBit_lt_two_pow
+    exact Nat.lt_of_lt_of_le hv (Nat.pow_le_pow_right (by omega) (by omega))
+
+theorem parseHex8_encodeHex8_append (val : BitVec 32) (rest : List Byte) :
+    parseHex8 (encodeHex8 val ++ rest) = some (val, rest) := by
+  simp only [encodeHex8, List.cons_append, List.nil_append, parseHex8]
+  have hlt : ∀ k : Nat, (val.toNat >>> k) &&& 0xF < 16 := by
+    intro k
+    exact Nat.lt_succ_of_le (Nat.and_le_right)
+  have hlt0 : val.toNat &&& 0xF < 16 := Nat.lt_succ_of_le Nat.and_le_right
+  simp only [parseHexNibbleLower_encode _ (hlt 28), parseHexNibbleLower_encode _ (hlt 24),
+    parseHexNibbleLower_encode _ (hlt 20), parseHexNibbleLower_encode _ (hlt 16),
+    parseHexNibbleLower_encode _ (hlt 12), parseHexNibbleLower_encode _ (hlt 8),
+    parseHexNibbleLower_encode _ (hlt 4), parseHexNibbleLower_encode _ hlt0,
+    nibble_reassemble]
+
+/-- Structurally recursive base-10 digit accumulator (kernel-reducible for `decide`). -/
+private def encodeDecDigitsAux : Nat → List Byte → Nat → List Byte
+  | 0, acc, _ => acc
+  | _ + 1, acc, 0 => acc
+  | fuel + 1, acc, n + 1 =>
+    encodeDecDigitsAux fuel (BitVec.ofNat 8 (48 + (n + 1) % 10) :: acc) ((n + 1) / 10)
+
+/-- Encode a natural number as canonical ASCII decimal bytes. -/
+def encodeDecNat (n : Nat) : List Byte :=
+  if n = 0 then [BitVec.ofNat 8 48] else encodeDecDigitsAux (n + 1) [] n
+
+/-- Parse one or more ASCII decimal digits up to `limit`, returning `(value, remaining)`. -/
+private def parseDecNatAux (limit acc : Nat) (seen : Bool) : List Byte → Option (Nat × List Byte)
+  | [] => if seen then some (acc, []) else none
+  | b :: rest =>
+    let v := b.toNat
+    if 48 ≤ v && v ≤ 57 then
+      if acc > limit then none
+      else parseDecNatAux limit (acc * 10 + (v - 48)) true rest
+    else
+      if seen then some (acc, b :: rest) else none
+
+/-- Parse a non-empty decimal natural number from the front of `bs`, guarding against overflow. -/
+def parseDecNat (limit : Nat) (bs : List Byte) : Option (Nat × List Byte) :=
+  parseDecNatAux limit 0 false bs
+
+/-- Consume an exact byte prefix `pre` from `bs`, returning the remaining bytes on match. -/
+def stripBytePrefix : List Byte → List Byte → Option (List Byte)
+  | [], bs => some bs
+  | p :: ps, b :: bs => if p == b then stripBytePrefix ps bs else none
+  | _ :: _, [] => none
+
+private theorem stripBytePrefix_append (pre rest : List Byte) :
+    stripBytePrefix pre (pre ++ rest) = some rest := by
+  induction pre with
+  | nil => rfl
+  | cons p ps ih => simp [stripBytePrefix, ih]
+
+private theorem parseDecNatAux_digits_append (limit : Nat) (digits : List Byte)
+    (sep : Byte) (rest : List Byte)
+    (hsep : ¬ (48 ≤ sep.toNat ∧ sep.toNat ≤ 57))
+    (hdig : ∀ d ∈ digits, 48 ≤ d.toNat ∧ d.toNat ≤ 57) :
+    ∀ (acc : Nat) (seen : Bool),
+      acc * 10 ^ digits.length + digits.foldl (fun s d => s * 10 + (d.toNat - 48)) 0 ≤ limit →
+      (seen || !digits.isEmpty) = true →
+      parseDecNatAux limit acc seen (digits ++ sep :: rest) =
+        some (acc * 10 ^ digits.length +
+          digits.foldl (fun s d => s * 10 + (d.toNat - 48)) 0, sep :: rest) := by
+  induction digits with
+  | nil =>
+    intro acc seen _ hseen
+    simp only [List.length_nil, Nat.pow_zero, Nat.mul_one, List.foldl_nil, Nat.add_zero,
+      List.nil_append, List.isEmpty_nil, Bool.not_true, Bool.or_false] at hseen ⊢
+    simp only [hseen, parseDecNatAux]
+    have hfalse : (decide (48 ≤ sep.toNat) && decide (sep.toNat ≤ 57)) = false := by
+      simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not]
+      omega
+    simp [hfalse]
+  | cons d ds ih =>
+    intro acc seen hle _
+    have hd := hdig d (by simp)
+    have hds : ∀ x ∈ ds, 48 ≤ x.toNat ∧ x.toNat ≤ 57 := fun x hx => hdig x (by simp [hx])
+    have hfold_shift : ∀ (xs : List Byte) (s : Nat),
+        xs.foldl (fun a x => a * 10 + (x.toNat - 48)) s =
+          s * 10 ^ xs.length + xs.foldl (fun a x => a * 10 + (x.toNat - 48)) 0 := by
+      intro xs
+      induction xs with
+      | nil => intro s; simp
+      | cons y ys ihy =>
+        intro s
+        simp only [List.foldl_cons, List.length_cons, Nat.pow_succ]
+        rw [ihy (s * 10 + (y.toNat - 48)), ihy (0 * 10 + (y.toNat - 48))]
+        have hmul : (s * 10 + (y.toNat - 48)) * 10 ^ ys.length =
+            s * (10 ^ ys.length * 10) + (y.toNat - 48) * 10 ^ ys.length := by
+          simp only [Nat.add_mul, Nat.mul_assoc, Nat.mul_comm 10 (10 ^ ys.length)]
+        simp only [Nat.zero_mul, Nat.zero_add]
+        omega
+    have hval_eq :
+        (acc * 10 + (d.toNat - 48)) * 10 ^ ds.length +
+          ds.foldl (fun s x => s * 10 + (x.toNat - 48)) 0 =
+        acc * 10 ^ (d :: ds).length +
+          (d :: ds).foldl (fun s x => s * 10 + (x.toNat - 48)) 0 := by
+      simp only [List.length_cons, Nat.pow_succ, List.foldl_cons]
+      rw [hfold_shift ds (0 * 10 + (d.toNat - 48))]
+      simp only [Nat.zero_mul, Nat.zero_add, Nat.add_mul, Nat.mul_assoc,
+        Nat.mul_comm 10 (10 ^ ds.length)]
+      omega
+    have hacc_le : acc ≤ limit := by
+      have hp : 1 ≤ 10 ^ (d :: ds).length := Nat.one_le_pow _ 10 (by omega)
+      have hm : acc ≤ acc * 10 ^ (d :: ds).length := Nat.le_mul_of_pos_right acc hp
+      omega
+    simp only [List.cons_append, parseDecNatAux, hd.1, hd.2, decide_true, Bool.and_self,
+      ↓reduceIte, Nat.not_lt.mpr hacc_le]
+    rw [← hval_eq]
+    exact ih hds (acc * 10 + (d.toNat - 48)) true (by rwa [hval_eq]) (by simp)
+
+private theorem encodeDecDigitsAux_spec :
+    ∀ (fuel : Nat) (n : Nat) (acc : List Byte),
+      n < fuel →
+      (∀ d ∈ acc, 48 ≤ d.toNat ∧ d.toNat ≤ 57) →
+      (∀ d ∈ encodeDecDigitsAux fuel acc n, 48 ≤ d.toNat ∧ d.toNat ≤ 57) ∧
+      (encodeDecDigitsAux fuel acc n).foldl (fun s d => s * 10 + (d.toNat - 48)) 0 =
+        n * 10 ^ acc.length + acc.foldl (fun s d => s * 10 + (d.toNat - 48)) 0
+  | 0, n, _, hlt, _ => by omega
+  | fuel + 1, 0, acc, _, hacc => by
+    unfold encodeDecDigitsAux
+    exact ⟨hacc, by simp⟩
+  | fuel + 1, m + 1, acc, hlt, hacc => by
+    unfold encodeDecDigitsAux
+    have hq_lt : (m + 1) / 10 < fuel := by
+      have : (m + 1) / 10 < m + 1 := Nat.div_lt_self (by omega) (by omega)
+      omega
+    have hd_lt : (m + 1) % 10 < 10 := Nat.mod_lt (m + 1) (by omega)
+    have hd_byte : (BitVec.ofNat 8 (48 + (m + 1) % 10)).toNat = 48 + (m + 1) % 10 := by
+      simp only [BitVec.toNat_ofNat]
+      omega
+    have hacc' : ∀ d ∈ BitVec.ofNat 8 (48 + (m + 1) % 10) :: acc,
+        48 ≤ d.toNat ∧ d.toNat ≤ 57 := by
+      intro d hd
+      simp only [List.mem_cons] at hd
+      rcases hd with rfl | hrest
+      · rw [hd_byte]; omega
+      · exact hacc d hrest
+    obtain ⟨hd_all, hfold⟩ := encodeDecDigitsAux_spec fuel ((m + 1) / 10)
+      (BitVec.ofNat 8 (48 + (m + 1) % 10) :: acc) hq_lt hacc'
+    refine ⟨hd_all, ?_⟩
+    have hfold_shift : ∀ (xs : List Byte) (s : Nat),
+        xs.foldl (fun a x => a * 10 + (x.toNat - 48)) s =
+          s * 10 ^ xs.length + xs.foldl (fun a x => a * 10 + (x.toNat - 48)) 0 := by
+      intro xs
+      induction xs with
+      | nil => intro s; simp
+      | cons y ys ihy =>
+        intro s
+        simp only [List.foldl_cons, List.length_cons, Nat.pow_succ]
+        rw [ihy (s * 10 + (y.toNat - 48)), ihy (0 * 10 + (y.toNat - 48))]
+        have hmul : (s * 10 + (y.toNat - 48)) * 10 ^ ys.length =
+            s * (10 ^ ys.length * 10) + (y.toNat - 48) * 10 ^ ys.length := by
+          simp only [Nat.add_mul, Nat.mul_assoc, Nat.mul_comm 10 (10 ^ ys.length)]
+        simp only [Nat.zero_mul, Nat.zero_add]
+        omega
+    rw [hfold]
+    simp only [List.length_cons, Nat.pow_succ, List.foldl_cons]
+    rw [hfold_shift acc (0 * 10 + ((BitVec.ofNat 8 (48 + (m + 1) % 10)).toNat - 48))]
+    rw [hd_byte, Nat.zero_mul, Nat.zero_add, Nat.add_sub_cancel_left]
+    have hdm : ((m + 1) / 10) * 10 + (m + 1) % 10 = m + 1 := Nat.div_add_mod' (m + 1) 10
+    have hmul : ((m + 1) / 10) * (10 ^ acc.length * 10) + ((m + 1) % 10) * 10 ^ acc.length =
+        (m + 1) * 10 ^ acc.length := by
+      calc ((m + 1) / 10) * (10 ^ acc.length * 10) + ((m + 1) % 10) * 10 ^ acc.length
+        _ = (((m + 1) / 10) * 10 + (m + 1) % 10) * 10 ^ acc.length := by
+              rw [Nat.add_mul, Nat.mul_assoc, Nat.mul_comm 10 (10 ^ acc.length)]
+        _ = (m + 1) * 10 ^ acc.length := by rw [hdm]
+    omega
+
+private theorem encodeDecNat_nonempty (n : Nat) : (encodeDecNat n).isEmpty = false := by
+  by_cases h0 : n = 0
+  · simp [encodeDecNat, h0]
+  · simp only [encodeDecNat, h0, ↓reduceIte]
+    have hne : ∀ fuel k acc, k < fuel → (k ≠ 0 ∨ acc ≠ []) →
+        encodeDecDigitsAux fuel acc k ≠ [] := by
+      intro fuel
+      induction fuel with
+      | zero => intro k _ hlt; omega
+      | succ f ih =>
+        intro k acc hlt hcond
+        cases k with
+        | zero =>
+          unfold encodeDecDigitsAux
+          exact hcond.resolve_left (by simp)
+        | succ r =>
+          unfold encodeDecDigitsAux
+          have hq : (r + 1) / 10 < f := by
+            have : (r + 1) / 10 < r + 1 := Nat.div_lt_self (by omega) (by omega)
+            omega
+          exact ih ((r + 1) / 10) _ hq (Or.inr (by simp))
+    cases h : encodeDecDigitsAux (n + 1) [] n with
+    | nil => exact absurd h (hne (n + 1) n [] (by omega) (Or.inl h0))
+    | cons _ _ => rfl
+
+theorem parseDecNat_encodeDecNat_append (limit n : Nat) (sep : Byte) (rest : List Byte)
+    (hlim : n ≤ limit) (hsep : ¬ (48 ≤ sep.toNat ∧ sep.toNat ≤ 57)) :
+    parseDecNat limit (encodeDecNat n ++ sep :: rest) = some (n, sep :: rest) := by
+  unfold parseDecNat
+  by_cases h0 : n = 0
+  · subst h0
+    simp only [encodeDecNat, ↓reduceIte, List.cons_append, List.nil_append, parseDecNatAux]
+    have h48 : (BitVec.ofNat 8 48).toNat = 48 := by decide
+    have hfalse : (decide (48 ≤ sep.toNat) && decide (sep.toNat ≤ 57)) = false := by
+      simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not]
+      omega
+    simp [h48, hfalse]
+  · have hspec := encodeDecDigitsAux_spec (n + 1) n [] (by omega) (by simp)
+    have hdig : ∀ d ∈ encodeDecNat n, 48 ≤ d.toNat ∧ d.toNat ≤ 57 := by
+      simpa [encodeDecNat, h0] using hspec.1
+    have hfold : (encodeDecNat n).foldl (fun s d => s * 10 + (d.toNat - 48)) 0 = n := by
+      simpa [encodeDecNat, h0] using hspec.2
+    have hne : (false || !(encodeDecNat n).isEmpty) = true := by
+      simp [encodeDecNat_nonempty n]
+    have hres := parseDecNatAux_digits_append limit (encodeDecNat n) sep rest hsep hdig 0 false
+      (by simp [hfold, hlim]) hne
+    simpa [hfold] using hres
+
+/-- Emit the canonical `FMX-ENV-V1` header line bytes followed by exact `payload` bytes. -/
+def emitWireEnvelope (abiHash : BitVec 32) (payload : List Byte) : List Byte :=
+  bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=" ++
+  encodeHex8 abiHash ++
+  bytesOfAscii " hir_cfg_lowered=1 payload_len=" ++
+  encodeDecNat payload.length ++
+  bytesOfAscii " checksum=" ++
+  encodeHex8 (fnv1a32Bytes payload) ++
+  [BitVec.ofNat 8 10] ++
+  payload
+
+/-- Mirror `native_core.fmx` payload header comment bypass scan:
+returns `true` iff any leading `; ...` comment line (before the first non-comment non-whitespace
+byte) starts with `; hir_cfg_bypass=1` or `; lowering_boundary=bypass`. -/
+private def hasPayloadBypassLoop : Nat → Bool → List Byte → Bool
+  | 0, _, _ => false
+  | _, _, [] => false
+  | fuel + 1, true, bs =>
+    match bs with
+    | [] => false
+    | b :: rest =>
+      let ch := b.toNat
+      if ch == 59 then
+        if (stripBytePrefix (bytesOfAscii "; hir_cfg_bypass=1") bs).isSome ||
+           (stripBytePrefix (bytesOfAscii "; lowering_boundary=bypass") bs).isSome then
+          true
+        else
+          hasPayloadBypassLoop fuel false rest
+      else if ch == 10 then
+        hasPayloadBypassLoop fuel true rest
+      else if ch == 32 || ch == 9 || ch == 13 then
+        hasPayloadBypassLoop fuel true rest
+      else
+        false
+  | fuel + 1, false, b :: rest =>
+    if b.toNat == 10 then
+      hasPayloadBypassLoop fuel true rest
+    else
+      hasPayloadBypassLoop fuel false rest
+
+/-- True iff the payload's leading comment header contains a forbidden bypass marker. -/
+def hasPayloadBypassMarker (payload : List Byte) : Bool :=
+  hasPayloadBypassLoop (payload.length + 1) true payload
+
+/-- Check a single leading byte equals ASCII `ch`. -/
+private def expectByte (ch : Nat) (bs : List Byte) : Option (List Byte) :=
+  match bs with
+  | b :: rest => if b.toNat == ch then some rest else none
+  | [] => none
+
+/-- Validate a Seam 1 `FMX-ENV-V1` wire envelope fail-closed, mirroring
+`native_ir_validate_header_contract` / `native_ir_validate_wire_envelope` in
+`backends/native/native_core.fmx`. -/
+def validateWireEnvelope (buf : List Byte) : Except WireEnvelopeError ValidatedWireEnvelope :=
+  match stripBytePrefix (bytesOfAscii envelopeMagicPrefix) buf with
+  | none => .error .badEnvelope
+  | some r0 =>
+    match stripBytePrefix (bytesOfAscii "schema=") r0 with
+    | none => .error .badEnvelope
+    | some r1 =>
+      match stripBytePrefix (bytesOfAscii (envelopeSchemaName ++ " ")) r1 with
+      | none => .error .badSchema
+      | some r2 =>
+        match stripBytePrefix (bytesOfAscii "ir_ver=") r2 with
+        | none => .error .badEnvelope
+        | some r3 =>
+          match stripBytePrefix (bytesOfAscii "2 ") r3 with
+          | none => .error .badSchema
+          | some r4 =>
+            match stripBytePrefix (bytesOfAscii "abi_hash=") r4 with
+            | none => .error .badEnvelope
+            | some r5 =>
+              match parseHex8 r5 with
+              | none => .error .badEnvelope
+              | some (abiHash, r6) =>
+                match expectByte 32 r6 with
+                | none => .error .badEnvelope
+                | some r7 =>
+                  match stripBytePrefix (bytesOfAscii "hir_cfg_lowered=") r7 with
+                  | none => .error .badEnvelope
+                  | some r8 =>
+                    match stripBytePrefix (bytesOfAscii "1 ") r8 with
+                    | some r9 =>
+                      match stripBytePrefix (bytesOfAscii "payload_len=") r9 with
+                      | none => .error .badEnvelope
+                      | some r10 =>
+                        match parseDecNat buf.length r10 with
+                        | none => .error .badEnvelope
+                        | some (payloadLen, r11) =>
+                          match expectByte 32 r11 with
+                          | none => .error .badEnvelope
+                          | some r12 =>
+                            match stripBytePrefix (bytesOfAscii "checksum=") r12 with
+                            | none => .error .badEnvelope
+                            | some r13 =>
+                              match parseHex8 r13 with
+                              | none => .error .badEnvelope
+                              | some (expectedCsum, r14) =>
+                                match expectByte 10 r14 with
+                                | none => .error .badEnvelope
+                                | some payload =>
+                                  if payload.length != payloadLen then
+                                    .error .badEnvelope
+                                  else
+                                    let actualCsum := fnv1a32Bytes payload
+                                    if actualCsum != expectedCsum then
+                                      .error .badChecksum
+                                    else if hasPayloadBypassMarker payload then
+                                      .error .bypass
+                                    else
+                                      .ok
+                                        { header :=
+                                            { schema := envelopeSchemaName
+                                            , irVer := envelopeIrVer
+                                            , abiHash := abiHash
+                                            , hirCfgLowered := true
+                                            , payloadLen := payloadLen
+                                            , checksum := actualCsum }
+                                        , payload := payload }
+                    | none =>
+                      if (stripBytePrefix (bytesOfAscii "0 ") r8).isSome then
+                        .error .bypass
+                      else
+                        .error .badEnvelope
+
+/-- Declarative Seam 1 envelope validity predicate. -/
+def WireEnvelopeValid (ve : ValidatedWireEnvelope) : Prop :=
+  ve.header.schema = envelopeSchemaName ∧
+  ve.header.irVer = envelopeIrVer ∧
+  ve.header.hirCfgLowered = true ∧
+  ve.header.payloadLen = ve.payload.length ∧
+  fnv1a32Bytes ve.payload = ve.header.checksum ∧
+  hasPayloadBypassMarker ve.payload = false
+
+/-- **Wire Envelope Validation Soundness**: Any envelope accepted by `validateWireEnvelope`
+satisfies exact schema, version `2`, `hir_cfg_lowered = true`, exact `payload_len`, matching
+FNV-1a 32-bit checksum, and absence of payload header bypass markers. -/
+theorem validateWireEnvelope_sound (buf : List Byte) (ve : ValidatedWireEnvelope)
+    (h : validateWireEnvelope buf = .ok ve) :
+    WireEnvelopeValid ve := by
+  unfold validateWireEnvelope at h
+  cases h0 : stripBytePrefix (bytesOfAscii envelopeMagicPrefix) buf with
+  | none => simp [h0] at h
+  | some r0 =>
+    simp only [h0] at h
+    cases h1 : stripBytePrefix (bytesOfAscii "schema=") r0 with
+    | none => simp [h1] at h
+    | some r1 =>
+      simp only [h1] at h
+      cases h2 : stripBytePrefix (bytesOfAscii (envelopeSchemaName ++ " ")) r1 with
+      | none => simp [h2] at h
+      | some r2 =>
+        simp only [h2] at h
+        cases h3 : stripBytePrefix (bytesOfAscii "ir_ver=") r2 with
+        | none => simp [h3] at h
+        | some r3 =>
+          simp only [h3] at h
+          cases h4 : stripBytePrefix (bytesOfAscii "2 ") r3 with
+          | none => simp [h4] at h
+          | some r4 =>
+            simp only [h4] at h
+            cases h5 : stripBytePrefix (bytesOfAscii "abi_hash=") r4 with
+            | none => simp [h5] at h
+            | some r5 =>
+              simp only [h5] at h
+              cases h6 : parseHex8 r5 with
+              | none => simp [h6] at h
+              | some p6 =>
+                obtain ⟨abiHash, r6⟩ := p6
+                simp only [h6] at h
+                cases h7 : expectByte 32 r6 with
+                | none => simp [h7] at h
+                | some r7 =>
+                  simp only [h7] at h
+                  cases h8 : stripBytePrefix (bytesOfAscii "hir_cfg_lowered=") r7 with
+                  | none => simp [h8] at h
+                  | some r8 =>
+                    simp only [h8] at h
+                    cases h9 : stripBytePrefix (bytesOfAscii "1 ") r8 with
+                    | none =>
+                      simp only [h9] at h
+                      split at h <;> cases h
+                    | some r9 =>
+                      simp only [h9] at h
+                      cases h10 : stripBytePrefix (bytesOfAscii "payload_len=") r9 with
+                      | none => simp [h10] at h
+                      | some r10 =>
+                        simp only [h10] at h
+                        cases h11 : parseDecNat buf.length r10 with
+                        | none => simp [h11] at h
+                        | some p11 =>
+                          obtain ⟨payloadLen, r11⟩ := p11
+                          simp only [h11] at h
+                          cases h12 : expectByte 32 r11 with
+                          | none => simp [h12] at h
+                          | some r12 =>
+                            simp only [h12] at h
+                            cases h13 : stripBytePrefix (bytesOfAscii "checksum=") r12 with
+                            | none => simp [h13] at h
+                            | some r13 =>
+                              simp only [h13] at h
+                              cases h14 : parseHex8 r13 with
+                              | none => simp [h14] at h
+                              | some p14 =>
+                                obtain ⟨expectedCsum, r14⟩ := p14
+                                simp only [h14] at h
+                                cases h15 : expectByte 10 r14 with
+                                | none => simp [h15] at h
+                                | some payload =>
+                                  simp only [h15] at h
+                                  by_cases hLen : (payload.length != payloadLen) = true
+                                  · simp [hLen] at h
+                                  · simp only [hLen] at h
+                                    by_cases hCsum : (fnv1a32Bytes payload != expectedCsum) = true
+                                    · simp [hCsum] at h
+                                    · simp only [hCsum] at h
+                                      by_cases hByp : hasPayloadBypassMarker payload = true
+                                      · simp [hByp] at h
+                                      · simp only [hByp, Bool.false_eq_true, ↓reduceIte,
+                                          Except.ok.injEq] at h
+                                        subst h
+                                        have hLenEq : payloadLen = payload.length := by
+                                          have : payload.length = payloadLen := by
+                                            simpa [bne_iff_ne] using hLen
+                                          exact this.symm
+                                        have hNoByp : hasPayloadBypassMarker payload = false := by
+                                          cases hb : hasPayloadBypassMarker payload <;> simp_all
+                                        exact ⟨rfl, rfl, rfl, hLenEq, rfl, hNoByp⟩
+
+/-- **Wire Envelope Round-Trip Theorem**: For any `abiHash : BitVec 32` and any `payload : List Byte`
+free of leading header bypass comments, `validateWireEnvelope (emitWireEnvelope abiHash payload)`
+succeeds and recovers the exact header and payload verbatim. -/
+theorem emit_validate_wire_envelope_roundtrip (abiHash : BitVec 32) (payload : List Byte)
+    (hNoByp : hasPayloadBypassMarker payload = false) :
+    validateWireEnvelope (emitWireEnvelope abiHash payload) =
+      .ok
+        { header :=
+            { schema := envelopeSchemaName
+            , irVer := envelopeIrVer
+            , abiHash := abiHash
+            , hirCfgLowered := true
+            , payloadLen := payload.length
+            , checksum := fnv1a32Bytes payload }
+        , payload := payload } := by
+  let expanded :=
+    bytesOfAscii envelopeMagicPrefix ++
+    (bytesOfAscii "schema=" ++
+      (bytesOfAscii (envelopeSchemaName ++ " ") ++
+        (bytesOfAscii "ir_ver=" ++
+          (bytesOfAscii "2 " ++
+            (bytesOfAscii "abi_hash=" ++
+              (encodeHex8 abiHash ++
+                (BitVec.ofNat 8 32 ::
+                  (bytesOfAscii "hir_cfg_lowered=" ++
+                    (bytesOfAscii "1 " ++
+                      (bytesOfAscii "payload_len=" ++
+                        (encodeDecNat payload.length ++
+                          (BitVec.ofNat 8 32 ::
+                            (bytesOfAscii "checksum=" ++
+                              (encodeHex8 (fnv1a32Bytes payload) ++
+                                (BitVec.ofNat 8 10 :: payload)))))))))))))))
+  have hp1 : bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=" =
+      bytesOfAscii envelopeMagicPrefix ++ bytesOfAscii "schema=" ++
+      bytesOfAscii (envelopeSchemaName ++ " ") ++ bytesOfAscii "ir_ver=" ++
+      bytesOfAscii "2 " ++ bytesOfAscii "abi_hash=" := rfl
+  have hp2 : bytesOfAscii " hir_cfg_lowered=1 payload_len=" =
+      BitVec.ofNat 8 32 :: (bytesOfAscii "hir_cfg_lowered=" ++ bytesOfAscii "1 " ++
+        bytesOfAscii "payload_len=") := rfl
+  have hp3 : bytesOfAscii " checksum=" =
+      BitVec.ofNat 8 32 :: bytesOfAscii "checksum=" := rfl
+  have hbuf : emitWireEnvelope abiHash payload = expanded := by
+    simp only [expanded, emitWireEnvelope, hp1, hp2, hp3, List.append_assoc, List.cons_append,
+      List.nil_append]
+  have hlim : payload.length ≤ expanded.length := by
+    rw [← hbuf]
+    simp only [emitWireEnvelope, List.length_append, List.length_cons, List.length_nil]
+    omega
+  have hsep : ¬ (48 ≤ (BitVec.ofNat 8 32).toNat ∧ (BitVec.ofNat 8 32).toNat ≤ 57) := by decide
+  have htail := parseDecNat_encodeDecNat_append expanded.length payload.length (BitVec.ofNat 8 32)
+    (bytesOfAscii "checksum=" ++ (encodeHex8 (fnv1a32Bytes payload) ++ (BitVec.ofNat 8 10 :: payload)))
+    hlim hsep
+  rw [hbuf]
+  unfold validateWireEnvelope
+  dsimp only [expanded] at htail ⊢
+  simp only [stripBytePrefix_append, parseHex8_encodeHex8_append, expectByte,
+    show (BitVec.ofNat 8 32).toNat = 32 from rfl,
+    show (BitVec.ofNat 8 10).toNat = 10 from rfl,
+    htail, beq_self_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_eq_true,
+    hNoByp, envelopeIrVer]
+
+/-- Decidable structural section/handle reference validator for `FCoreV2Module`. -/
+def checkModuleValid (mod : FCoreV2Module) : Bool :=
+  let typesOk := mod.types.all fun t =>
+    (!t.flags.resilient ||
+      match mod.layouts[t.countOrLayoutId]? with
+      | some lay => lay.kind == .opaqueVwt fmx1Magic
+      | none => false) &&
+    (t.kind != .struct || decide (t.countOrLayoutId < mod.layouts.length))
+  let fnSigsOk := mod.fnSigs.all fun sig =>
+    decide (sig.retTypeId < mod.types.length) &&
+    decide (sig.paramStart + sig.paramCount ≤ mod.params.length) &&
+    match sig.errTypeId with
+    | some eid => decide (eid < mod.types.length)
+    | none => true
+  let paramsOk := mod.params.all fun p =>
+    decide (p.typeId < mod.types.length)
+  let globalsOk := mod.globals.all fun g =>
+    decide (g.typeId < mod.types.length) &&
+    g.flags.tlsForbidden &&
+    (g.initKind != .bytes || decide (g.initOffset + g.initLen ≤ mod.dataBlob.length))
+  typesOk && fnSigsOk && paramsOk && globalsOk
+
+/-- Soundness of the decidable four-table validator: `checkModuleValid mod = true` implies
+`ModuleValid mod`. -/
+theorem checkModuleValid_sound (mod : FCoreV2Module) (h : checkModuleValid mod = true) :
+    ModuleValid mod := by
+  unfold checkModuleValid at h
+  simp only [Bool.and_eq_true, List.all_eq_true] at h
+  rcases h with ⟨⟨⟨hTypes, hSigs⟩, _hParams⟩, hGlobals⟩
+  refine ⟨?_, ?_, ?_⟩
+  · intro t ht hres
+    have htOk := (hTypes t ht).1
+    simp only [hres, Bool.not_true, Bool.false_or] at htOk
+    cases hlay : mod.layouts[t.countOrLayoutId]? with
+    | none => simp [hlay] at htOk
+    | some lay =>
+      simp only [hlay, beq_iff_eq] at htOk
+      exact ⟨lay, rfl, htOk⟩
+  · intro sig hsig
+    have hsOk := hSigs sig hsig
+    simp only [decide_eq_true_eq] at hsOk
+    exact ⟨hsOk.1.1, hsOk.1.2⟩
+  · intro g hg
+    have hgOk := hGlobals g hg
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at hgOk
+    refine ⟨hgOk.1.1, hgOk.1.2, ?_⟩
+    intro hbytes
+    cases hgOk.2 with
+    | inl hne => exact absurd hbytes hne
+    | inr hle => exact hle
+
+/-- Fail-closed Seam 1 validator combining `FMX-ENV-V1` wire envelope checks with full
+four-table `FCoreV2Module` handle/section reference validation. -/
+def validateEnvelopedModule (envBuf : List Byte) (mod : FCoreV2Module) :
+    Except WireEnvelopeError ValidatedWireEnvelope :=
+  match validateWireEnvelope envBuf with
+  | .error e => .error e
+  | .ok ve =>
+    if checkModuleValid mod then .ok ve else .error .badSectionRef
+
+/-- **Enveloped Module Validation Soundness**: Passing `validateEnvelopedModule` guarantees
+both `WireEnvelopeValid ve` and `ModuleValid mod`. -/
+theorem validateEnvelopedModule_sound (envBuf : List Byte) (mod : FCoreV2Module)
+    (ve : ValidatedWireEnvelope)
+    (h : validateEnvelopedModule envBuf mod = .ok ve) :
+    validateWireEnvelope envBuf = .ok ve ∧
+    WireEnvelopeValid ve ∧
+    ModuleValid mod := by
+  unfold validateEnvelopedModule at h
+  cases hEnv : validateWireEnvelope envBuf with
+  | error e => simp [hEnv] at h
+  | ok ve' =>
+    simp only [hEnv] at h
+    by_cases hMod : checkModuleValid mod = true
+    · simp only [hMod, ↓reduceIte, Except.ok.injEq] at h
+      subst h
+      exact ⟨rfl, validateWireEnvelope_sound envBuf ve' hEnv, checkModuleValid_sound mod hMod⟩
+    · simp [hMod] at h
+
+private def decEqExcept {ε α : Type} [DecidableEq ε] [DecidableEq α] :
+    (a b : Except ε α) → Decidable (a = b)
+  | .ok x, .ok y =>
+    match decEq x y with
+    | isTrue h => isTrue (by subst h; rfl)
+    | isFalse h => isFalse (by intro he; cases he; exact h rfl)
+  | .error x, .error y =>
+    match decEq x y with
+    | isTrue h => isTrue (by subst h; rfl)
+    | isFalse h => isFalse (by intro he; cases he; exact h rfl)
+  | .ok _, .error _ => isFalse (by intro he; cases he)
+  | .error _, .ok _ => isFalse (by intro he; cases he)
+
+local instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) :=
+  decEqExcept
+
+/-- Concrete valid sample ABI hash matching `backends/native/tests/test_fcore_v2_wire_envelope.py`. -/
+def sampleWireAbiHash : BitVec 32 := 0x1A2B3C4D#32
+
+/-- Concrete valid sample payload (`"type[0]\n"`). -/
+def sampleWirePayload : List Byte := bytesOfAscii "type[0]\n"
+
+section EnvelopeWitnesses
+set_option maxRecDepth 8192
+
+/-- Concrete positive witness: `emitWireEnvelope` produces a canonical `FMX-ENV-V1` envelope
+that validates with exact `abiHash`, `payloadLen = 8`, and matching FNV-1a 32-bit checksum. -/
+theorem wire_envelope_valid_roundtrip_witness :
+    let buf := emitWireEnvelope sampleWireAbiHash sampleWirePayload
+    let csum := fnv1a32Bytes sampleWirePayload
+    validateWireEnvelope buf =
+      .ok
+        { header :=
+            { schema := envelopeSchemaName
+            , irVer := envelopeIrVer
+            , abiHash := sampleWireAbiHash
+            , hirCfgLowered := true
+            , payloadLen := 8
+            , checksum := csum }
+        , payload := sampleWirePayload } := by
+  decide
+
+/-- Concrete negative witnesses mirroring `test_fcore_v2_wire_envelope.py`:
+bad magic, leading un-checksummed comment, wrong schema, wrong `ir_ver`, uppercase checksum hex,
+short `abi_hash`, truncated payload, trailing byte, flipped payload byte (bad checksum),
+`hir_cfg_lowered=0` bypass, and re-signed `; hir_cfg_bypass=1` payload bypass ALL fail closed. -/
+theorem wire_envelope_rejects_adversarial_cases_witness :
+    let ok := emitWireEnvelope sampleWireAbiHash sampleWirePayload
+    let badMagic := bytesOfAscii "; FMX-ENV-V0 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc5\n"
+    let leadingComment := bytesOfAscii "; leading\n" ++ ok
+    let wrongSchema := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v1 ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc5\n"
+    let wrongVer := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=1 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc5\n"
+    let upperHex := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811C9DC5\n"
+    let shortAbi := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1234 hir_cfg_lowered=1 payload_len=0 checksum=811c9dc5\n"
+    let truncated := ok.dropLast
+    let trailing := ok ++ [BitVec.ofNat 8 10]
+    let flippedPayload := ok.dropLast ++ [BitVec.ofNat 8 11]
+    let badChecksum := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc4\n"
+    let bypassFlag := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=0 payload_len=0 checksum=811c9dc5\n"
+    let resignedBypass := emitWireEnvelope sampleWireAbiHash (bytesOfAscii "; hir_cfg_bypass=1\n" ++ sampleWirePayload)
+    validateWireEnvelope badMagic = .error .badEnvelope ∧
+    validateWireEnvelope leadingComment = .error .badEnvelope ∧
+    validateWireEnvelope wrongSchema = .error .badSchema ∧
+    validateWireEnvelope wrongVer = .error .badSchema ∧
+    validateWireEnvelope upperHex = .error .badEnvelope ∧
+    validateWireEnvelope shortAbi = .error .badEnvelope ∧
+    validateWireEnvelope truncated = .error .badEnvelope ∧
+    validateWireEnvelope trailing = .error .badEnvelope ∧
+    validateWireEnvelope flippedPayload = .error .badChecksum ∧
+    validateWireEnvelope badChecksum = .error .badChecksum ∧
+    validateWireEnvelope bypassFlag = .error .bypass ∧
+    validateWireEnvelope resignedBypass = .error .bypass := by
+  decide
+
+/-- Concrete negative witness: malformed table/handle references (`retTypeId`, `param.typeId`,
+`dataBlob` slice out of bounds, missing resilient `LAYOUT_OPAQUE_VWT`) are rejected fail-closed
+with `.error .badSectionRef`. -/
+theorem validateEnvelopedModule_rejects_bad_refs_witness :
+    let okEnv := emitWireEnvelope sampleWireAbiHash sampleWirePayload
+    let okMod : FCoreV2Module :=
+      { types := [⟨.struct, 0, 0, { resilient := true }⟩]
+      , layouts := [⟨.opaqueVwt fmx1Magic⟩]
+      , fnSigs := [⟨1, 0, 0, 1, none, {}, { isPub := true }⟩]
+      , params := [⟨0, .inMode, 2⟩]
+      , globals := [⟨0, .bytes, 0, 2, { isConst := true, tlsForbidden := true }⟩]
+      , dataBlob := [0x46#8, 0x4D#8] }
+    let badRet := { okMod with fnSigs := [⟨1, 9, 0, 1, none, {}, { isPub := true }⟩] }
+    let badParam := { okMod with params := [⟨9, .inMode, 2⟩] }
+    let badBlob := { okMod with globals := [⟨0, .bytes, 1, 2, { isConst := true, tlsForbidden := true }⟩] }
+    let badLayout := { okMod with layouts := [⟨buildFrozenLayout [⟨0, 4, 4⟩]⟩] }
+    (validateEnvelopedModule okEnv okMod).isOk = true ∧
+    validateEnvelopedModule okEnv badRet = .error .badSectionRef ∧
+    validateEnvelopedModule okEnv badParam = .error .badSectionRef ∧
+    validateEnvelopedModule okEnv badBlob = .error .badSectionRef ∧
+    validateEnvelopedModule okEnv badLayout = .error .badSectionRef := by
+  decide
+
+end EnvelopeWitnesses
+
 end FermixFormal.FCoreV2

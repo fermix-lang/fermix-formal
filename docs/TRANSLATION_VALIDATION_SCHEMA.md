@@ -478,12 +478,20 @@ This `fmx-tv-v3` witness drives the independent source cross-checker (implemente
    `phantomFlattenFnInWitness`); parameter mode lists must match when `paramModes` is supplied
    (`paramModeMismatch`).
 2. **Comment/string-stripped C audit**: `#define` redefinitions or aliases of trap/asm/audited names
-   are rejected (`forbiddenCDefine`, `forbiddenCDefineAlias`); the only whitelisted top-level
-   preambles are the exact `FMX_LINK_NAME(sym)`, `FMX_MMIO_BARRIER()`, `FMX_DEFINE_VOLATILE_RW(TAG, T, ALIGN)`, and `FMX_TRAP`/`FMX_TRAP_MSG`/`FMX_UNREACHABLE`
-   macros. Inline `asm`, `goto`, indirect function-pointer calls, `fmx_idx_check`, `fermix_trap`,
-   `abort`, `__builtin_trap`, and undeclared raw/FFI calls inside `@flatten` C bodies fail with the
-   corresponding `forbiddenAsmInCBody`, `forbiddenGotoInCBody`, `indirectFnPtrCall`,
-   `forbiddenTrapInCBody`, `undeclaredRawFfiCall` reason.
+   are rejected (`forbiddenCDefine`, `forbiddenCDefineAlias`); the legacy built-in path whitelists
+   only the exact `FMX_LINK_NAME(sym)`, `FMX_MMIO_BARRIER()`, `FMX_DEFINE_VOLATILE_RW(TAG, T, ALIGN)`,
+   and `FMX_TRAP`/`FMX_TRAP_MSG`/`FMX_UNREACHABLE` macros, while the fail-closed manifest consumer
+   (`crossCheckSourceAndCWithManifest` / `--preamble-manifest <manifest.json>`) validates a
+   versioned, FNV-1a-32-checksummed `FMX_PREAMBLE_ABI` v1 manifest (rejecting schema, version, ABI,
+   checksum, or macro drift and forbidding hostile entries such as `abort`, `fermix_trap`,
+   `fermix_trap_code`, or audited `@flatten` function names). Upstream `fermix@62fd733` emits
+   freestanding `FMX_TRAP` using `fermix_trap_code` (`bootstrap/stage1/src/emit_expr_types.fmx`)
+   and does not yet emit a standalone `FMX_PREAMBLE_ABI` manifest artifact; `tools/seam1_and_preamble.py`
+   and `fermix62fd733PreambleManifest` pin the consumer-side reference snapshot. Inline `asm`, `goto`,
+   indirect function-pointer calls, `fmx_idx_check`, `fermix_trap`, `fermix_trap_code`, `abort`,
+   `__builtin_trap`, `FMX_TRAP`, `FMX_TRAP_MSG`, and undeclared raw/FFI calls inside `@flatten` C
+   bodies fail with the corresponding `forbiddenAsmInCBody`, `forbiddenGotoInCBody`,
+   `indirectFnPtrCall`, `forbiddenTrapInCBody`, or `undeclaredRawFfiCall` reason.
 3. **Skeleton alignment**: `.fmx` guard/`defer`/return skeletons must match `.c` and optional expected
    counts (`guardSkeletonMismatch`, `deferSkeletonMismatch`, `returnSkeletonMismatch`).
 4. **Unsigned subtraction lower-bound guard**: inside `@flatten` functions, `arr[x - k]` requires a
@@ -492,7 +500,7 @@ This `fmx-tv-v3` witness drives the independent source cross-checker (implemente
 #### CLI Invocation
 
 ```bash
-lake exe fmx-tv --source path/to/input.fmx --c-out path/to/output.c path/to/witness.json
+lake exe fmx-tv --source path/to/input.fmx --c-out path/to/output.c [--preamble-manifest path/to/manifest.json] path/to/witness.json
 ```
 
 `--source` and `--c-out` are both mandatory for this kind (supplying only one exits `2`; invoking

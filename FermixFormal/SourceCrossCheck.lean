@@ -330,6 +330,12 @@ inductive CrossCheckFailure where
   | deferSkeletonMismatch (fnName : String) (fmxDefers : Nat) (expectedDefers : Nat)
   | returnSkeletonMismatch (fnName : String) (fmxReturns : Nat) (cReturns : Nat)
   | unguardedUnsignedSubIndex (fnName : String) (indexVar : String) (subConst : Nat)
+  | preambleManifestBadSchema (schema : String)
+  | preambleManifestBadVersion (version : Nat)
+  | preambleManifestBadAbi (abi : String)
+  | preambleManifestBadChecksum (declared : String) (computed : String)
+  | preambleManifestEmpty
+  | preambleManifestInvalidEntry (macroName : String)
   deriving DecidableEq, Repr, BEq
 
 /-- Result of running the independent source cross-checker. -/
@@ -451,15 +457,17 @@ theorem flatten_set_bijection_sound (fmxFns : List FmxFnSig) (witFns : List Witn
 
 /-- Trap/abort identifiers strictly prohibited inside audited `@flatten` C bodies. -/
 def forbiddenTrapIdents : List String :=
-  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap", "FMX_TRAP", "FMX_TRAP_MSG"]
+  ["fmx_idx_check", "fermix_trap", "fermix_trap_code", "abort", "__builtin_trap",
+   "FMX_TRAP", "FMX_TRAP_MSG"]
 
 /-- Macro names that `#define` is strictly prohibited from redefining. -/
 def forbiddenDefineNames : List String :=
-  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap", "exit", "_Exit"]
+  ["fmx_idx_check", "fermix_trap", "fermix_trap_code", "abort", "__builtin_trap",
+   "exit", "_Exit"]
 
 /-- Identifiers strictly prohibited on the right-hand side of any `#define` macro in emitted C. -/
 def forbiddenDefineRhsIdents : List String :=
-  ["fmx_idx_check", "fermix_trap", "abort", "__builtin_trap",
+  ["fmx_idx_check", "fermix_trap", "fermix_trap_code", "abort", "__builtin_trap",
    "FMX_TRAP", "FMX_TRAP_MSG", "asm", "__asm", "__asm__", "goto"]
 
 /-- Inline assembly keywords strictly prohibited inside audited `@flatten` C bodies. -/
@@ -668,6 +676,413 @@ theorem auditCDefines_sound (auditedNames : List String) (cToks : List Tok)
     (h : auditCDefines auditedNames cToks = .ok) :
     ∀ d ∈ extractCDefines cToks, CDefineHygiene auditedNames d :=
   auditCDefineList_sound auditedNames (extractCDefines cToks) h
+
+/-! ### 5a. Fail-Closed `FMX_PREAMBLE_ABI` Manifest Consumer (`fermix-formal#97`)
+
+Replaces ad-hoc manual preamble macro whitelists with a versioned, FNV-1a-checksummed
+`FMX_PREAMBLE_ABI` manifest contract. Upstream `fermix@62fd733` does not yet emit a standalone
+manifest JSON file (its macros live in `bootstrap/stage1/src/emit_expr_types.fmx`); this module
+defines the fail-closed consumer contract and pins the `fermix@62fd733` reference manifest
+(including `fermix_trap_code`) while keeping `FMX_TRAP` / `FMX_TRAP_MSG` / `fermix_trap_code`
+strictly banned inside audited `@flatten` C bodies.
+-/
+
+/-- Canonical schema tag for `FMX_PREAMBLE_ABI` manifests. -/
+def PREAMBLE_ABI_SCHEMA : String := "FMX_PREAMBLE_ABI"
+
+/-- Supported `FMX_PREAMBLE_ABI` manifest version. -/
+def PREAMBLE_ABI_VERSION : Nat := 1
+
+/-- One exact macro definition authorized by an `FMX_PREAMBLE_ABI` manifest. -/
+structure PreambleMacroEntry where
+  name : String
+  rhs : List Tok
+  deriving DecidableEq, Repr, BEq
+
+/-- Versioned, checksummed `FMX_PREAMBLE_ABI` manifest consumed fail-closed by `SourceCrossCheck`. -/
+structure PreambleAbiManifest where
+  schema : String
+  version : Nat
+  compilerAbi : String
+  checksum : String
+  macros : List PreambleMacroEntry
+  deriving DecidableEq, Repr, BEq
+
+/-- Canonical ASCII encoding of a single `Tok` for manifest checksumming. -/
+private def serializeTokLine : Tok → String
+  | .ident s => "I:" ++ s ++ "\n"
+  | .num s => "N:" ++ s ++ "\n"
+  | .sym c => "S:" ++ String.ofList [c] ++ "\n"
+  | .strLit => "Q\n"
+  | .charLit => "C\n"
+  | .newline => "L\n"
+
+/-- Deterministic canonical serialization of a `PreambleAbiManifest` (excluding `checksum`). -/
+def serializePreambleManifest (m : PreambleAbiManifest) : String :=
+  let hdr := "FMX_PREAMBLE_ABI\nv=" ++ toString m.version ++ "\nabi=" ++ m.compilerAbi ++ "\n"
+  let body := m.macros.foldl (fun acc entry =>
+    let toksStr := entry.rhs.foldl (fun ts t => ts ++ serializeTokLine t) ""
+    acc ++ "M:" ++ entry.name ++ "\n" ++ toksStr ++ "E\n") ""
+  hdr ++ body
+
+private def preambleFnv1aOffset : BitVec 32 := 0x811C9DC5#32
+private def preambleFnv1aPrime : BitVec 32 := 0x01000193#32
+
+private def preambleHexChar (n : Nat) : Char :=
+  let d := n &&& 0xF
+  if d < 10 then Char.ofNat (48 + d) else Char.ofNat (87 + d)
+
+private def formatHex8Lower (v : BitVec 32) : String :=
+  let n := v.toNat
+  String.ofList
+    [ preambleHexChar (n >>> 28)
+    , preambleHexChar (n >>> 24)
+    , preambleHexChar (n >>> 20)
+    , preambleHexChar (n >>> 16)
+    , preambleHexChar (n >>> 12)
+    , preambleHexChar (n >>> 8)
+    , preambleHexChar (n >>> 4)
+    , preambleHexChar n ]
+
+private def fnv1a32StrStep (h : BitVec 32) (s : String) : BitVec 32 :=
+  s.toList.foldl (fun acc c => (acc ^^^ (BitVec.ofNat 8 c.toNat).zeroExtend 32) * preambleFnv1aPrime) h
+
+private def fnv1a32TokStep (h : BitVec 32) : Tok → BitVec 32
+  | .ident s => fnv1a32StrStep (fnv1a32StrStep (fnv1a32StrStep h "I:") s) "\n"
+  | .num s => fnv1a32StrStep (fnv1a32StrStep (fnv1a32StrStep h "N:") s) "\n"
+  | .sym c =>
+      let h1 := fnv1a32StrStep h "S:"
+      let h2 := (h1 ^^^ (BitVec.ofNat 8 c.toNat).zeroExtend 32) * preambleFnv1aPrime
+      fnv1a32StrStep h2 "\n"
+  | .strLit => fnv1a32StrStep h "Q\n"
+  | .charLit => fnv1a32StrStep h "C\n"
+  | .newline => fnv1a32StrStep h "L\n"
+
+/-- Compute the canonical 8-char lowercase hex FNV-1a 32-bit digest of `m` (streaming byte-for-byte
+identical to hashing `serializePreambleManifest m`). -/
+def computePreambleManifestChecksum (m : PreambleAbiManifest) : String :=
+  let h0 := fnv1a32StrStep preambleFnv1aOffset "FMX_PREAMBLE_ABI\nv="
+  let h1 := fnv1a32StrStep h0 (toString m.version)
+  let h2 := fnv1a32StrStep h1 "\nabi="
+  let h3 := fnv1a32StrStep h2 m.compilerAbi
+  let h4 := fnv1a32StrStep h3 "\n"
+  let hFinal := m.macros.foldl (fun acc entry =>
+    let ha := fnv1a32StrStep (fnv1a32StrStep (fnv1a32StrStep acc "M:") entry.name) "\n"
+    let hb := entry.rhs.foldl fnv1a32TokStep ha
+    fnv1a32StrStep hb "E\n") h4
+  formatHex8Lower hFinal
+
+/-- Check whether a manifest entry name is free of newlines/empty strings and does not
+collide with forbidden trap/abort names or audited `@flatten` function names. -/
+private def checkPreambleEntry (auditedNames : List String) (entry : PreambleMacroEntry) :
+    CrossCheckResult :=
+  if entry.name.isEmpty || entry.rhs.isEmpty ||
+     entry.name.toList.any (fun c => c == '\n' || c == '\r') then
+    .invalid (.preambleManifestInvalidEntry entry.name)
+  else if forbiddenDefineNames.contains entry.name ||
+          auditedNames.contains entry.name ||
+          auditedNames.any (fun n => "fmx_" ++ n == entry.name) then
+    .invalid (.forbiddenCDefine entry.name)
+  else
+    .ok
+
+private def checkPreambleEntries (auditedNames : List String) :
+    List PreambleMacroEntry → CrossCheckResult
+  | [] => .ok
+  | e :: rest =>
+    match checkPreambleEntry auditedNames e with
+    | .invalid f => .invalid f
+    | .ok => checkPreambleEntries auditedNames rest
+
+/-- Fail-closed validator for an `FMX_PREAMBLE_ABI` manifest: rejects schema mismatch,
+version drift, empty compiler ABI, checksum mismatch, empty macro list, malformed entries,
+and any attempt to whitelist forbidden or audited function names. -/
+def validatePreambleManifest (auditedNames : List String) (m : PreambleAbiManifest) :
+    CrossCheckResult :=
+  if m.schema != PREAMBLE_ABI_SCHEMA then
+    .invalid (.preambleManifestBadSchema m.schema)
+  else if m.version != PREAMBLE_ABI_VERSION then
+    .invalid (.preambleManifestBadVersion m.version)
+  else if m.compilerAbi.isEmpty then
+    .invalid (.preambleManifestBadAbi m.compilerAbi)
+  else if m.macros.isEmpty then
+    .invalid .preambleManifestEmpty
+  else
+    let computed := computePreambleManifestChecksum m
+    if m.checksum != computed then
+      .invalid (.preambleManifestBadChecksum m.checksum computed)
+    else
+      checkPreambleEntries auditedNames m.macros
+
+/-- Declarative validity invariant for a consumed `FMX_PREAMBLE_ABI` manifest. -/
+def PreambleManifestValid (auditedNames : List String) (m : PreambleAbiManifest) : Prop :=
+  m.schema = PREAMBLE_ABI_SCHEMA ∧
+  m.version = PREAMBLE_ABI_VERSION ∧
+  m.compilerAbi ≠ "" ∧
+  m.macros ≠ [] ∧
+  m.checksum = computePreambleManifestChecksum m ∧
+  (∀ entry ∈ m.macros,
+    entry.name ≠ "" ∧
+    entry.rhs ≠ [] ∧
+    forbiddenDefineNames.contains entry.name = false ∧
+    auditedNames.contains entry.name = false ∧
+    auditedNames.any (fun n => "fmx_" ++ n == entry.name) = false)
+
+private theorem checkPreambleEntries_sound (auditedNames : List String) :
+    ∀ (entries : List PreambleMacroEntry),
+      checkPreambleEntries auditedNames entries = .ok →
+      ∀ entry ∈ entries,
+        entry.name ≠ "" ∧
+        entry.rhs ≠ [] ∧
+        forbiddenDefineNames.contains entry.name = false ∧
+        auditedNames.contains entry.name = false ∧
+        auditedNames.any (fun n => "fmx_" ++ n == entry.name) = false
+  | [], _, _, he => by cases he
+  | e :: rest, h, entry, he => by
+    simp only [checkPreambleEntries] at h
+    cases hc : checkPreambleEntry auditedNames e with
+    | invalid f => simp [hc] at h
+    | ok =>
+      simp only [hc] at h
+      cases he with
+      | head =>
+        unfold checkPreambleEntry at hc
+        split at hc
+        · cases hc
+        · rename_i hNotInv
+          split at hc
+          · cases hc
+          · rename_i hNotBad
+            have hNameNe : e.name ≠ "" := by
+              intro hE; apply hNotInv; simp [hE]
+            have hRhsNe : e.rhs ≠ [] := by
+              intro hE; apply hNotInv; simp [hE]
+            have hNotForb : forbiddenDefineNames.contains e.name = false := by
+              cases h1 : forbiddenDefineNames.contains e.name
+              · rfl
+              · rw [h1] at hNotBad; simp at hNotBad
+            have hNotAud : auditedNames.contains e.name = false := by
+              cases h2 : auditedNames.contains e.name
+              · rfl
+              · rw [h2] at hNotBad; simp at hNotBad
+            have hNotPref : auditedNames.any (fun n => "fmx_" ++ n == e.name) = false := by
+              cases h3 : auditedNames.any (fun n => "fmx_" ++ n == e.name)
+              · rfl
+              · rw [h3] at hNotBad; simp at hNotBad
+            exact ⟨hNameNe, hRhsNe, hNotForb, hNotAud, hNotPref⟩
+      | tail _ hmem =>
+        exact checkPreambleEntries_sound auditedNames rest h entry hmem
+
+theorem validatePreambleManifest_sound (auditedNames : List String) (m : PreambleAbiManifest)
+    (h : validatePreambleManifest auditedNames m = .ok) :
+    PreambleManifestValid auditedNames m := by
+  unfold validatePreambleManifest at h
+  by_cases hS : m.schema != PREAMBLE_ABI_SCHEMA
+  · simp [hS] at h
+  · simp only [hS] at h
+    by_cases hV : m.version != PREAMBLE_ABI_VERSION
+    · simp [hV] at h
+    · simp only [hV] at h
+      by_cases hA : m.compilerAbi.isEmpty = true
+      · simp [hA] at h
+      · simp only [hA] at h
+        by_cases hM : m.macros.isEmpty = true
+        · simp [hM] at h
+        · simp only [hM] at h
+          by_cases hC : m.checksum != computePreambleManifestChecksum m
+          · simp [hC] at h
+          · simp only [hC] at h
+            refine ⟨by simpa using hS, by simpa using hV,
+              by intro hE; simp [hE] at hA,
+              by intro hE; simp [hE] at hM,
+              by simpa using hC,
+              checkPreambleEntries_sound auditedNames m.macros h⟩
+
+/-- Check whether `(macroName, rhs)` matches an authorized entry verbatim in `m`. -/
+def isManifestAuthorizedDefine (m : PreambleAbiManifest) (macroName : String) (rhs : List Tok) :
+    Bool :=
+  m.macros.any (fun entry => entry.name == macroName && entry.rhs == rhs)
+
+private def auditCDefineListAgainstManifest (m : PreambleAbiManifest) (auditedNames : List String) :
+    List (String × List Tok) → CrossCheckResult
+  | [] => .ok
+  | (macroName, rhs) :: rest =>
+    if forbiddenDefineNames.contains macroName ||
+       auditedNames.contains macroName ||
+       auditedNames.any (fun n => "fmx_" ++ n == macroName) then
+      .invalid (.forbiddenCDefine macroName)
+    else if isManifestAuthorizedDefine m macroName rhs then
+      auditCDefineListAgainstManifest m auditedNames rest
+    else
+      match findForbiddenRhsIdent rhs with
+      | some target => .invalid (.forbiddenCDefineAlias macroName target)
+      | none => auditCDefineListAgainstManifest m auditedNames rest
+
+/-- Audit a list of `(macroName, rhs)` `#define` directives against a manifest fail-closed. -/
+def auditCDefineListWithManifest (m : PreambleAbiManifest) (auditedNames : List String)
+    (defs : List (String × List Tok)) : CrossCheckResult :=
+  match validatePreambleManifest auditedNames m with
+  | .invalid f => .invalid f
+  | .ok => auditCDefineListAgainstManifest m auditedNames defs
+
+/-- Audit all `#define` directives in a lexed C file against an `FMX_PREAMBLE_ABI` manifest. -/
+def auditCDefinesWithManifest (m : PreambleAbiManifest) (auditedNames : List String)
+    (cToks : List Tok) : CrossCheckResult :=
+  auditCDefineListWithManifest m auditedNames (extractCDefines cToks)
+
+/-- Declarative hygiene invariant for manifest-governed C `#define` directives. -/
+def CDefineHygieneWithManifest (m : PreambleAbiManifest) (auditedNames : List String)
+    (d : String × List Tok) : Prop :=
+  forbiddenDefineNames.contains d.1 = false ∧
+  auditedNames.contains d.1 = false ∧
+  auditedNames.any (fun n => "fmx_" ++ n == d.1) = false ∧
+  (isManifestAuthorizedDefine m d.1 d.2 = true ∨ findForbiddenRhsIdent d.2 = none)
+
+private theorem auditCDefineListAgainstManifest_sound (m : PreambleAbiManifest)
+    (auditedNames : List String) :
+    ∀ (defs : List (String × List Tok)),
+      auditCDefineListAgainstManifest m auditedNames defs = .ok →
+      ∀ d ∈ defs, CDefineHygieneWithManifest m auditedNames d
+  | [], _, _, hd => by cases hd
+  | (macroName, rhs) :: rest, h, d, hd => by
+    simp only [auditCDefineListAgainstManifest] at h
+    split at h
+    · cases h
+    · rename_i hNotBad
+      have hNotForb : forbiddenDefineNames.contains macroName = false := by
+        cases h1 : forbiddenDefineNames.contains macroName
+        · rfl
+        · rw [h1] at hNotBad; simp at hNotBad
+      have hNotAud : auditedNames.contains macroName = false := by
+        cases h2 : auditedNames.contains macroName
+        · rfl
+        · rw [h2] at hNotBad; simp at hNotBad
+      have hNotPref : auditedNames.any (fun n => "fmx_" ++ n == macroName) = false := by
+        cases h3 : auditedNames.any (fun n => "fmx_" ++ n == macroName)
+        · rfl
+        · rw [h3] at hNotBad; simp at hNotBad
+      split at h
+      · rename_i hAuth
+        cases hd with
+        | head => exact ⟨hNotForb, hNotAud, hNotPref, Or.inl hAuth⟩
+        | tail _ hmem => exact auditCDefineListAgainstManifest_sound m auditedNames rest h d hmem
+      · cases hFind : findForbiddenRhsIdent rhs with
+        | some target => simp [hFind] at h
+        | none =>
+          simp only [hFind] at h
+          cases hd with
+          | head => exact ⟨hNotForb, hNotAud, hNotPref, Or.inr hFind⟩
+          | tail _ hmem => exact auditCDefineListAgainstManifest_sound m auditedNames rest h d hmem
+
+/-- **Manifest-Governed `#define` Hygiene Soundness**: If `auditCDefinesWithManifest` passes,
+then the manifest itself passed `PreambleManifestValid` AND every `#define` satisfies
+`CDefineHygieneWithManifest`. -/
+theorem auditCDefinesWithManifest_sound (m : PreambleAbiManifest) (auditedNames : List String)
+    (cToks : List Tok) (h : auditCDefinesWithManifest m auditedNames cToks = .ok) :
+    PreambleManifestValid auditedNames m ∧
+    ∀ d ∈ extractCDefines cToks, CDefineHygieneWithManifest m auditedNames d := by
+  unfold auditCDefinesWithManifest auditCDefineListWithManifest at h
+  cases hMan : validatePreambleManifest auditedNames m with
+  | invalid f => simp [hMan] at h
+  | ok =>
+    simp only [hMan] at h
+    exact ⟨validatePreambleManifest_sound auditedNames m hMan,
+           auditCDefineListAgainstManifest_sound m auditedNames (extractCDefines cToks) h⟩
+
+/-- Reference `FMX_PREAMBLE_ABI` v1 macro entries mirroring `fermix@62fd733`
+`bootstrap/stage1/src/emit_expr_types.fmx` (note: upstream `fermix` does not yet emit a
+standalone `FMX_PREAMBLE_ABI` manifest artifact; freestanding `FMX_TRAP` uses
+`fermix_trap_code`). -/
+def fermix62fd733PreambleEntries : List PreambleMacroEntry :=
+  [ { name := "FMX_LINK_NAME"
+    , rhs := [.sym '(', .ident "sym", .sym ')', .ident "__asm__", .sym '(', .ident "sym", .sym ')'] }
+  , { name := "FMX_TRAP"
+    , rhs := [.sym '(', .ident "code", .sym ')',
+              .ident "do", .sym '{',
+              .ident "fermix_trap_code", .sym '(', .sym '(', .ident "uint32_t", .sym ')',
+              .sym '(', .ident "code", .sym ')', .sym ')', .sym ';',
+              .ident "for", .sym '(', .sym ';', .sym ';', .sym ')', .sym '{', .sym '}',
+              .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] }
+  , { name := "FMX_TRAP"
+    , rhs := [.sym '(', .ident "code", .sym ')',
+              .ident "do", .sym '{',
+              .ident "fprintf", .sym '(', .ident "stderr", .sym ',', .strLit, .sym ',',
+              .sym '(', .ident "int", .sym ')', .sym '(', .ident "code", .sym ')', .sym ')', .sym ';',
+              .ident "fflush", .sym '(', .ident "stderr", .sym ')', .sym ';',
+              .ident "abort", .sym '(', .sym ')', .sym ';',
+              .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] }
+  , { name := "FMX_TRAP_MSG"
+    , rhs := [.sym '(', .ident "code", .sym ',', .ident "msg", .sym ')',
+              .ident "do", .sym '{',
+              .sym '(', .ident "void", .sym ')', .sym '(', .ident "msg", .sym ')', .sym ';',
+              .ident "FMX_TRAP", .sym '(', .ident "code", .sym ')', .sym ';',
+              .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] }
+  , { name := "FMX_TRAP_MSG"
+    , rhs := [.sym '(', .ident "code", .sym ',', .ident "msg", .sym ')',
+              .ident "do", .sym '{',
+              .sym '(', .ident "void", .sym ')', .sym '(', .ident "code", .sym ')', .sym ';',
+              .ident "fprintf", .sym '(', .ident "stderr", .sym ',', .strLit, .sym ',',
+              .sym '(', .ident "msg", .sym ')', .sym ')', .sym ';',
+              .ident "fflush", .sym '(', .ident "stderr", .sym ')', .sym ';',
+              .ident "abort", .sym '(', .sym ')', .sym ';',
+              .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] }
+  , { name := "FMX_UNREACHABLE"
+    , rhs := [.sym '(', .sym ')', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_UNREACHABLE", .sym ')'] }
+  , { name := "FMX_MMIO_BARRIER"
+    , rhs := [.sym '(', .sym ')', .ident "__asm__", .ident "__volatile__",
+              .sym '(', .strLit, .sym ':', .sym ':', .sym ':', .strLit, .sym ')'] }
+  , { name := "FMX_DEFINE_VOLATILE_RW"
+    , rhs := [.sym '(', .ident "TAG", .sym ',', .ident "T", .sym ',', .ident "ALIGN", .sym ')',
+              .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "T",
+              .ident "fmx_vol_read_", .sym '#', .sym '#', .ident "TAG",
+              .sym '(', .ident "const", .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ')',
+              .sym '{',
+              .ident "T", .ident "v", .sym ';',
+              .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+              .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+              .sym '&',
+              .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+              .sym '-', .num "1u", .sym ')', .sym ')',
+              .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+              .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+              .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+              .ident "v", .sym '=', .sym '*', .sym '(', .ident "const", .ident "volatile",
+              .ident "T", .sym '*', .sym ')', .ident "p", .sym ';',
+              .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+              .ident "return", .ident "v", .sym ';',
+              .sym '}',
+              .ident "FMX_MAYBE_UNUSED", .ident "static", .ident "FMX_INLINE", .ident "void",
+              .ident "fmx_vol_write_", .sym '#', .sym '#', .ident "TAG",
+              .sym '(', .ident "volatile", .ident "void", .sym '*', .ident "p", .sym ',',
+              .ident "T", .ident "v", .sym ')',
+              .sym '{',
+              .ident "if", .sym '(', .ident "FMX_UNLIKELY", .sym '(',
+              .sym '(', .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .ident "p", .sym ')',
+              .sym '&',
+              .sym '(', .sym '(', .ident "uintptr_t", .sym ')', .sym '(', .ident "ALIGN", .sym ')',
+              .sym '-', .num "1u", .sym ')', .sym ')',
+              .sym '!', .sym '=', .num "0u", .sym ')', .sym ')',
+              .sym '{', .ident "FMX_TRAP", .sym '(', .ident "FMX_TRAP_CONTRACT", .sym ')', .sym ';', .sym '}',
+              .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+              .sym '*', .sym '(', .ident "volatile", .ident "T", .sym '*', .sym ')', .ident "p",
+              .sym '=', .ident "v", .sym ';',
+              .ident "FMX_MMIO_BARRIER", .sym '(', .sym ')', .sym ';',
+              .sym '}'] } ]
+
+/-- Helper to construct a checksummed `FMX_PREAMBLE_ABI` v1 manifest from entries. -/
+def mkPreambleAbiManifest (compilerAbi : String) (entries : List PreambleMacroEntry) :
+    PreambleAbiManifest :=
+  let draft : PreambleAbiManifest :=
+    { schema := PREAMBLE_ABI_SCHEMA
+    , version := PREAMBLE_ABI_VERSION
+    , compilerAbi := compilerAbi
+    , checksum := ""
+    , macros := entries }
+  { draft with checksum := computePreambleManifestChecksum draft }
+
+/-- Consumer-side reference `FMX_PREAMBLE_ABI` v1 manifest matching `fermix@62fd733`. -/
+def fermix62fd733PreambleManifest : PreambleAbiManifest :=
+  mkPreambleAbiManifest "1.0.0-beta.2" fermix62fd733PreambleEntries
 
 /-- Parsed top-level C function definition. -/
 structure CFnDef where
@@ -1510,6 +1925,74 @@ theorem source_cross_check_unsigned_sub_sound (fmxSrc cSrc : String) (w : CrossC
               (extractCFns (lexSource cSrc))
               (witnessFlattenFns w) h
 
+/-- Top-level independent `.fmx`/`.c`/witness cross-checker consuming a versioned, checksummed
+`FMX_PREAMBLE_ABI` manifest fail-closed while preserving body-level `FMX_TRAP` / `FMX_TRAP_MSG` /
+`fermix_trap_code` prohibitions. -/
+def crossCheckSourceAndCWithManifest (m : PreambleAbiManifest) (fmxSrc cSrc : String)
+    (w : CrossCheckWitness) : CrossCheckResult :=
+  let fmxToks := lexSource fmxSrc
+  let cToks := lexSource cSrc
+  let fmxAll := extractFmxFns fmxToks
+  let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+  let witFlat := witnessFlattenFns w
+  if witFlat.isEmpty then
+    .invalid .noFlattenFunctionsInWitness
+  else
+    match checkFlattenBijection fmxFlat witFlat with
+    | .invalid f => .invalid f
+    | .ok =>
+      match auditCDefinesWithManifest m (witFlat.map (fun f => f.name)) cToks with
+      | .invalid f => .invalid f
+      | .ok =>
+        let cFns := extractCFns cToks
+        let allowed := computeAllowedCallees w fmxAll cFns
+        auditFlattenCEntries allowed fmxFlat cFns witFlat
+
+/-- **Manifest-Governed Source Cross-Check Soundness**:
+If `crossCheckSourceAndCWithManifest m fmxSrc cSrc w = .ok`, then the `FMX_PREAMBLE_ABI`
+manifest passed `PreambleManifestValid`, every `#define` passed `CDefineHygieneWithManifest`,
+every audited `@flatten` function matches `.fmx` bijectively, and every audited C body satisfies
+`CBodyTrapFreeAndClean` (strictly banning `FMX_TRAP`, `FMX_TRAP_MSG`, `fermix_trap`, and
+`fermix_trap_code` inside function bodies). -/
+theorem crossCheckSourceAndCWithManifest_sound (m : PreambleAbiManifest)
+    (fmxSrc cSrc : String) (w : CrossCheckWitness)
+    (h : crossCheckSourceAndCWithManifest m fmxSrc cSrc w = .ok) :
+    let fmxToks := lexSource fmxSrc
+    let cToks := lexSource cSrc
+    let fmxAll := extractFmxFns fmxToks
+    let fmxFlat := fmxAll.filter (fun f => f.flattenAnnotated)
+    let witFlat := witnessFlattenFns w
+    let cFns := extractCFns cToks
+    let allowed := computeAllowedCallees w fmxAll cFns
+    witFlat ≠ [] ∧
+    PreambleManifestValid (witFlat.map (fun f => f.name)) m ∧
+    (∀ d ∈ extractCDefines cToks, CDefineHygieneWithManifest m (witFlat.map (fun f => f.name)) d) ∧
+    (∀ wf ∈ witFlat,
+      ∃ fmxFn ∈ fmxFlat, ∃ cFn ∈ cFns,
+        fmxFn.name = wf.name ∧
+        cFnMatchesName wf.name cFn.name = true ∧
+        CBodyTrapFreeAndClean allowed cFn.body ∧
+        SkeletonAligned fmxFn cFn wf ∧
+        FmxUnsignedSubGuarded wf.name fmxFn.body) := by
+  unfold crossCheckSourceAndCWithManifest at h
+  dsimp only at h ⊢
+  by_cases hEmpty : (witnessFlattenFns w).isEmpty = true
+  · simp [hEmpty] at h
+  · simp only [hEmpty, Bool.false_eq_true, ↓reduceIte] at h
+    cases hBij : checkFlattenBijection ((extractFmxFns (lexSource fmxSrc)).filter (fun f => f.flattenAnnotated))
+        (witnessFlattenFns w) with
+    | invalid f => simp [hBij] at h
+    | ok =>
+      simp only [hBij] at h
+      cases hDef : auditCDefinesWithManifest m ((witnessFlattenFns w).map (fun f => f.name)) (lexSource cSrc) with
+      | invalid f => simp [hDef] at h
+      | ok =>
+        simp only [hDef] at h
+        refine ⟨by simpa [List.isEmpty_iff] using hEmpty, ?_, ?_, ?_⟩
+        · exact (auditCDefinesWithManifest_sound m _ _ hDef).1
+        · exact (auditCDefinesWithManifest_sound m _ _ hDef).2
+        · exact auditFlattenCEntries_sound _ _ _ _ h
+
 /-! ## 7. Kernel-Certified Positive & Adversarial Counterexample Theorems -/
 
 section KernelWitnesses
@@ -1835,6 +2318,94 @@ theorem crossCheck_rejects_insufficient_lower_bound_unsigned_sub :
     crossCheckSourceAndC badFmx cOut w =
       .invalid (.unguardedUnsignedSubIndex "parse_pkt" "total_len" 2) := by
   decide
+
+section ManifestWitnesses
+set_option maxRecDepth 16384
+
+/-- Positive witness (`fermix-formal#97`): manifest-governed cross-checker accepts the
+`fermix@62fd733` freestanding `FMX_TRAP` preamble (using `fermix_trap_code`) when supplied with
+the matching checksummed `FMX_PREAMBLE_ABI` v1 manifest. -/
+theorem crossCheckWithManifest_accepts_fermix_62fd733_preamble :
+    let m := mkPreambleAbiManifest "1.0.0-beta.2"
+      [ { name := "FMX_LINK_NAME"
+        , rhs := [.sym '(', .ident "sym", .sym ')', .ident "__asm__", .sym '(', .ident "sym", .sym ')'] }
+      , { name := "FMX_TRAP"
+        , rhs := [.sym '(', .ident "code", .sym ')',
+                  .ident "do", .sym '{',
+                  .ident "fermix_trap_code", .sym '(', .sym '(', .ident "uint32_t", .sym ')',
+                  .sym '(', .ident "code", .sym ')', .sym ')', .sym ';',
+                  .ident "for", .sym '(', .sym ';', .sym ';', .sym ')', .sym '{', .sym '}',
+                  .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] }
+      , { name := "FMX_TRAP_MSG"
+        , rhs := [.sym '(', .ident "code", .sym ',', .ident "msg", .sym ')',
+                  .ident "do", .sym '{',
+                  .sym '(', .ident "void", .sym ')', .sym '(', .ident "msg", .sym ')', .sym ';',
+                  .ident "FMX_TRAP", .sym '(', .ident "code", .sym ')', .sym ';',
+                  .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] } ]
+    let cSrc :=
+      "#define FMX_LINK_NAME(sym) __asm__(sym)\n" ++
+      "#define FMX_TRAP(code) do { fermix_trap_code((uint32_t)(code)); for (;;) {} } while (0)\n" ++
+      "#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n" ++
+      sampleCleanSubsliceC
+    crossCheckSourceAndCWithManifest m sampleCleanSubsliceFmx cSrc sampleCleanSubsliceWitness = .ok := by
+  decide
+
+/-- Adversarial witness (`fermix-formal#97`): manifest schema mismatch, version drift, checksum
+tampering, and un-manifested macro drift ALL fail closed. -/
+theorem crossCheckWithManifest_rejects_drift_witness :
+    let entry : PreambleMacroEntry :=
+      { name := "FMX_LINK_NAME"
+      , rhs := [.sym '(', .ident "sym", .sym ')', .ident "__asm__", .sym '(', .ident "sym", .sym ')'] }
+    let okM := mkPreambleAbiManifest "1.0.0-beta.2" [entry]
+    let badSchema := { okM with schema := "FMX_PREAMBLE_LEGACY" }
+    let badVer := { okM with version := 2 }
+    let badCsum := { okM with checksum := "deadbeef" }
+    let hostile := mkPreambleAbiManifest "1.0.0-beta.2"
+      [{ name := "abort", rhs := [.ident "x"] }]
+    let driftedC := "#define FMX_LINK_NAME(sym) __asm__(sym) + 1\n" ++ sampleCleanSubsliceC
+    validatePreambleManifest ["f"] badSchema = .invalid (.preambleManifestBadSchema "FMX_PREAMBLE_LEGACY") ∧
+    validatePreambleManifest ["f"] badVer = .invalid (.preambleManifestBadVersion 2) ∧
+    (match validatePreambleManifest ["f"] badCsum with
+     | .invalid (.preambleManifestBadChecksum "deadbeef" _) => true
+     | _ => false) = true ∧
+    validatePreambleManifest ["f"] hostile = .invalid (.forbiddenCDefine "abort") ∧
+    crossCheckSourceAndCWithManifest okM sampleCleanSubsliceFmx driftedC sampleCleanSubsliceWitness =
+      .invalid (.forbiddenCDefineAlias "FMX_LINK_NAME" "__asm__") := by
+  decide
+
+/-- Adversarial witness (`fermix-formal#97`): even when `FMX_TRAP` and `FMX_TRAP_MSG` are
+authorized in a valid checksummed `FMX_PREAMBLE_ABI` manifest, calling `FMX_TRAP`, `FMX_TRAP_MSG`,
+or `fermix_trap_code` inside an audited `@flatten` C body is strictly REJECTED. -/
+theorem crossCheckWithManifest_rejects_traps_in_body_witness :
+    let m := mkPreambleAbiManifest "1.0.0-beta.2"
+      [ { name := "FMX_TRAP"
+        , rhs := [.sym '(', .ident "code", .sym ')',
+                  .ident "do", .sym '{',
+                  .ident "fermix_trap_code", .sym '(', .sym '(', .ident "uint32_t", .sym ')',
+                  .sym '(', .ident "code", .sym ')', .sym ')', .sym ';',
+                  .ident "for", .sym '(', .sym ';', .sym ';', .sym ')', .sym '{', .sym '}',
+                  .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] }
+      , { name := "FMX_TRAP_MSG"
+        , rhs := [.sym '(', .ident "code", .sym ',', .ident "msg", .sym ')',
+                  .ident "do", .sym '{',
+                  .sym '(', .ident "void", .sym ')', .sym '(', .ident "msg", .sym ')', .sym ';',
+                  .ident "FMX_TRAP", .sym '(', .ident "code", .sym ')', .sym ';',
+                  .sym '}', .ident "while", .sym '(', .num "0", .sym ')'] } ]
+    let pre :=
+      "#define FMX_TRAP(code) do { fermix_trap_code((uint32_t)(code)); for (;;) {} } while (0)\n" ++
+      "#define FMX_TRAP_MSG(code, msg) do { (void)(msg); FMX_TRAP(code); } while (0)\n"
+    let cTrap := pre ++ "int f(int w, int o, int e) { if (17<=e) { FMX_TRAP(1); return 1; } return 0; }"
+    let cTrapMsg := pre ++ "int f(int w, int o, int e) { if (17<=e) { FMX_TRAP_MSG(1, \"x\"); return 1; } return 0; }"
+    let cTrapCode := pre ++ "int f(int w, int o, int e) { if (17<=e) { fermix_trap_code(1); return 1; } return 0; }"
+    crossCheckSourceAndCWithManifest m sampleCleanSubsliceFmx cTrap sampleCleanSubsliceWitness =
+      .invalid (.forbiddenTrapInCBody "f" "FMX_TRAP") ∧
+    crossCheckSourceAndCWithManifest m sampleCleanSubsliceFmx cTrapMsg sampleCleanSubsliceWitness =
+      .invalid (.forbiddenTrapInCBody "f" "FMX_TRAP_MSG") ∧
+    crossCheckSourceAndCWithManifest m sampleCleanSubsliceFmx cTrapCode sampleCleanSubsliceWitness =
+      .invalid (.forbiddenTrapInCBody "f" "fermix_trap_code") := by
+  decide
+
+end ManifestWitnesses
 
 end KernelWitnesses
 

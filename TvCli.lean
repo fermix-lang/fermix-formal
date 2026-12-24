@@ -1221,6 +1221,22 @@ def encodeCrossCheckFailure : FermixFormal.SourceCrossCheck.CrossCheckFailure �
         ("subConst", Json.num subConst),
         ("message", Json.str s!"unsigned subtraction index '{idxVar} - {subConst}' in @flatten function '{fnName}' lacks a dominating lower-bound guard ({idxVar} >= {subConst})")
       ]
+  | .preambleManifestBadSchema schema =>
+      Json.mkObj [("reason", Json.str "preambleManifestBadSchema"), ("schema", Json.str schema)]
+  | .preambleManifestBadVersion version =>
+      Json.mkObj [("reason", Json.str "preambleManifestBadVersion"), ("version", Json.num version)]
+  | .preambleManifestBadAbi abi =>
+      Json.mkObj [("reason", Json.str "preambleManifestBadAbi"), ("compilerAbi", Json.str abi)]
+  | .preambleManifestBadChecksum declared computed =>
+      Json.mkObj [
+        ("reason", Json.str "preambleManifestBadChecksum"),
+        ("declared", Json.str declared),
+        ("computed", Json.str computed)
+      ]
+  | .preambleManifestEmpty =>
+      Json.mkObj [("reason", Json.str "preambleManifestEmpty")]
+  | .preambleManifestInvalidEntry macroName =>
+      Json.mkObj [("reason", Json.str "preambleManifestInvalidEntry"), ("macro", Json.str macroName)]
 
 def encodeCrossCheckVerdict (w : FermixFormal.SourceCrossCheck.CrossCheckWitness)
     (sourcePath cOutPath : String)
@@ -2131,7 +2147,49 @@ def runCheck (path : String) : IO UInt32 := do
       IO.eprintln s!"fmx-tv error: kind 'source-cross-check' requires --source <file.fmx> --c-out <file.c>"
       return 2
 
-def runCrossCheck (witnessPath sourcePath cOutPath : String) : IO UInt32 := do
+def decodePreambleTok (j : Json) : Except String FermixFormal.SourceCrossCheck.Tok := do
+  let arr ← j.getArr?
+  match arr.toList with
+  | [kindJson, valJson] =>
+      let kind ← kindJson.getStr?
+      let val ← valJson.getStr?
+      match kind with
+      | "ident" => pure (.ident val)
+      | "num" => pure (.num val)
+      | "sym" =>
+          match val.toList with
+          | [c] => pure (.sym c)
+          | _ => throw s!"preamble manifest 'sym' token must be a single character, got '{val}'"
+      | other => throw s!"unsupported preamble manifest token kind '{other}'"
+  | [kindJson] =>
+      let kind ← kindJson.getStr?
+      match kind with
+      | "strLit" => pure .strLit
+      | "charLit" => pure .charLit
+      | "newline" => pure .newline
+      | other => throw s!"unsupported unary preamble manifest token kind '{other}'"
+  | _ => throw "preamble manifest token must be a 1- or 2-element array"
+
+def decodePreambleAbiManifest (text : String) :
+    Except String FermixFormal.SourceCrossCheck.PreambleAbiManifest := do
+  let root ← Json.parse text
+  let schema ← getStrField root "schema"
+  let version ← (← getField root "version").getNat?
+  let compilerAbi ← getStrField root "compilerAbi"
+  let checksum ← getStrField root "checksum"
+  let macrosArr ← (← getField root "macros").getArr?
+  let mut macros : List FermixFormal.SourceCrossCheck.PreambleMacroEntry := []
+  for item in macrosArr do
+    let name ← getStrField item "name"
+    let rhsArr ← (← getField item "rhs").getArr?
+    let mut rhs : List FermixFormal.SourceCrossCheck.Tok := []
+    for tokJson in rhsArr do
+      rhs := rhs ++ [← decodePreambleTok tokJson]
+    macros := macros ++ [({ name := name, rhs := rhs } : FermixFormal.SourceCrossCheck.PreambleMacroEntry)]
+  pure { schema, version, compilerAbi, checksum, macros }
+
+def runCrossCheck (witnessPath sourcePath cOutPath : String)
+    (manifestPath : Option String := none) : IO UInt32 := do
   let witnessContent ←
     try
       IO.FS.readFile witnessPath
@@ -2150,6 +2208,21 @@ def runCrossCheck (witnessPath sourcePath cOutPath : String) : IO UInt32 := do
     catch e =>
       IO.eprintln s!"fmx-tv error: failed to read C output '{cOutPath}': {e}"
       return 2
+  let manifestOpt ←
+    match manifestPath with
+    | none => pure none
+    | some mp =>
+        let mText ←
+          try
+            IO.FS.readFile mp
+          catch e =>
+            IO.eprintln s!"fmx-tv error: failed to read preamble manifest '{mp}': {e}"
+            return 2
+        match decodePreambleAbiManifest mText with
+        | .ok m => pure (some m)
+        | .error msg =>
+            IO.eprintln s!"fmx-tv error: invalid preamble manifest '{mp}': {msg}"
+            return 2
   -- 1. Validate the JSON witness itself first (for flatten-audit / borrow-slice / source-cross-check).
   let root ←
     match Json.parse witnessContent with
@@ -2184,7 +2257,10 @@ def runCrossCheck (witnessPath sourcePath cOutPath : String) : IO UInt32 := do
     | .error msg =>
         IO.eprintln s!"fmx-tv error: failed to decode cross-check witness '{witnessPath}': {msg}"
         return 2
-  let ccRes := FermixFormal.SourceCrossCheck.crossCheckSourceAndC fmxContent cContent ccWitness
+  let ccRes :=
+    match manifestOpt with
+    | some m => FermixFormal.SourceCrossCheck.crossCheckSourceAndCWithManifest m fmxContent cContent ccWitness
+    | none => FermixFormal.SourceCrossCheck.crossCheckSourceAndC fmxContent cContent ccWitness
   let verdictJson := encodeCrossCheckVerdict ccWitness sourcePath cOutPath ccRes
   IO.println verdictJson.pretty
   match ccRes with
@@ -2197,6 +2273,7 @@ structure CliOptions where
   sourcePath : Option String := none
   cOutPath : Option String := none
   witnessPath : Option String := none
+  preambleManifestPath : Option String := none
 
 def parseCliArgs (opts : CliOptions) : List String → Except String CliOptions
   | [] => .ok opts
@@ -2206,9 +2283,12 @@ def parseCliArgs (opts : CliOptions) : List String → Except String CliOptions
   | "--check" :: path :: rest => parseCliArgs { opts with witnessPath := some path } rest
   | "--source" :: path :: rest => parseCliArgs { opts with sourcePath := some path } rest
   | "--c-out" :: path :: rest => parseCliArgs { opts with cOutPath := some path } rest
+  | "--preamble-manifest" :: path :: rest =>
+      parseCliArgs { opts with preambleManifestPath := some path } rest
   | ["--check"] => .error "missing argument for --check"
   | ["--source"] => .error "missing argument for --source"
   | ["--c-out"] => .error "missing argument for --c-out"
+  | ["--preamble-manifest"] => .error "missing argument for --preamble-manifest"
   | arg :: rest =>
       if arg.startsWith "-" then
         .error s!"unknown option '{arg}'"
@@ -2224,7 +2304,8 @@ def printUsage : IO Unit := do
   IO.println "  lake exe fmx-tv --self-test                                         Run built-in positive & negative validation tests (v1 + v2 + v3 + cross-check)"
   IO.println "  lake exe fmx-tv --check <witness.json>                              Validate a fmx-tv-v1, fmx-tv-v2, or fmx-tv-v3 JSON witness file"
   IO.println "  lake exe fmx-tv <witness.json>                                      Validate a JSON witness file directly (backward-compatible)"
-  IO.println "  lake exe fmx-tv --source <file.fmx> --c-out <file.c> <witness.json> Validate witness AND cross-check raw .fmx source and emitted .c"
+  IO.println "  lake exe fmx-tv --source <file.fmx> --c-out <file.c> [--preamble-manifest <manifest.json>] <witness.json>"
+  IO.println "                                                                      Validate witness AND cross-check raw .fmx source and emitted .c"
   IO.println "  lake exe fmx-tv --help                                              Show this help message"
 
 end FermixFormal.TvCli
@@ -2246,7 +2327,7 @@ def main (args : List String) : IO UInt32 :=
         | some wPath, none, none =>
             FermixFormal.TvCli.runCheck wPath
         | some wPath, some sPath, some cPath =>
-            FermixFormal.TvCli.runCrossCheck wPath sPath cPath
+            FermixFormal.TvCli.runCrossCheck wPath sPath cPath opts.preambleManifestPath
         | some _, some _, none => do
             IO.eprintln "fmx-tv error: --source requires --c-out <file.c>"
             FermixFormal.TvCli.printUsage
