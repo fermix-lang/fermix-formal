@@ -29,10 +29,10 @@ class InventoryCountTests(unittest.TestCase):
     def test_workspace_inventory_matches_canonical_counts(self) -> None:
         inv = auditor.count_inventory(ROOT)
         self.assertEqual(inv["modules"], 42)
-        self.assertEqual(inv["theorems"], 1031)
-        self.assertEqual(inv["public_theorems"], 905)
-        self.assertEqual(inv["defs"], 890)
-        self.assertEqual(inv["print_axioms"], 875)
+        self.assertEqual(inv["theorems"], 1032)
+        self.assertEqual(inv["public_theorems"], 906)
+        self.assertEqual(inv["defs"], 892)
+        self.assertEqual(inv["print_axioms"], 876)
 
     def test_strip_lean_comments_handles_nested_blocks_and_strings(self) -> None:
         src = (
@@ -67,7 +67,7 @@ class DocsConsistencyTests(unittest.TestCase):
 
             readme = (tmp / "README.md").read_text(encoding="utf-8")
             readme = readme.replace("42 modules", "38 modules").replace(
-                "1031 theorems", "850 theorems"
+                "1032 theorems", "850 theorems"
             )
             (tmp / "README.md").write_text(readme, encoding="utf-8")
 

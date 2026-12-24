@@ -2356,10 +2356,14 @@ open FermixFormal.C23Refinement
 open FermixFormal.FCoreV2C23Bridge
 
 example (env : ExprEnv) (v : Word) : evalExprC23 true env (.const v) = .ok v := rfl
-example (width : Nat) :
-    v2MemWidthToC23Ops width = [.boundsAccess true true, .memcpyFixed width false true true] := rfl
-example (d : ResilientStructDef) :
-    (lowerResilientToC23 d).exposesOffsets = exposesInternalOffsets (resilientCallerLayout d) := rfl
+example (width : Nat) (alignedRequired boundsGuarded nonOverlapping oobTraps : Bool) :
+    v2MemWidthToC23Ops width alignedRequired boundsGuarded nonOverlapping oobTraps =
+      [.boundsAccess boundsGuarded oobTraps,
+       .memcpyFixed width alignedRequired boundsGuarded nonOverlapping] := rfl
+example (d : ResilientStructDef) (frame : StackFrameSpec) :
+    (lowerResilientToC23 d frame).exposesOffsets = exposesInternalOffsets (resilientCallerLayout d) := rfl
+example (d : ResilientStructDef) (frame : StackFrameSpec) :
+    (lowerResilientToC23 d frame).stackFrame = frame := rfl
 
 example (env : ExprEnv) (e : Expr) :
     evalExprC23 true env e = .ok (evalExpr env e) ∧
@@ -2381,6 +2385,10 @@ example (proven : Nat → Bool) (st : V2State) (stk : List Word)
     (haddr : loadAddr st.env ldOp = storeAddr st.env stOp)
     (hwidth : ldOp.width = stOp.width)
     (hFixed : isValidFixedWidth stOp.width = true)
+    (hUnalignedOk : stOp.flags.unalignedOk = true)
+    (hBounds : v2MemBoundsGuarded proven stOp.proofId stOp.flags = true)
+    (hNonOverlap : stOp.flags.overlapSafe = true)
+    (oobTraps : Bool) (hOobTraps : oobTraps = true)
     (src dst : List UInt8) (srcOff dstOff ptrAddr : Nat)
     (frames : List StackFrameSpec) :
     (∃ ts',
@@ -2388,26 +2396,35 @@ example (proven : Nat → Bool) (st : V2State) (stk : List Word)
         (lowerV2Stmt (.seq (.storeBytes stOp payload) (.loadBytes ldOp))) = some ts' ∧
       ts'.lastBytes = payload ∧
       ts'.evalStack = stk) ∧
-    evalC23MemcpyFixed src srcOff dst dstOff stOp.width ptrAddr false true true ≠ .ub ∧
-    (∀ op ∈ v2MemWidthToC23Ops stOp.width, C23StepSafe frames op) :=
+    evalC23MemcpyFixed src srcOff dst dstOff stOp.width ptrAddr
+      (!stOp.flags.unalignedOk) (v2MemBoundsGuarded proven stOp.proofId stOp.flags)
+      stOp.flags.overlapSafe ≠ .ub ∧
+    (∀ op ∈ v2MemFlagsToC23Ops proven stOp.width stOp.proofId stOp.flags oobTraps,
+      C23StepSafe frames op) :=
   v2_load_store_c23_ub_free proven st stk stOp ldOp payload
-    hstProof hlen hldProof haddr hwidth hFixed src dst srcOff dstOff ptrAddr frames
+    hstProof hlen hldProof haddr hwidth hFixed hUnalignedOk hBounds hNonOverlap
+    oobTraps hOobTraps src dst srcOff dstOff ptrAddr frames
 
-example (v1 v2 : ResilientStructDef)
-    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic) (val : Word) :
-    (lowerResilientToC23 v1).exposesOffsets = false ∧
-    lowerResilientToC23 v1 = lowerResilientToC23 v2 ∧
-    (lowerResilientToC23 v1).handleContract.layout = .opaqueVwt fmx1Magic ∧
-    c23StackFrameValid (lowerResilientToC23 v1).stackFrame ∧
-    evalC23StackRead (lowerResilientToC23 v1).stackFrame true val = .ok val ∧
-    evalC23StackRead (lowerResilientToC23 v1).stackFrame true val ≠ .ub :=
-  resilient_v2_c23_abi_safe v1 v2 hm1 hm2 val
+example (v1 v2 : ResilientStructDef) (frame : StackFrameSpec)
+    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    (hFrame : c23StackFrameValid frame) (val : Word) :
+    (lowerResilientToC23 v1 frame).exposesOffsets = false ∧
+    lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame ∧
+    (lowerResilientToC23 v1 frame).handleContract.layout = .opaqueVwt fmx1Magic ∧
+    c23StackFrameValid (lowerResilientToC23 v1 frame).stackFrame ∧
+    evalC23StackRead (lowerResilientToC23 v1 frame).stackFrame true val = .ok val ∧
+    evalC23StackRead (lowerResilientToC23 v1 frame).stackFrame true val ≠ .ub :=
+  resilient_v2_c23_abi_safe v1 v2 frame hm1 hm2 hFrame val
 
 example {w n : Nat} (feat : C23TargetFeatures)
     (f : BitVec w → BitVec w → BitVec w) (a b init : SimdVec w n)
     (hwHasAvx2 : Bool) (op : CoreArithOp) (x y : Word)
     (src dst : List UInt8) (srcOff dstOff width ptrAddr : Nat)
-    (hWidth : isValidFixedWidth width = true) :
+    (alignedRequired boundsGuarded nonOverlapping : Bool)
+    (hWidth : isValidFixedWidth width = true)
+    (hUnalignedOk : alignedRequired = false)
+    (hBounds : boundsGuarded = true)
+    (hNonOverlap : nonOverlapping = true) :
     let tier := selectVectorTier feat
     let k := tierChunkWidth tier
     let hk := tierChunkWidth_pos tier
@@ -2424,12 +2441,16 @@ example {w n : Nat} (feat : C23TargetFeatures)
     evalCapBranch hwHasAvx2 prog (a, b) = some (mapBinary f a b, b) ∧
     evalC23Arith true op x y = .ok (evalCoreBv64 op x y) ∧
     evalC23Arith true op x y ≠ .ub ∧
-    evalC23MemcpyFixed src srcOff dst dstOff width ptrAddr false true true ≠ .ub :=
-  simd_v2_c23_refines_ub_free feat f a b init hwHasAvx2 op x y src dst srcOff dstOff width ptrAddr hWidth
+    evalC23MemcpyFixed src srcOff dst dstOff width ptrAddr
+      alignedRequired boundsGuarded nonOverlapping ≠ .ub :=
+  simd_v2_c23_refines_ub_free feat f a b init hwHasAvx2 op x y src dst srcOff dstOff width ptrAddr
+    alignedRequired boundsGuarded nonOverlapping hWidth hUnalignedOk hBounds hNonOverlap
 
 example (mod : FCoreV2Module) (hMod : ModuleValid mod)
     (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2Stmt) (e : Expr)
-    (v1 v2 : ResilientStructDef) (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    (v1 v2 : ResilientStructDef) (frame : StackFrameSpec)
+    (hm1 : v1.vwtMagic = fmx1Magic) (hm2 : v2.vwtMagic = fmx1Magic)
+    (hFrame : c23StackFrameValid frame)
     {w n : Nat} (feat : C23TargetFeatures) (f : BitVec w → BitVec w → BitVec w)
     (a b init : SimdVec w n) (hwHasAvx2 : Bool)
     (wit : C23Witness) (hWit : validateC23Witness wit = .ok) :
@@ -2437,9 +2458,9 @@ example (mod : FCoreV2Module) (hMod : ModuleValid mod)
     evalTargetProg proven (liftState st stk) (lowerV2Stmt s) =
       (execV2Stmt proven st s).map (fun st' => liftState st' stk) ∧
     (evalExprC23 true st.env e = .ok (evalExpr st.env e) ∧ evalExprC23 true st.env e ≠ .ub) ∧
-    ((lowerResilientToC23 v1).exposesOffsets = false ∧
-      lowerResilientToC23 v1 = lowerResilientToC23 v2 ∧
-      c23StackFrameValid (lowerResilientToC23 v1).stackFrame) ∧
+    ((lowerResilientToC23 v1 frame).exposesOffsets = false ∧
+      lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame ∧
+      c23StackFrameValid (lowerResilientToC23 v1 frame).stackFrame) ∧
     (tierLegalForTarget feat (selectVectorTier feat) = true ∧
       evalGuardedSimdBinary feat f a b = mapBinary f a b ∧
       runSimdSteps (tierChunkWidth_pos (selectVectorTier feat)) f a b init
@@ -2453,7 +2474,7 @@ example (mod : FCoreV2Module) (hMod : ModuleValid mod)
     ("-std=c23" ∈ wit.compilerFlags ∧
       "-fwrapv" ∈ wit.compilerFlags ∧
       ∀ fn ∈ wit.functions, c23FunctionValid fn) :=
-  fcore_v2_to_c23_e2e_sound mod hMod proven st stk s e v1 v2 hm1 hm2 feat f a b init hwHasAvx2 wit hWit
+  fcore_v2_to_c23_e2e_sound mod hMod proven st stk s e v1 v2 frame hm1 hm2 hFrame feat f a b init hwHasAvx2 wit hWit
 
 example :
     let e : Expr := .binop .add (.const 0x7FFFFFFFFFFFFFFF#64) (.const 1#64)
@@ -2466,15 +2487,22 @@ example :
 example :
     let v1 : ResilientStructDef := { vwtMagic := fmx1Magic, privateFields := [⟨0, 4, 4⟩] }
     let v2 : ResilientStructDef := { vwtMagic := fmx1Magic, privateFields := [⟨0, 8, 8⟩, ⟨1, 4, 4⟩] }
+    let frame : StackFrameSpec := {
+      slot := "resilient_vwt_handle"
+      sizeBytes := 16
+      alignBytes := 8
+      initBeforeRead := true
+      escapesFrame := false
+    }
     let badLay1 := buildFrozenLayout v1.privateFields
     let badLay2 := buildFrozenLayout v2.privateFields
     exposesInternalOffsets badLay1 = true ∧
     badLay1 ≠ badLay2 ∧
-    (lowerResilientToC23 v1).exposesOffsets = false ∧
-    lowerResilientToC23 v1 = lowerResilientToC23 v2 :=
+    (lowerResilientToC23 v1 frame).exposesOffsets = false ∧
+    lowerResilientToC23 v1 frame = lowerResilientToC23 v2 frame :=
   exposing_resilient_offsets_breaks_abi_witness
 
-example :
+example (rawUnaligned signedOverflow : Nat) :
     let src : List UInt8 := [1, 2, 3, 4]
     let dst : List UInt8 := [0, 0, 0, 0]
     let badWit : C23Witness := {
@@ -2484,14 +2512,27 @@ example :
         name := "v2_add", wrapvEnabled := true,
         stackFrames := [],
         ops := [.arithWrapv "add_i64" "(a + b)" true],
-        rawUnalignedDerefCount := 0, signedOverflowUbCount := 0,
+        rawUnalignedDerefCount := rawUnaligned, signedOverflowUbCount := signedOverflow,
         uninitReadCount := 0, danglingEscapeCount := 0
       }]
     }
     evalC23MemcpyFixed src 0 dst 0 4 3 true true true = .ub ∧
     evalC23MemcpyFixed src 0 dst 0 4 3 false true true = .ok [1, 2, 3, 4] ∧
     validateC23Witness badWit = .invalid .missingWrapvFlag :=
-  unaligned_raw_deref_c23_ub_witness
+  unaligned_raw_deref_c23_ub_witness rawUnaligned signedOverflow
+
+example :
+    let unsafeFlags : MemFlags := {
+      checked := false, elidedExact := false, volatile := false,
+      unalignedOk := true, overlapSafe := false
+    }
+    let ops := v2MemFlagsToC23Ops (fun _ => false) 8 none unsafeFlags true
+    (¬ ∀ op ∈ ops, C23StepSafe [] op) ∧
+    evalC23MemcpyFixed [1, 2, 3, 4, 5, 6, 7, 8] 0 [0, 0, 0, 0, 0, 0, 0, 0] 0
+      8 0 (!unsafeFlags.unalignedOk)
+      (v2MemBoundsGuarded (fun _ => false) none unsafeFlags)
+      unsafeFlags.overlapSafe = .ub :=
+  non_safe_mem_flags_rejected_witness
 
 end SpecCheck.FCoreV2C23Bridge
 
