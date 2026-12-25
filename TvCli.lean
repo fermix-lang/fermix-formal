@@ -6,6 +6,7 @@ import FermixFormal.C23Refinement
 import FermixFormal.FlattenAudit
 import FermixFormal.BorrowSlice
 import FermixFormal.SourceCrossCheck
+import FermixFormal.AbiClassifier
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -2301,8 +2302,164 @@ def runCrossCheck (witnessPath sourcePath cOutPath : String)
   | .ok => pure 0
   | .invalid _ => pure 1
 
+
+/-! ## 6. ABI Classifier JSON Test-Vector Exporter (`--emit-abi-vectors`, `fermix#631`) -/
+
+private def encodeTargetAbi : FermixFormal.AbiClassifier.TargetAbi → String
+  | .sysvAmd64 => "sysv_amd64"
+  | .win64Msvc => "win64_msvc"
+
+private def encodeLinkageKind : FermixFormal.AbiClassifier.LinkageKind → String
+  | .externC => "extern_c"
+  | .internalStatic => "internal_static"
+
+private def encodeGprReg : FermixFormal.AbiClassifier.GprReg → String
+  | .rax => "rax"
+  | .rdi => "rdi"
+  | .rsi => "rsi"
+  | .rdx => "rdx"
+  | .rcx => "rcx"
+  | .r8  => "r8"
+  | .r9  => "r9"
+
+private def encodeXmmReg : FermixFormal.AbiClassifier.XmmReg → String
+  | .xmm0 => "xmm0"
+  | .xmm1 => "xmm1"
+  | .xmm2 => "xmm2"
+  | .xmm3 => "xmm3"
+  | .xmm4 => "xmm4"
+  | .xmm5 => "xmm5"
+  | .xmm6 => "xmm6"
+  | .xmm7 => "xmm7"
+
+private def encodeRegSlot : FermixFormal.AbiClassifier.RegSlot → String
+  | .gpr g => encodeGprReg g
+  | .xmm x => encodeXmmReg x
+
+private def encodeRetPassing : FermixFormal.AbiClassifier.RetPassing → Json
+  | .retVoid => Json.mkObj [("mode", Json.str "void")]
+  | .retInReg r => Json.mkObj [("mode", Json.str "reg"), ("reg", Json.str (encodeRegSlot r))]
+  | .retInTwoRegs r0 r1 =>
+      Json.mkObj [
+        ("mode", Json.str "two_regs"),
+        ("reg0", Json.str (encodeRegSlot r0)),
+        ("reg1", Json.str (encodeRegSlot r1))
+      ]
+  | .retSret g =>
+      Json.mkObj [("mode", Json.str "sret"), ("reg", Json.str (encodeGprReg g))]
+
+private def encodeArgPassing : FermixFormal.AbiClassifier.ArgPassing → Json
+  | .inReg r => Json.mkObj [("mode", Json.str "reg"), ("reg", Json.str (encodeRegSlot r))]
+  | .inTwoRegs r0 r1 =>
+      Json.mkObj [
+        ("mode", Json.str "two_regs"),
+        ("reg0", Json.str (encodeRegSlot r0)),
+        ("reg1", Json.str (encodeRegSlot r1))
+      ]
+  | .byValStack off sz =>
+      Json.mkObj [
+        ("mode", Json.str "by_val_stack"),
+        ("offset", Json.num off),
+        ("size", Json.num sz)
+      ]
+  | .byPtrInReg g =>
+      Json.mkObj [("mode", Json.str "by_ptr_reg"), ("reg", Json.str (encodeGprReg g))]
+  | .byPtrOnStack off =>
+      Json.mkObj [("mode", Json.str "by_ptr_stack"), ("offset", Json.num off)]
+  | .inRegAndMirrorGpr x g =>
+      Json.mkObj [
+        ("mode", Json.str "reg_and_mirror_gpr"),
+        ("xmm", Json.str (encodeXmmReg x)),
+        ("gpr", Json.str (encodeGprReg g))
+      ]
+
+private def encodeCallPlan (name : String) (plan : FermixFormal.AbiClassifier.CallPlan) : Json :=
+  let alJson : Json :=
+    match plan.sysvAlSseCount with
+    | some k => Json.num k
+    | none => Json.null
+  Json.mkObj [
+    ("name", Json.str name),
+    ("target", Json.str (encodeTargetAbi plan.target)),
+    ("linkage", Json.str (encodeLinkageKind plan.linkage)),
+    ("is_variadic", Json.bool plan.isVariadic),
+    ("ret", encodeRetPassing plan.ret),
+    ("args", Json.arr (plan.args.map encodeArgPassing).toArray),
+    ("shadow_space_bytes", Json.num plan.shadowSpaceBytes),
+    ("out_stack_bytes", Json.num plan.outStackBytes),
+    ("call_site_frame_bytes", Json.num (FermixFormal.AbiClassifier.callSiteFrameBytes plan)),
+    ("sysv_al_sse_count", alJson),
+    ("win64_needs_unwind_info", Json.bool plan.win64NeedsUnwindInfo)
+  ]
+
+def buildAbiVectorsJson : Json :=
+  let openAbi := FermixFormal.AbiClassifier.classifyCall
+  let tyI64 : FermixFormal.AbiClassifier.TypeLayout := .intScalar 8
+  let tyI32 : FermixFormal.AbiClassifier.TypeLayout := .intScalar 4
+  let tyF64 : FermixFormal.AbiClassifier.TypeLayout := .floatScalar 8
+  let tyPair := FermixFormal.AbiClassifier.tyPairVal
+  let tyWide := FermixFormal.AbiClassifier.tyWideTriple
+  let tyClosure := FermixFormal.AbiClassifier.tyFmxClosure
+  let tyBitSet := FermixFormal.AbiClassifier.tyBitSetU32
+  let tyMixIntFloat : FermixFormal.AbiClassifier.TypeLayout := .structAgg 16 8 .integer .sse
+  let tySlice : FermixFormal.AbiClassifier.TypeLayout := .sliceAgg
+  let tyArr8 : FermixFormal.AbiClassifier.TypeLayout := .arrayAgg 8 4
+  let tyArr24 : FermixFormal.AbiClassifier.TypeLayout := .arrayAgg 24 8
+  let vectors : List Json := [
+    encodeCallPlan "sysv_extern_c_sum24"
+      (openAbi .sysvAmd64 .externC false tyI64 [tyWide]),
+    encodeCallPlan "sysv_internal_c_sum24"
+      (openAbi .sysvAmd64 .internalStatic false tyI64 [tyWide]),
+    encodeCallPlan "sysv_extern_c_mk24"
+      (openAbi .sysvAmd64 .externC false tyWide [tyI64, tyI64, tyI64]),
+    encodeCallPlan "win64_extern_c_sum24"
+      (openAbi .win64Msvc .externC false tyI64 [tyWide]),
+    encodeCallPlan "win64_extern_c_mk24"
+      (openAbi .win64Msvc .externC false tyWide [tyI64, tyI64, tyI64]),
+    encodeCallPlan "sysv_extern_pairVal_id"
+      (openAbi .sysvAmd64 .externC false tyPair [tyPair]),
+    encodeCallPlan "win64_extern_pairVal_id"
+      (openAbi .win64Msvc .externC false tyPair [tyPair]),
+    encodeCallPlan "sysv_extern_closure_apply"
+      (openAbi .sysvAmd64 .externC false tyI64 [tyClosure, tyI64]),
+    encodeCallPlan "win64_extern_closure_apply"
+      (openAbi .win64Msvc .externC false tyI64 [tyClosure, tyI64]),
+    encodeCallPlan "sysv_extern_bitset_u32"
+      (openAbi .sysvAmd64 .externC false tyBitSet [tyBitSet]),
+    encodeCallPlan "win64_extern_bitset_u32"
+      (openAbi .win64Msvc .externC false tyBitSet [tyBitSet]),
+    encodeCallPlan "sysv_extern_slice_arg"
+      (openAbi .sysvAmd64 .externC false tySlice [tySlice]),
+    encodeCallPlan "win64_extern_slice_arg"
+      (openAbi .win64Msvc .externC false tySlice [tySlice]),
+    encodeCallPlan "sysv_extern_mix_int_float_16b"
+      (openAbi .sysvAmd64 .externC false tyMixIntFloat [tyMixIntFloat]),
+    encodeCallPlan "sysv_extern_variadic_printf_f64"
+      (openAbi .sysvAmd64 .externC true tyI32 [tyI64, tyF64]),
+    encodeCallPlan "win64_extern_variadic_printf_f64"
+      (openAbi .win64Msvc .externC true tyI32 [tyI64, tyF64]),
+    encodeCallPlan "sysv_extern_7_ints_stack_spill"
+      (openAbi .sysvAmd64 .externC false tyI64 [tyI64, tyI64, tyI64, tyI64, tyI64, tyI64, tyI64]),
+    encodeCallPlan "win64_extern_5_ints_stack_spill"
+      (openAbi .win64Msvc .externC false tyI64 [tyI64, tyI64, tyI64, tyI64, tyI64]),
+    encodeCallPlan "sysv_extern_array_8b_and_24b"
+      (openAbi .sysvAmd64 .externC false tyArr8 [tyArr8, tyArr24]),
+    encodeCallPlan "win64_extern_array_8b_and_24b"
+      (openAbi .win64Msvc .externC false tyArr8 [tyArr8, tyArr24])
+  ]
+  Json.mkObj [
+    ("schema", Json.str "fmx-abi-vectors-v1"),
+    ("source_module", Json.str "FermixFormal.AbiClassifier"),
+    ("vectors", Json.arr vectors.toArray)
+  ]
+
+def runEmitAbiVectors : IO UInt32 := do
+  IO.println buildAbiVectorsJson.pretty
+  pure 0
+
 structure CliOptions where
   selfTest : Bool := false
+  emitAbiVectors : Bool := false
   showHelp : Bool := false
   sourcePath : Option String := none
   cOutPath : Option String := none
@@ -2312,6 +2469,7 @@ structure CliOptions where
 def parseCliArgs (opts : CliOptions) : List String → Except String CliOptions
   | [] => .ok opts
   | "--self-test" :: rest => parseCliArgs { opts with selfTest := true } rest
+  | "--emit-abi-vectors" :: rest => parseCliArgs { opts with emitAbiVectors := true } rest
   | "--help" :: rest => parseCliArgs { opts with showHelp := true } rest
   | "-h" :: rest => parseCliArgs { opts with showHelp := true } rest
   | "--check" :: path :: rest => parseCliArgs { opts with witnessPath := some path } rest
@@ -2340,6 +2498,7 @@ def printUsage : IO Unit := do
   IO.println "  lake exe fmx-tv <witness.json>                                      Validate a JSON witness file directly (backward-compatible)"
   IO.println "  lake exe fmx-tv --source <file.fmx> --c-out <file.c> [--preamble-manifest <manifest.json>] <witness.json>"
   IO.println "                                                                      Validate witness AND cross-check raw .fmx source and emitted .c"
+  IO.println "  lake exe fmx-tv --emit-abi-vectors                                  Emit SSOT ABI 1.0 JSON test vectors (SysV AMD64 & Win64/MSVC)"
   IO.println "  lake exe fmx-tv --help                                              Show this help message"
 
 end FermixFormal.TvCli
@@ -2356,6 +2515,8 @@ def main (args : List String) : IO UInt32 :=
         pure 0
       else if opts.selfTest then
         FermixFormal.TvCli.runSelfTest
+      else if opts.emitAbiVectors then
+        FermixFormal.TvCli.runEmitAbiVectors
       else
         match opts.witnessPath, opts.sourcePath, opts.cOutPath with
         | some wPath, none, none =>
