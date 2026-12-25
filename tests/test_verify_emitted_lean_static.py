@@ -49,8 +49,34 @@ class StripAndMarkerTests(unittest.TestCase):
         self.assertNotIn("admit", stripped)
         self.assertNotIn("native_decide", stripped)
         self.assertNotIn("axiom", stripped)
+        self.assertNotIn("outer", stripped)
+        self.assertNotIn("inner", stripped)
+        self.assertNotIn("tail", stripped)
+        self.assertNotIn("-/", stripped)
         self.assertIn("theorem t", stripped)
         self.assertIn("def ok", stripped)
+
+    def test_strip_comments_handles_deep_nesting_strings_and_line_numbers(self) -> None:
+        src = (
+            "/- a\n"
+            "   /- b /- c sorry -/ d -/\n"
+            "   e -- still inside block\n"
+            "   f -/ def after_nested := 1\n"
+            'def s1 := "/- not a comment"\n'
+            'def s2 := "escaped \\" /- still string"\n'
+            'def s3 := "backslash \\\\" /- real comment -/\n'
+            "-- /- line comment does not open block\n"
+            "theorem kept : True := trivial\n"
+        )
+        stripped = verifier.strip_comments(src)
+        for leaked in ("sorry", "still inside block", "not a comment", "still string", "real comment"):
+            self.assertNotIn(leaked, stripped)
+        self.assertIn("def after_nested := 1", stripped)
+        self.assertIn("def s1 :=", stripped)
+        self.assertIn("def s2 :=", stripped)
+        self.assertIn("def s3 :=", stripped)
+        self.assertIn("theorem kept : True := trivial", stripped)
+        self.assertEqual(stripped.count("\n"), src.count("\n"))
 
 
 class VerifyFileStaticTests(unittest.TestCase):

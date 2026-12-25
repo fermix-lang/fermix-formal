@@ -138,10 +138,8 @@ jobs:
           python3 - <<'PY'
           import pathlib, re, sys
 
-          def strip_comments(s: str) -> str:
-              s = re.sub(r"/-.*?-/", "", s, flags=re.S)
-              s = re.sub(r"--[^\n]*", "", s)
-              return s
+          sys.path.insert(0, "scripts")
+          from verify_emitted_lean import strip_comments
 
           core = sorted(pathlib.Path("FermixFormal").glob("*.lean")) + [
               pathlib.Path("FermixFormalCore.lean"),
