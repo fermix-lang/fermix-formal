@@ -34,6 +34,7 @@ def main() -> int:
         ["lake", "env", "lean", audit_file],
         capture_output=True,
         text=True,
+        check=False,
     )
     output = proc.stdout + proc.stderr
     print(output, end="")

@@ -25,6 +25,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Ruff lint
+        run: uv run --with ruff==0.17.8 ruff check .
+
       - name: Refuse credentials and scratch files
         run: python3 scripts/check_no_secrets.py --tree
 

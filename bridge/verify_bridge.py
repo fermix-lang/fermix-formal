@@ -157,7 +157,7 @@ int main(void) {
 
 
 def run(cmd, cwd=ROOT) -> str:
-    res = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
+    res = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
     if res.returncode != 0:
         print(f"COMMAND FAILED: {' '.join(map(str, cmd))}", file=sys.stderr)
         print(res.stdout, file=sys.stderr)
