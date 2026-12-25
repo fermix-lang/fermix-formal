@@ -3569,3 +3569,138 @@ example :
   ring_hierarchy_dag_witness
 
 end SpecCheck.CapGraph
+
+/-! ## `FermixFormal.AbiClassifier` (`fermix#631` Phase 1 SysV AMD64 & Win64/MSVC Calling Convention Lock) -/
+
+namespace SpecCheck.AbiClassifier
+
+open FermixFormal.AbiClassifier
+open FermixFormal.NativeX86Lowering
+
+example (sz : Nat) :
+    win64AggByValueSize sz = true ↔ (sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8) :=
+  FermixFormal.AbiClassifier.win64AggByValueSize_iff sz
+
+example (isVariadic : Bool) (st : AbiState) (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hsz : sz > 16) :
+    classifyArg .sysvAmd64 .externC isVariadic st (.structAgg sz align eb0 eb1) =
+      (.byValStack st.outStackBytes (stackSlotSize sz),
+        { st with outStackBytes := st.outStackBytes + stackSlotSize sz }) :=
+  FermixFormal.AbiClassifier.sysv_externC_large_struct_is_memory isVariadic st sz align eb0 eb1 hsz
+
+example (isVariadic : Bool) (st : AbiState) (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hsz : sz > 16) :
+    (st.nextInt < 6 →
+      (classifyArg .sysvAmd64 .internalStatic isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrInReg (sysvGpr st.nextInt)) ∧
+    (¬ st.nextInt < 6 →
+      (classifyArg .sysvAmd64 .internalStatic isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrOnStack st.outStackBytes) :=
+  FermixFormal.AbiClassifier.sysv_internal_large_struct_by_ptr isVariadic st sz align eb0 eb1 hsz
+
+example (sz align : Nat) (eb0 eb1 : EightbyteClass) :
+    classifyReturn .win64Msvc (.structAgg sz align eb0 eb1) = .retSret .rcx ↔
+      ¬ (sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8) :=
+  FermixFormal.AbiClassifier.win64_struct_return_sret_iff sz align eb0 eb1
+
+example (linkage : LinkageKind) (isVariadic : Bool) (st : AbiState)
+    (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hnot : ¬ (sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8)) :
+    (st.nextSlot < 4 →
+      (classifyArg .win64Msvc linkage isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrInReg (win64Gpr st.nextSlot)) ∧
+    (¬ st.nextSlot < 4 →
+      (classifyArg .win64Msvc linkage isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrOnStack st.outStackBytes) :=
+  FermixFormal.AbiClassifier.win64_non_pow2_struct_by_ptr linkage isVariadic st sz align eb0 eb1 hnot
+
+example (target : TargetAbi) (g : GprReg) :
+    (initState target (.retSret g)).nextInt = 1 ∧
+    (initState target (.retSret g)).nextSlot = 1 :=
+  FermixFormal.AbiClassifier.sret_reserves_first_slot target g
+
+example (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall target linkage isVariadic retTy argTys
+    plan.outStackBytes % 8 = 0 ∧
+    (∀ a ∈ plan.args, ∀ off sz, argStackSpan a = some (off, sz) →
+      plan.shadowSpaceBytes ≤ off ∧ off % 8 = 0 ∧ 0 < sz ∧ off + sz ≤ plan.outStackBytes) :=
+  FermixFormal.AbiClassifier.classifyCall_stack_aligned8 target linkage isVariadic retTy argTys
+
+example (linkage : LinkageKind) (isVariadic : Bool)
+    (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall .win64Msvc linkage isVariadic retTy argTys
+    plan.shadowSpaceBytes = 32 ∧
+    32 ≤ plan.outStackBytes ∧
+    plan.win64NeedsUnwindInfo = true ∧
+    (∀ a ∈ plan.args, ∀ off sz, argStackSpan a = some (off, sz) → 32 ≤ off) :=
+  FermixFormal.AbiClassifier.win64_shadow_space_preserved linkage isVariadic retTy argTys
+
+example (linkage : LinkageKind) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall .sysvAmd64 linkage true retTy argTys
+    ∃ k, plan.sysvAlSseCount = some k ∧ k ≤ 8 ∧ k = argsXmmCount plan.args :=
+  FermixFormal.AbiClassifier.sysv_vararg_al_exact_and_bounded linkage retTy argTys
+
+example (linkage : LinkageKind) (st : AbiState) (sz : Nat) (hlt : st.nextSlot < 4) :
+    classifyArg .win64Msvc linkage true st (.floatScalar sz) =
+      (.inRegAndMirrorGpr (xmmByIdx st.nextSlot) (win64Gpr st.nextSlot),
+        { st with nextSlot := st.nextSlot + 1 }) :=
+  FermixFormal.AbiClassifier.win64_vararg_float_mirrored linkage st sz hlt
+
+example (plan : CallPlan) :
+    Aligned16 (callSiteFrameBytes plan) ∧ plan.outStackBytes ≤ callSiteFrameBytes plan :=
+  FermixFormal.AbiClassifier.callSiteFrameBytes_aligned16 plan
+
+example (linkage : LinkageKind) (isVariadic : Bool)
+    (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall .win64Msvc linkage isVariadic retTy argTys
+    Aligned16 (callSiteFrameBytes plan) ∧ 32 ≤ callSiteFrameBytes plan :=
+  FermixFormal.AbiClassifier.win64_unwind_frame_aligned16 linkage isVariadic retTy argTys
+
+example (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall target linkage isVariadic retTy argTys
+    (retSretRegs plan.ret ++ plan.args.flatMap argRegs).Nodup :=
+  FermixFormal.AbiClassifier.classifyCall_regs_nodup target linkage isVariadic retTy argTys
+
+example :
+    (classifyCall .sysvAmd64 .externC false (.intScalar 8) [tyWideTriple]).args =
+      [.byValStack 0 24] :=
+  FermixFormal.AbiClassifier.witness_sysv_externC_c_sum24
+
+example :
+    (classifyCall .sysvAmd64 .internalStatic false (.intScalar 8) [tyWideTriple]).args =
+      [.byPtrInReg .rdi] :=
+  FermixFormal.AbiClassifier.witness_sysv_internal_c_sum24
+
+example :
+    let plan := classifyCall .sysvAmd64 .externC false tyWideTriple
+      [.intScalar 8, .intScalar 8, .intScalar 8]
+    plan.ret = .retSret .rdi ∧
+    plan.args = [.inReg (.gpr .rsi), .inReg (.gpr .rdx), .inReg (.gpr .rcx)] :=
+  FermixFormal.AbiClassifier.witness_sysv_c_mk24_sret_shift
+
+example :
+    let sysv := classifyCall .sysvAmd64 .externC false tyPairVal [tyPairVal]
+    let win64 := classifyCall .win64Msvc .externC false tyPairVal [tyPairVal]
+    sysv.ret = .retInTwoRegs (.gpr .rax) (.gpr .rdx) ∧
+    sysv.args = [.inTwoRegs (.gpr .rdi) (.gpr .rsi)] ∧
+    win64.ret = .retSret .rcx ∧
+    win64.args = [.byPtrInReg .rdx] :=
+  FermixFormal.AbiClassifier.witness_pairVal_sysv_vs_win64
+
+example :
+    let sysv := classifyCall .sysvAmd64 .externC true (.intScalar 4) [.intScalar 8, .floatScalar 8]
+    let win64 := classifyCall .win64Msvc .externC true (.intScalar 4) [.intScalar 8, .floatScalar 8]
+    sysv.sysvAlSseCount = some 1 ∧
+    sysv.args = [.inReg (.gpr .rdi), .inReg (.xmm .xmm0)] ∧
+    win64.shadowSpaceBytes = 32 ∧
+    win64.args = [.inReg (.gpr .rcx), .inRegAndMirrorGpr .xmm1 .rdx] :=
+  FermixFormal.AbiClassifier.witness_variadic_printf_f64
+
+example :
+    (classifyCall .sysvAmd64 .externC false tyBitSetU32 [tyBitSetU32]).args = [.inReg (.gpr .rdi)] ∧
+    (classifyCall .win64Msvc .externC false tyBitSetU32 [tyBitSetU32]).args = [.inReg (.gpr .rcx)] :=
+  FermixFormal.AbiClassifier.witness_bitset_u32
+
+end SpecCheck.AbiClassifier

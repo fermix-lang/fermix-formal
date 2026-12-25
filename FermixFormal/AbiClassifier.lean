@@ -1,0 +1,1349 @@
+import FermixFormal.NativeX86Lowering
+
+/-!
+# `FermixFormal.AbiClassifier` — Formal ABI 1.0 Calling-Convention Classifier (SysV AMD64 & Win64)
+
+Pure-kernel, zero-axiom Lean 4 specification and executable classifier for the Fermix ABI 1.0
+calling conventions on **SysV AMD64** and **Win64 / MSVC x64** (`fermix#631`, Phase 1).
+
+Models calling-convention classification as a pure function:
+  `(TargetAbi, LinkageKind, IsVariadic, RetLayout, ArgLayouts) ↦ CallPlan`
+
+Key properties proved in this module:
+1. **SysV eightbyte class algebra** (`mergeClass_comm`, `mergeClass_assoc`, `mergeClass_idem`,
+   `mergeClass_integer_dominates_sse`): `MEMORY` absorbs, `INTEGER` dominates `SSE`.
+2. **SysV `extern "C"` >16B `MEMORY` class soundness** (`sysv_externC_large_struct_is_memory`):
+   Any `extern "C"` / `export "C"` aggregate with `size > 16` is ALWAYS passed by value on the
+   stack (`byValStack`) and NEVER by hidden pointer in a GPR (directly ruling out the `fermix#629`
+   `c_sum24(c_mk24(10, 20, 30))` native-backend calling-convention bug).
+3. **Internal static vs `extern "C"` linkage distinction** (`sysv_internal_large_struct_by_ptr`):
+   Internal static Fermix functions lower `>16B` read-only structs via hidden pointer
+   (`byPtrInReg` / `byPtrOnStack`), matching Stage-1 C23 Route A `const T * FMX_RESTRICT`.
+4. **Win64 / MSVC aggregate value-size law** (`win64AggByValueSize_iff`,
+   `win64_struct_return_sret_iff`, `win64_non_pow2_struct_by_ptr`): Aggregates are passed/returned
+   by value iff `size ∈ {1, 2, 4, 8}`; all other sizes (3, 5, 6, 7, >8B, including 16B `PairVal` /
+   `FmxClosure` and 24B `WideTriple`) require `sret` on return and hidden pointer passing for args.
+5. **Hidden `sret` slot reservation & register disjointness** (`sret_reserves_first_slot`,
+   `classifyCall_regs_nodup`): Returning via `sret` shifts the initial argument slot (`RDI` on
+   SysV, `RCX` on Win64), and no two parameter slots (nor `sret`) ever collide on the same
+   physical register.
+6. **Stack monotonicity, 8-byte alignment, and Win64 32-byte shadow space**
+   (`classifyCall_stack_aligned8`, `win64_shadow_space_preserved`): Outgoing stack slots are
+   8-byte aligned, strictly non-overlapping, and on Win64 always start at offset `≥ 32`.
+7. **Variadic ABI laws** (`sysv_vararg_al_exact_and_bounded`, `win64_vararg_float_mirrored`):
+   SysV variadic `AL` equals the exact count of `XMM` register arguments (`≤ 8`); Win64 variadic
+   float arguments in slots `0..3` are mirrored into the corresponding GPR (`RCX`/`RDX`/`R8`/`R9`).
+8. **16-byte call-site stack alignment & Win64 SEH frame alignment**
+   (`callSiteFrameBytes_aligned16`, `win64_unwind_frame_aligned16`): Connects directly to
+   `NativeX86Lowering.Aligned16` / `alignUp16`.
+-/
+
+namespace FermixFormal.AbiClassifier
+
+open FermixFormal.NativeX86Lowering (Aligned16 alignUp16 alignUp16_ge alignUp16_mod)
+
+/-! ## 1. Targets, Linkage, and Type Layout Model -/
+
+/-- Supported x86-64 ABI targets. -/
+inductive TargetAbi where
+  | sysvAmd64
+  | win64Msvc
+  deriving DecidableEq, Repr, BEq
+
+/-- Calling boundary linkage: internal static Fermix function vs C ABI (`extern "C"` / `export "C"`). -/
+inductive LinkageKind where
+  | internalStatic
+  | externC
+  deriving DecidableEq, Repr, BEq
+
+/-- SysV AMD64 eightbyte classification lattice (`MEMORY` > `INTEGER` > `SSE`). -/
+inductive EightbyteClass where
+  | integer
+  | sse
+  | memory
+  deriving DecidableEq, Repr, BEq
+
+/-- SysV AMD64 §3.2.3 eightbyte class merge operator. -/
+def mergeClass (a b : EightbyteClass) : EightbyteClass :=
+  match a, b with
+  | .memory, _ => .memory
+  | _, .memory => .memory
+  | .integer, _ => .integer
+  | _, .integer => .integer
+  | .sse, .sse => .sse
+
+theorem mergeClass_comm (a b : EightbyteClass) : mergeClass a b = mergeClass b a := by
+  cases a <;> cases b <;> rfl
+
+theorem mergeClass_assoc (a b c : EightbyteClass) :
+    mergeClass (mergeClass a b) c = mergeClass a (mergeClass b c) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+theorem mergeClass_idem (a : EightbyteClass) : mergeClass a a = a := by
+  cases a <;> rfl
+
+theorem mergeClass_memory_left (a : EightbyteClass) : mergeClass .memory a = .memory := by
+  cases a <;> rfl
+
+theorem mergeClass_memory_right (a : EightbyteClass) : mergeClass a .memory = .memory := by
+  cases a <;> rfl
+
+theorem mergeClass_integer_dominates_sse :
+    mergeClass .integer .sse = .integer ∧ mergeClass .sse .integer = .integer :=
+  ⟨rfl, rfl⟩
+
+/-- Abstract ABI type layout covering all six Fermix ABI 1.0 contract surfaces. -/
+inductive TypeLayout where
+  /-- Scalar integer, pointer, boolean, or `BitSet[E, u8/u16/u32/u64]` backing integer. -/
+  | intScalar (size : Nat)
+  /-- Scalar IEEE-754 floating point (`f32` = 4B, `f64` = 8B). -/
+  | floatScalar (size : Nat)
+  /-- Aggregate `@frozen struct`, `frozen enum`, or `FmxClosure` (`{ fn, env }`). -/
+  | structAgg (size align : Nat) (eb0 eb1 : EightbyteClass)
+  /-- Fixed-size array `[T; N]`. -/
+  | arrayAgg (size align : Nat)
+  /-- Fat slice `{ ptr, len }` (16 bytes, two integer eightbytes). -/
+  | sliceAgg
+  /-- Void return type. -/
+  | voidTy
+  deriving DecidableEq, Repr, BEq
+
+/-- General-purpose registers used in SysV AMD64 and Win64 argument/return passing. -/
+inductive GprReg where
+  | rdi
+  | rsi
+  | rdx
+  | rcx
+  | r8
+  | r9
+  | rax
+  deriving DecidableEq, Repr, BEq
+
+/-- SSE/XMM vector registers used for floating-point argument/return passing. -/
+inductive XmmReg where
+  | xmm0
+  | xmm1
+  | xmm2
+  | xmm3
+  | xmm4
+  | xmm5
+  | xmm6
+  | xmm7
+  deriving DecidableEq, Repr, BEq
+
+/-- A physical register slot (either GPR or XMM). -/
+inductive RegSlot where
+  | gpr (r : GprReg)
+  | xmm (x : XmmReg)
+  deriving DecidableEq, Repr, BEq
+
+/-- Parameter passing decision for a single argument. -/
+inductive ArgPassing where
+  /-- Passed directly in one register (GPR or XMM). -/
+  | inReg (r : RegSlot)
+  /-- Passed directly in two registers (SysV 9..16B aggregate or slice). -/
+  | inTwoRegs (r0 r1 : RegSlot)
+  /-- Passed by value on the outgoing stack at `offset` occupying `slotBytes` (multiple of 8). -/
+  | byValStack (offset slotBytes : Nat)
+  /-- Passed by hidden pointer in a GPR (Win64 non-{1,2,4,8}B agg or SysV internal >16B struct). -/
+  | byPtrInReg (r : GprReg)
+  /-- Passed by hidden pointer spilled to the outgoing stack at `offset`. -/
+  | byPtrOnStack (offset : Nat)
+  /-- Win64 variadic float in positional slot `0..3`: passed in `XMMi` and mirrored in `GPRi`. -/
+  | inRegAndMirrorGpr (x : XmmReg) (g : GprReg)
+  deriving DecidableEq, Repr, BEq
+
+/-- Return value passing decision. -/
+inductive RetPassing where
+  | retVoid
+  | retInReg (r : RegSlot)
+  | retInTwoRegs (r0 r1 : RegSlot)
+  | retSret (ptrReg : GprReg)
+  deriving DecidableEq, Repr, BEq
+
+/-- Complete calling-convention plan for a call signature. -/
+structure CallPlan where
+  target : TargetAbi
+  linkage : LinkageKind
+  isVariadic : Bool
+  ret : RetPassing
+  args : List ArgPassing
+  shadowSpaceBytes : Nat
+  outStackBytes : Nat
+  sysvAlSseCount : Option Nat
+  win64NeedsUnwindInfo : Bool
+  deriving DecidableEq, Repr, BEq
+
+/-! ## 2. Register Indexing and Size Helpers -/
+
+/-- Win64 aggregate by-value size predicate: strictly `{1, 2, 4, 8}` bytes. -/
+def win64AggByValueSize (sz : Nat) : Bool :=
+  sz == 1 || sz == 2 || sz == 4 || sz == 8
+
+theorem win64AggByValueSize_iff (sz : Nat) :
+    win64AggByValueSize sz = true ↔ sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8 := by
+  unfold win64AggByValueSize
+  simp [Bool.or_eq_true, beq_iff_eq]
+  omega
+
+/-- Round a stack slot size up to a positive multiple of 8 bytes. -/
+def stackSlotSize (sz : Nat) : Nat :=
+  if sz == 0 then 8 else ((sz + 7) / 8) * 8
+
+theorem stackSlotSize_pos (sz : Nat) : 0 < stackSlotSize sz := by
+  unfold stackSlotSize
+  split
+  · decide
+  · next h =>
+    have hne : sz ≠ 0 := by
+      intro h0
+      subst h0
+      simp at h
+    omega
+
+theorem stackSlotSize_ge (sz : Nat) : sz ≤ stackSlotSize sz := by
+  unfold stackSlotSize
+  split
+  · next h =>
+    have h0 : sz = 0 := by simpa using h
+    omega
+  · omega
+
+theorem stackSlotSize_mod8 (sz : Nat) : stackSlotSize sz % 8 = 0 := by
+  unfold stackSlotSize
+  split
+  · decide
+  · exact Nat.mul_mod_left ((sz + 7) / 8) 8
+
+/-- SysV AMD64 integer parameter register by 0-based index (`0..5`). -/
+def sysvGpr (idx : Nat) : GprReg :=
+  match idx with
+  | 0 => .rdi
+  | 1 => .rsi
+  | 2 => .rdx
+  | 3 => .rcx
+  | 4 => .r8
+  | _ => .r9
+
+/-- Win64 integer parameter register by 0-based positional slot (`0..3`). -/
+def win64Gpr (idx : Nat) : GprReg :=
+  match idx with
+  | 0 => .rcx
+  | 1 => .rdx
+  | 2 => .r8
+  | _ => .r9
+
+/-- XMM parameter register by 0-based index (`0..7` on SysV, `0..3` on Win64). -/
+def xmmByIdx (idx : Nat) : XmmReg :=
+  match idx with
+  | 0 => .xmm0
+  | 1 => .xmm1
+  | 2 => .xmm2
+  | 3 => .xmm3
+  | 4 => .xmm4
+  | 5 => .xmm5
+  | 6 => .xmm6
+  | _ => .xmm7
+
+theorem sysvGpr_injective {i j : Nat} (hi : i < 6) (hj : j < 6)
+    (heq : sysvGpr i = sysvGpr j) : i = j := by
+  match i, j with
+  | 0, 0 | 1, 1 | 2, 2 | 3, 3 | 4, 4 | 5, 5 => rfl
+  | 0, 1 | 0, 2 | 0, 3 | 0, 4 | 0, 5
+  | 1, 0 | 1, 2 | 1, 3 | 1, 4 | 1, 5
+  | 2, 0 | 2, 1 | 2, 3 | 2, 4 | 2, 5
+  | 3, 0 | 3, 1 | 3, 2 | 3, 4 | 3, 5
+  | 4, 0 | 4, 1 | 4, 2 | 4, 3 | 4, 5
+  | 5, 0 | 5, 1 | 5, 2 | 5, 3 | 5, 4 => cases heq
+  | i + 6, _ => omega
+  | _, j + 6 => omega
+
+theorem win64Gpr_injective {i j : Nat} (hi : i < 4) (hj : j < 4)
+    (heq : win64Gpr i = win64Gpr j) : i = j := by
+  match i, j with
+  | 0, 0 | 1, 1 | 2, 2 | 3, 3 => rfl
+  | 0, 1 | 0, 2 | 0, 3
+  | 1, 0 | 1, 2 | 1, 3
+  | 2, 0 | 2, 1 | 2, 3
+  | 3, 0 | 3, 1 | 3, 2 => cases heq
+  | i + 4, _ => omega
+  | _, j + 4 => omega
+
+theorem xmmByIdx_injective {i j : Nat} (hi : i < 8) (hj : j < 8)
+    (heq : xmmByIdx i = xmmByIdx j) : i = j := by
+  match i, j with
+  | 0, 0 | 1, 1 | 2, 2 | 3, 3 | 4, 4 | 5, 5 | 6, 6 | 7, 7 => rfl
+  | 0, 1 | 0, 2 | 0, 3 | 0, 4 | 0, 5 | 0, 6 | 0, 7
+  | 1, 0 | 1, 2 | 1, 3 | 1, 4 | 1, 5 | 1, 6 | 1, 7
+  | 2, 0 | 2, 1 | 2, 3 | 2, 4 | 2, 5 | 2, 6 | 2, 7
+  | 3, 0 | 3, 1 | 3, 2 | 3, 4 | 3, 5 | 3, 6 | 3, 7
+  | 4, 0 | 4, 1 | 4, 2 | 4, 3 | 4, 5 | 4, 6 | 4, 7
+  | 5, 0 | 5, 1 | 5, 2 | 5, 3 | 5, 4 | 5, 6 | 5, 7
+  | 6, 0 | 6, 1 | 6, 2 | 6, 3 | 6, 4 | 6, 5 | 6, 7
+  | 7, 0 | 7, 1 | 7, 2 | 7, 3 | 7, 4 | 7, 5 | 7, 6 => cases heq
+  | i + 8, _ => omega
+  | _, j + 8 => omega
+
+/-! ## 3. Pure Return & Parameter Classifier -/
+
+/-- Classify how a return value is passed on `target`. -/
+def classifyReturn (target : TargetAbi) (retTy : TypeLayout) : RetPassing :=
+  match target, retTy with
+  | _, .voidTy => .retVoid
+  | _, .intScalar _ => .retInReg (.gpr .rax)
+  | _, .floatScalar _ => .retInReg (.xmm .xmm0)
+  | .sysvAmd64, .sliceAgg => .retInTwoRegs (.gpr .rax) (.gpr .rdx)
+  | .win64Msvc, .sliceAgg => .retSret .rcx
+  | .sysvAmd64, .arrayAgg sz _ =>
+      if sz > 16 then .retSret .rdi
+      else if sz ≤ 8 then .retInReg (.gpr .rax)
+      else .retInTwoRegs (.gpr .rax) (.gpr .rdx)
+  | .win64Msvc, .arrayAgg sz _ =>
+      if win64AggByValueSize sz then .retInReg (.gpr .rax)
+      else .retSret .rcx
+  | .win64Msvc, .structAgg sz _ _ _ =>
+      if win64AggByValueSize sz then .retInReg (.gpr .rax)
+      else .retSret .rcx
+  | .sysvAmd64, .structAgg sz _ eb0 eb1 =>
+      if sz > 16 || eb0 == .memory || (sz > 8 && eb1 == .memory) then
+        .retSret .rdi
+      else if sz ≤ 8 then
+        .retInReg (if eb0 == .sse then .xmm .xmm0 else .gpr .rax)
+      else
+        match eb0, eb1 with
+        | .sse, .sse => .retInTwoRegs (.xmm .xmm0) (.xmm .xmm1)
+        | .sse, .integer => .retInTwoRegs (.xmm .xmm0) (.gpr .rax)
+        | .integer, .sse => .retInTwoRegs (.gpr .rax) (.xmm .xmm0)
+        | _, _ => .retInTwoRegs (.gpr .rax) (.gpr .rdx)
+
+/-- Whether a return passing mode requires a hidden `sret` pointer parameter. -/
+def RetPassing.isSret : RetPassing → Bool
+  | .retSret _ => true
+  | _ => false
+
+/-- Incremental register/stack allocation state across a parameter list. -/
+structure AbiState where
+  nextInt : Nat
+  nextSse : Nat
+  nextSlot : Nat
+  outStackBytes : Nat
+  deriving DecidableEq, Repr, BEq
+
+/-- Initial state before classifying the first explicit argument. -/
+def initState (target : TargetAbi) (ret : RetPassing) : AbiState :=
+  let sretShift := if ret.isSret then 1 else 0
+  { nextInt := sretShift
+    nextSse := 0
+    nextSlot := sretShift
+    outStackBytes := match target with
+      | .sysvAmd64 => 0
+      | .win64Msvc => 32 }
+
+/-- SysV 9..16B non-MEMORY aggregate atomic two-register (or whole-stack spill) classifier. -/
+def classifySysvTwoEightbytes (eb0 eb1 : EightbyteClass) (st : AbiState) (sz : Nat) :
+    ArgPassing × AbiState :=
+  match eb0, eb1 with
+  | .sse, .sse =>
+      if st.nextSse + 2 ≤ 8 then
+        (.inTwoRegs (.xmm (xmmByIdx st.nextSse)) (.xmm (xmmByIdx (st.nextSse + 1))),
+          { st with nextSse := st.nextSse + 2 })
+      else
+        let slotSz := stackSlotSize sz
+        (.byValStack st.outStackBytes slotSz, { st with outStackBytes := st.outStackBytes + slotSz })
+  | .sse, _ =>
+      if st.nextSse + 1 ≤ 8 && st.nextInt + 1 ≤ 6 then
+        (.inTwoRegs (.xmm (xmmByIdx st.nextSse)) (.gpr (sysvGpr st.nextInt)),
+          { st with nextInt := st.nextInt + 1, nextSse := st.nextSse + 1 })
+      else
+        let slotSz := stackSlotSize sz
+        (.byValStack st.outStackBytes slotSz, { st with outStackBytes := st.outStackBytes + slotSz })
+  | _, .sse =>
+      if st.nextInt + 1 ≤ 6 && st.nextSse + 1 ≤ 8 then
+        (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.xmm (xmmByIdx st.nextSse)),
+          { st with nextInt := st.nextInt + 1, nextSse := st.nextSse + 1 })
+      else
+        let slotSz := stackSlotSize sz
+        (.byValStack st.outStackBytes slotSz, { st with outStackBytes := st.outStackBytes + slotSz })
+  | _, _ =>
+      if st.nextInt + 2 ≤ 6 then
+        (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
+          { st with nextInt := st.nextInt + 2 })
+      else
+        let slotSz := stackSlotSize sz
+        (.byValStack st.outStackBytes slotSz, { st with outStackBytes := st.outStackBytes + slotSz })
+
+/-- Classify a single argument and advance `AbiState`. -/
+def classifyArg (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (ty : TypeLayout) : ArgPassing × AbiState :=
+  match target with
+  | .win64Msvc =>
+      match ty with
+      | .floatScalar _ =>
+          if st.nextSlot < 4 then
+            let x := xmmByIdx st.nextSlot
+            let g := win64Gpr st.nextSlot
+            let arg := if isVariadic then .inRegAndMirrorGpr x g else .inReg (.xmm x)
+            (arg, { st with nextSlot := st.nextSlot + 1 })
+          else
+            (.byValStack st.outStackBytes 8,
+              { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+      | .structAgg sz _ _ _ =>
+          if win64AggByValueSize sz then
+            if st.nextSlot < 4 then
+              (.inReg (.gpr (win64Gpr st.nextSlot)), { st with nextSlot := st.nextSlot + 1 })
+            else
+              (.byValStack st.outStackBytes 8,
+                { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+          else
+            if st.nextSlot < 4 then
+              (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })
+            else
+              (.byPtrOnStack st.outStackBytes,
+                { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+      | .arrayAgg _ _ | .sliceAgg =>
+          if st.nextSlot < 4 then
+            (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })
+          else
+            (.byPtrOnStack st.outStackBytes,
+              { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+      | .intScalar _ | .voidTy =>
+          if st.nextSlot < 4 then
+            (.inReg (.gpr (win64Gpr st.nextSlot)), { st with nextSlot := st.nextSlot + 1 })
+          else
+            (.byValStack st.outStackBytes 8,
+              { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+  | .sysvAmd64 =>
+      match ty with
+      | .floatScalar _ =>
+          if st.nextSse < 8 then
+            (.inReg (.xmm (xmmByIdx st.nextSse)), { st with nextSse := st.nextSse + 1 })
+          else
+            (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+      | .structAgg sz _ eb0 eb1 =>
+          if sz > 16 || eb0 == .memory || (sz > 8 && eb1 == .memory) then
+            match linkage with
+            | .externC =>
+                -- SysV AMD64 MEMORY class: pass >16B extern/export "C" structs by value on stack.
+                let slotSz := stackSlotSize sz
+                (.byValStack st.outStackBytes slotSz,
+                  { st with outStackBytes := st.outStackBytes + slotSz })
+            | .internalStatic =>
+                -- Fermix internal static function: pass >16B read-only structs by hidden pointer.
+                if st.nextInt < 6 then
+                  (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+                else
+                  (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+          else if sz ≤ 8 then
+            if eb0 == .sse then
+              if st.nextSse < 8 then
+                (.inReg (.xmm (xmmByIdx st.nextSse)), { st with nextSse := st.nextSse + 1 })
+              else
+                (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+            else
+              if st.nextInt < 6 then
+                (.inReg (.gpr (sysvGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
+              else
+                (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+          else
+            classifySysvTwoEightbytes eb0 eb1 st sz
+      | .arrayAgg sz _ =>
+          if sz > 16 then
+            if st.nextInt < 6 then
+              (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+            else
+              (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+          else if sz ≤ 8 then
+            if st.nextInt < 6 then
+              (.inReg (.gpr (sysvGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
+            else
+              (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+          else
+            if st.nextInt + 2 ≤ 6 then
+              (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
+                { st with nextInt := st.nextInt + 2 })
+            else
+              let slotSz := stackSlotSize sz
+              (.byValStack st.outStackBytes slotSz,
+                { st with outStackBytes := st.outStackBytes + slotSz })
+      | .sliceAgg =>
+          if st.nextInt + 2 ≤ 6 then
+            (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
+              { st with nextInt := st.nextInt + 2 })
+          else
+            (.byValStack st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
+      | .intScalar _ | .voidTy =>
+          if st.nextInt < 6 then
+            (.inReg (.gpr (sysvGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
+          else
+            (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+
+/-- Classify a list of arguments left-to-right from state `st`. -/
+def classifyArgs (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) : List TypeLayout → List ArgPassing × AbiState
+  | [] => ([], st)
+  | ty :: rest =>
+      let (a, st1) := classifyArg target linkage isVariadic st ty
+      let (as, stEnd) := classifyArgs target linkage isVariadic st1 rest
+      (a :: as, stEnd)
+
+/-- Top-level pure calling-convention classifier (`fermix#631` Phase 1 SSOT). -/
+def classifyCall (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
+    (retTy : TypeLayout) (argTys : List TypeLayout) : CallPlan :=
+  let ret := classifyReturn target retTy
+  let st0 := initState target ret
+  let (args, stEnd) := classifyArgs target linkage isVariadic st0 argTys
+  let shadow := match target with
+    | .sysvAmd64 => 0
+    | .win64Msvc => 32
+  let alCount :=
+    match target, isVariadic with
+    | .sysvAmd64, true => some stEnd.nextSse
+    | _, _ => none
+  { target := target
+    linkage := linkage
+    isVariadic := isVariadic
+    ret := ret
+    args := args
+    shadowSpaceBytes := shadow
+    outStackBytes := stEnd.outStackBytes
+    sysvAlSseCount := alCount
+    win64NeedsUnwindInfo := target == .win64Msvc }
+
+/-- Call-site outgoing stack frame size rounded up to preserve 16-byte alignment (`RSP ≡ 0 mod 16`). -/
+def callSiteFrameBytes (plan : CallPlan) : Nat :=
+  alignUp16 plan.outStackBytes
+
+/-! ## 4. Soundness Theorems -/
+
+/-- Extract the physical registers occupied by a single `ArgPassing`. -/
+def argRegs : ArgPassing → List RegSlot
+  | .inReg r => [r]
+  | .inTwoRegs r0 r1 => [r0, r1]
+  | .byPtrInReg g => [.gpr g]
+  | .inRegAndMirrorGpr x g => [.xmm x, .gpr g]
+  | .byValStack _ _ | .byPtrOnStack _ => []
+
+/-- Extract the hidden `sret` register (if any) from a `RetPassing`. -/
+def retSretRegs : RetPassing → List RegSlot
+  | .retSret g => [.gpr g]
+  | _ => []
+
+/-- Extract the stack `(offset, size)` interval (if any) of a single `ArgPassing`. -/
+def argStackSpan : ArgPassing → Option (Nat × Nat)
+  | .byValStack off sz => some (off, sz)
+  | .byPtrOnStack off => some (off, 8)
+  | _ => none
+
+/-- Count XMM register slots consumed by a single `ArgPassing`. -/
+def argXmmCount : ArgPassing → Nat
+  | .inReg (.xmm _) => 1
+  | .inTwoRegs (.xmm _) (.xmm _) => 2
+  | .inTwoRegs (.xmm _) (.gpr _) => 1
+  | .inTwoRegs (.gpr _) (.xmm _) => 1
+  | .inRegAndMirrorGpr _ _ => 1
+  | _ => 0
+
+/-- Total XMM register slots across a list of classified arguments. -/
+def argsXmmCount (args : List ArgPassing) : Nat :=
+  args.foldr (fun a acc => argXmmCount a + acc) 0
+
+/-! ### 4.1 SysV `extern "C"` >16B `MEMORY` Class vs Internal Static Distinction -/
+
+/-- **PR #629 / Issue #631 core law**: On SysV AMD64 with `extern "C"` / `export "C"` linkage,
+any `structAgg` with `size > 16` is ALWAYS passed by value on the stack (`byValStack`), never
+by hidden pointer in a GPR. -/
+theorem sysv_externC_large_struct_is_memory
+    (isVariadic : Bool) (st : AbiState) (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hsz : sz > 16) :
+    classifyArg .sysvAmd64 .externC isVariadic st (.structAgg sz align eb0 eb1) =
+      (.byValStack st.outStackBytes (stackSlotSize sz),
+        { st with outStackBytes := st.outStackBytes + stackSlotSize sz }) := by
+  unfold classifyArg
+  have hcond : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true := by
+    simp [hsz]
+  simp [hcond]
+
+/-- On SysV AMD64 with `internalStatic` linkage, a `>16B` struct is passed by hidden pointer
+(`byPtrInReg` while GPR slots `< 6`, else `byPtrOnStack`), matching Stage-1 Route A C23 lowering. -/
+theorem sysv_internal_large_struct_by_ptr
+    (isVariadic : Bool) (st : AbiState) (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hsz : sz > 16) :
+    (st.nextInt < 6 →
+      (classifyArg .sysvAmd64 .internalStatic isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrInReg (sysvGpr st.nextInt)) ∧
+    (¬ st.nextInt < 6 →
+      (classifyArg .sysvAmd64 .internalStatic isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrOnStack st.outStackBytes) := by
+  unfold classifyArg
+  have hcond : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true := by
+    simp [hsz]
+  constructor
+  · intro hlt
+    simp [hcond, hlt]
+  · intro hge
+    simp [hcond, hge]
+
+/-! ### 4.2 Win64 Aggregate Value-Size Law -/
+
+/-- On Win64/MSVC, a `structAgg` return uses `retSret .rcx` iff `size ∉ {1, 2, 4, 8}`. -/
+theorem win64_struct_return_sret_iff (sz align : Nat) (eb0 eb1 : EightbyteClass) :
+    classifyReturn .win64Msvc (.structAgg sz align eb0 eb1) = .retSret .rcx ↔
+      ¬ (sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8) := by
+  unfold classifyReturn
+  constructor
+  · intro h hval
+    have hb : win64AggByValueSize sz = true := (win64AggByValueSize_iff sz).2 hval
+    simp [hb] at h
+  · intro hnot
+    have hb : win64AggByValueSize sz = false := by
+      cases hv : win64AggByValueSize sz
+      · rfl
+      · exact False.elim (hnot ((win64AggByValueSize_iff sz).1 hv))
+    simp [hb]
+
+/-- On Win64/MSVC, any `structAgg` with `size ∉ {1, 2, 4, 8}` is passed by hidden pointer
+(`byPtrInReg` in slots `0..3`, `byPtrOnStack` thereafter). -/
+theorem win64_non_pow2_struct_by_ptr
+    (linkage : LinkageKind) (isVariadic : Bool) (st : AbiState)
+    (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hnot : ¬ (sz = 1 ∨ sz = 2 ∨ sz = 4 ∨ sz = 8)) :
+    (st.nextSlot < 4 →
+      (classifyArg .win64Msvc linkage isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrInReg (win64Gpr st.nextSlot)) ∧
+    (¬ st.nextSlot < 4 →
+      (classifyArg .win64Msvc linkage isVariadic st (.structAgg sz align eb0 eb1)).1 =
+        .byPtrOnStack st.outStackBytes) := by
+  have hb : win64AggByValueSize sz = false := by
+    cases hv : win64AggByValueSize sz
+    · rfl
+    · exact False.elim (hnot ((win64AggByValueSize_iff sz).1 hv))
+  unfold classifyArg
+  constructor
+  · intro hlt
+    simp [hb, hlt]
+  · intro hge
+    simp [hb, hge]
+
+/-! ### 4.3 `sret` Slot Reservation -/
+
+/-- Whenever `classifyReturn` produces `retSret`, `initState` reserves slot 0 (`nextInt = 1`
+and `nextSlot = 1`), shifting all explicit arguments right by one slot. -/
+theorem sret_reserves_first_slot (target : TargetAbi) (g : GprReg) :
+    (initState target (.retSret g)).nextInt = 1 ∧
+    (initState target (.retSret g)).nextSlot = 1 := by
+  simp [initState, RetPassing.isSret]
+
+/-! ### 4.4 State Monotonicity, Stack Alignment, and Win64 32B Shadow Space -/
+
+/-- Well-formedness invariant maintained across `classifyArg` steps. -/
+structure StateInv (target : TargetAbi) (st : AbiState) : Prop where
+  intLe6 : st.nextInt ≤ 6
+  sseLe8 : st.nextSse ≤ 8
+  stackMod8 : st.outStackBytes % 8 = 0
+  win64Shadow : target = .win64Msvc → 32 ≤ st.outStackBytes
+
+theorem initState_inv (target : TargetAbi) (ret : RetPassing) :
+    StateInv target (initState target ret) := by
+  cases target <;> cases ret <;> constructor <;> simp [initState, RetPassing.isSret]
+
+/-- Step invariant predicate on `(arg, st')` produced from `st`. -/
+def StepInv (target : TargetAbi) (st : AbiState) (res : ArgPassing × AbiState) : Prop :=
+  StateInv target res.2 ∧
+  st.nextInt ≤ res.2.nextInt ∧
+  st.nextSse ≤ res.2.nextSse ∧
+  st.nextSlot ≤ res.2.nextSlot ∧
+  st.outStackBytes ≤ res.2.outStackBytes ∧
+  (∀ off sz, argStackSpan res.1 = some (off, sz) →
+    off = st.outStackBytes ∧ off % 8 = 0 ∧ 0 < sz ∧ off + sz ≤ res.2.outStackBytes)
+
+private theorem stepInv_noStack {target : TargetAbi} {st : AbiState} {a : ArgPassing}
+    {ni ns nl no : Nat}
+    (hnone : argStackSpan a = none)
+    (hi : ni ≤ 6) (hs : ns ≤ 8) (hmod : no % 8 = 0)
+    (hsh : target = .win64Msvc → 32 ≤ no)
+    (hmi : st.nextInt ≤ ni) (hms : st.nextSse ≤ ns)
+    (hml : st.nextSlot ≤ nl) (hmo : st.outStackBytes ≤ no) :
+    StepInv target st (a, { nextInt := ni, nextSse := ns, nextSlot := nl, outStackBytes := no }) := by
+  refine ⟨⟨hi, hs, hmod, hsh⟩, hmi, hms, hml, hmo, ?_⟩
+  intro off sz hsp
+  rw [hnone] at hsp
+  cases hsp
+
+private theorem stepInv_withStack {target : TargetAbi} {st : AbiState} {a : ArgPassing}
+    {ni ns nl no sz : Nat}
+    (hsome : argStackSpan a = some (st.outStackBytes, sz))
+    (hpos : 0 < sz) (hszMod : sz % 8 = 0)
+    (hinv : StateInv target st)
+    (hi : ni ≤ 6) (hs : ns ≤ 8)
+    (hmi : st.nextInt ≤ ni) (hms : st.nextSse ≤ ns)
+    (hml : st.nextSlot ≤ nl)
+    (hout : no = st.outStackBytes + sz) :
+    StepInv target st (a, { nextInt := ni, nextSse := ns, nextSlot := nl, outStackBytes := no }) := by
+  obtain ⟨_, _, hmod, hsh⟩ := hinv
+  refine ⟨⟨hi, hs, by dsimp only; omega, fun ht => by dsimp only; have := hsh ht; omega⟩,
+    hmi, hms, hml, by dsimp only; omega, ?_⟩
+  intro off sz' hsp
+  dsimp only at hsp ⊢
+  rw [hsome] at hsp
+  injection hsp with hpair
+  injection hpair with hoff hsz'
+  subst hoff; subst hsz'
+  exact ⟨rfl, hmod, hpos, by omega⟩
+
+private theorem classifySysvTwoEightbytes_step_inv (eb0 eb1 : EightbyteClass)
+    (st : AbiState) (sz : Nat) (hinv : StateInv .sysvAmd64 st) :
+    StepInv .sysvAmd64 st (classifySysvTwoEightbytes eb0 eb1 st sz) := by
+  obtain ⟨hi, hs, hmod, _⟩ := hinv
+  have hpos := stackSlotSize_pos sz
+  have hsm := stackSlotSize_mod8 sz
+  cases eb0 <;> cases eb1 <;> dsimp only [classifySysvTwoEightbytes] <;> split
+  all_goals
+    try simp only [Bool.and_eq_true, decide_eq_true_eq] at *
+    first
+    | exact stepInv_noStack rfl (by omega) (by omega) hmod (fun h => by cases h)
+        (by omega) (by omega) (by omega) (by omega)
+    | exact stepInv_withStack rfl hpos hsm ⟨hi, hs, hmod, fun h => by cases h⟩
+        hi hs (by omega) (by omega) (by omega) rfl
+
+theorem classifyArg_step_inv (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (ty : TypeLayout) (hinv : StateInv target st) :
+    StepInv target st (classifyArg target linkage isVariadic st ty) := by
+  obtain ⟨hi, hs, hmod, hsh⟩ := hinv
+  cases target with
+  | win64Msvc =>
+    have hsh32 : 32 ≤ st.outStackBytes := hsh rfl
+    cases ty with
+    | floatScalar _ =>
+      by_cases hlt : st.nextSlot < 4
+      · cases isVariadic <;> dsimp only [classifyArg] <;> simp only [hlt, ↓reduceIte]
+        · exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+        · exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | structAgg sz align eb0 eb1 =>
+      by_cases hbv : win64AggByValueSize sz = true
+      · by_cases hlt : st.nextSlot < 4
+        · dsimp only [classifyArg]; simp only [hbv, hlt, ↓reduceIte]
+          exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [hbv, hlt, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      · by_cases hlt : st.nextSlot < 4
+        · dsimp only [classifyArg]; simp only [hbv, hlt, ↓reduceIte]
+          exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [hbv, hlt, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | arrayAgg _ _ | sliceAgg | intScalar _ | voidTy =>
+      by_cases hlt : st.nextSlot < 4
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+  | sysvAmd64 =>
+    cases ty with
+    | floatScalar _ =>
+      by_cases hlt : st.nextSse < 8
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | structAgg sz align eb0 eb1 =>
+      by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+      · cases linkage with
+        | externC =>
+          dsimp only [classifyArg]; simp only [hmem, ↓reduceIte]
+          exact stepInv_withStack rfl (stackSlotSize_pos sz) (stackSlotSize_mod8 sz)
+            ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        | internalStatic =>
+          by_cases hlt : st.nextInt < 6
+          · dsimp only [classifyArg]; simp only [hmem, hlt, ↓reduceIte]
+            exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [hmem, hlt, ↓reduceIte]
+            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      · by_cases hle8 : sz ≤ 8
+        · by_cases he0 : eb0 == .sse
+          · by_cases hlt : st.nextSse < 8
+            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
+              exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
+              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+          · by_cases hlt : st.nextInt < 6
+            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
+              exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
+              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        · dsimp only [classifyArg]; simp only [hmem, hle8, ↓reduceIte]
+          exact classifySysvTwoEightbytes_step_inv eb0 eb1 st sz ⟨hi, hs, hmod, hsh⟩
+    | arrayAgg sz align =>
+      by_cases hgt : sz > 16
+      · by_cases hlt : st.nextInt < 6
+        · dsimp only [classifyArg]; simp only [hgt, hlt, ↓reduceIte]
+          exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [hgt, hlt, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      · by_cases hle8 : sz ≤ 8
+        · by_cases hlt : st.nextInt < 6
+          · dsimp only [classifyArg]; simp only [hgt, hle8, hlt, ↓reduceIte]
+            exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [hgt, hle8, hlt, ↓reduceIte]
+            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        · by_cases hfit : st.nextInt + 2 ≤ 6
+          · dsimp only [classifyArg]; simp only [hgt, hle8, hfit, ↓reduceIte]
+            exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [hgt, hle8, hfit, ↓reduceIte]
+            exact stepInv_withStack rfl (stackSlotSize_pos sz) (stackSlotSize_mod8 sz)
+              ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | sliceAgg =>
+      by_cases hfit : st.nextInt + 2 ≤ 6
+      · dsimp only [classifyArg]; simp only [hfit, ↓reduceIte]
+        exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+      · dsimp only [classifyArg]; simp only [hfit, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | intScalar _ | voidTy =>
+      by_cases hlt : st.nextInt < 6
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+
+theorem classifyArgs_inv (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (tys : List TypeLayout) (hinv : StateInv target st) :
+    let (args, stEnd) := classifyArgs target linkage isVariadic st tys
+    StateInv target stEnd ∧
+    st.outStackBytes ≤ stEnd.outStackBytes ∧
+    (∀ a ∈ args, ∀ off sz, argStackSpan a = some (off, sz) →
+      st.outStackBytes ≤ off ∧ off % 8 = 0 ∧ 0 < sz ∧ off + sz ≤ stEnd.outStackBytes) := by
+  induction tys generalizing st with
+  | nil =>
+    simp [classifyArgs]
+    exact hinv
+  | cons ty rest ih =>
+    simp only [classifyArgs]
+    have hstep := classifyArg_step_inv target linkage isVariadic st ty hinv
+    rcases hca : classifyArg target linkage isVariadic st ty with ⟨a, st1⟩
+    rw [hca] at hstep
+    rcases hstep with ⟨hinv1, _, _, _, hle1, hspan1⟩
+    have hrest := ih st1 hinv1
+    rcases hcr : classifyArgs target linkage isVariadic st1 rest with ⟨as, stEnd⟩
+    rw [hcr] at hrest
+    rcases hrest with ⟨hinvEnd, hleEnd, hspanEnd⟩
+    refine ⟨hinvEnd, Nat.le_trans hle1 hleEnd, ?_⟩
+    intro x hx off sz hsp
+    simp only [List.mem_cons] at hx
+    rcases hx with rfl | hmem
+    · obtain ⟨hoff, hmod, hpos, hbound⟩ := hspan1 off sz hsp
+      exact ⟨by omega, hmod, hpos, Nat.le_trans hbound hleEnd⟩
+    · obtain ⟨hoff, hmod, hpos, hbound⟩ := hspanEnd x hmem off sz hsp
+      exact ⟨Nat.le_trans hle1 hoff, hmod, hpos, hbound⟩
+
+/-- Every stack-passed argument in any `CallPlan` is 8-byte aligned and within `outStackBytes`. -/
+theorem classifyCall_stack_aligned8 (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall target linkage isVariadic retTy argTys
+    plan.outStackBytes % 8 = 0 ∧
+    (∀ a ∈ plan.args, ∀ off sz, argStackSpan a = some (off, sz) →
+      plan.shadowSpaceBytes ≤ off ∧ off % 8 = 0 ∧ 0 < sz ∧ off + sz ≤ plan.outStackBytes) := by
+  have h0 := initState_inv target (classifyReturn target retTy)
+  have hall := classifyArgs_inv target linkage isVariadic
+    (initState target (classifyReturn target retTy)) argTys h0
+  rcases hcr : classifyArgs target linkage isVariadic
+      (initState target (classifyReturn target retTy)) argTys with ⟨args, stEnd⟩
+  rw [hcr] at hall
+  rcases hall with ⟨hinvEnd, _, hspan⟩
+  dsimp only [classifyCall]
+  rw [hcr]
+  refine ⟨hinvEnd.stackMod8, ?_⟩
+  intro a ha off sz hsp
+  have h := hspan a ha off sz hsp
+  cases target <;> simpa [initState] using h
+
+/-- **Win64 32-byte shadow space preservation**: On Win64/MSVC, `shadowSpaceBytes = 32`,
+`outStackBytes ≥ 32`, and every stack-passed argument begins at offset `≥ 32`. -/
+theorem win64_shadow_space_preserved (linkage : LinkageKind) (isVariadic : Bool)
+    (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall .win64Msvc linkage isVariadic retTy argTys
+    plan.shadowSpaceBytes = 32 ∧
+    32 ≤ plan.outStackBytes ∧
+    plan.win64NeedsUnwindInfo = true ∧
+    (∀ a ∈ plan.args, ∀ off sz, argStackSpan a = some (off, sz) → 32 ≤ off) := by
+  have hstack := classifyCall_stack_aligned8 .win64Msvc linkage isVariadic retTy argTys
+  have h0 := initState_inv .win64Msvc (classifyReturn .win64Msvc retTy)
+  have hall := classifyArgs_inv .win64Msvc linkage isVariadic
+    (initState .win64Msvc (classifyReturn .win64Msvc retTy)) argTys h0
+  rcases hcr : classifyArgs .win64Msvc linkage isVariadic
+      (initState .win64Msvc (classifyReturn .win64Msvc retTy)) argTys with ⟨args, stEnd⟩
+  rw [hcr] at hall
+  dsimp only [classifyCall] at hstack ⊢
+  rw [hcr] at hstack ⊢
+  refine ⟨rfl, hall.1.win64Shadow rfl, rfl, ?_⟩
+  intro a ha off sz hsp
+  exact (hstack.2 a ha off sz hsp).1
+
+/-! ### 4.5 Variadic ABI Laws -/
+
+private theorem classifySysvTwoEightbytes_xmm_delta (eb0 eb1 : EightbyteClass)
+    (st : AbiState) (sz : Nat) :
+    let (a, st') := classifySysvTwoEightbytes eb0 eb1 st sz
+    st'.nextSse = st.nextSse + argXmmCount a := by
+  cases eb0 <;> cases eb1 <;> dsimp only [classifySysvTwoEightbytes] <;> split <;> simp [argXmmCount]
+
+/-- Exact XMM register count tracking on SysV AMD64. -/
+theorem sysv_classifyArg_xmm_delta (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (ty : TypeLayout) :
+    let (a, st') := classifyArg .sysvAmd64 linkage isVariadic st ty
+    st'.nextSse = st.nextSse + argXmmCount a := by
+  cases ty with
+  | floatScalar _ =>
+    by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, hlt, argXmmCount]
+  | structAgg sz align eb0 eb1 =>
+    by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+    · cases linkage with
+      | externC => simp [classifyArg, hmem, argXmmCount]
+      | internalStatic =>
+        by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hmem, hlt, argXmmCount]
+    · by_cases hle8 : sz ≤ 8
+      · by_cases he0 : eb0 == .sse
+        · by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, hmem, hle8, he0, hlt, argXmmCount]
+        · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hmem, hle8, he0, hlt, argXmmCount]
+      · simp only [classifyArg, hmem, hle8, ↓reduceIte, Bool.false_eq_true]
+        exact classifySysvTwoEightbytes_xmm_delta eb0 eb1 st sz
+  | arrayAgg sz align =>
+    by_cases hgt : sz > 16
+    · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hgt, hlt, argXmmCount]
+    · by_cases hle8 : sz ≤ 8
+      · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hgt, hle8, hlt, argXmmCount]
+      · by_cases hfit : st.nextInt + 2 ≤ 6 <;> simp [classifyArg, hgt, hle8, hfit, argXmmCount]
+  | sliceAgg =>
+    by_cases hfit : st.nextInt + 2 ≤ 6 <;> simp [classifyArg, hfit, argXmmCount]
+  | intScalar _ | voidTy =>
+    by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hlt, argXmmCount]
+
+theorem sysv_classifyArgs_xmm_total (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (tys : List TypeLayout) :
+    let (args, stEnd) := classifyArgs .sysvAmd64 linkage isVariadic st tys
+    stEnd.nextSse = st.nextSse + argsXmmCount args := by
+  induction tys generalizing st with
+  | nil => simp [classifyArgs, argsXmmCount]
+  | cons ty rest ih =>
+    simp only [classifyArgs]
+    have hd := sysv_classifyArg_xmm_delta linkage isVariadic st ty
+    rcases hca : classifyArg .sysvAmd64 linkage isVariadic st ty with ⟨a, st1⟩
+    rw [hca] at hd
+    have hrest := ih st1
+    rcases hcr : classifyArgs .sysvAmd64 linkage isVariadic st1 rest with ⟨as, stEnd⟩
+    rw [hcr] at hrest
+    simp only [argsXmmCount, List.foldr_cons]
+    change stEnd.nextSse = st.nextSse + (argXmmCount a + argsXmmCount as)
+    omega
+
+/-- **SysV AMD64 variadic `AL` law**: For every SysV variadic call, `sysvAlSseCount = some k`
+where `k ≤ 8` and `k` equals the exact number of XMM registers assigned to arguments. -/
+theorem sysv_vararg_al_exact_and_bounded (linkage : LinkageKind)
+    (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall .sysvAmd64 linkage true retTy argTys
+    ∃ k, plan.sysvAlSseCount = some k ∧ k ≤ 8 ∧ k = argsXmmCount plan.args := by
+  have h0 := initState_inv .sysvAmd64 (classifyReturn .sysvAmd64 retTy)
+  have hinv := classifyArgs_inv .sysvAmd64 linkage true
+    (initState .sysvAmd64 (classifyReturn .sysvAmd64 retTy)) argTys h0
+  have htot := sysv_classifyArgs_xmm_total linkage true
+    (initState .sysvAmd64 (classifyReturn .sysvAmd64 retTy)) argTys
+  rcases hcr : classifyArgs .sysvAmd64 linkage true
+      (initState .sysvAmd64 (classifyReturn .sysvAmd64 retTy)) argTys with ⟨args, stEnd⟩
+  rw [hcr] at hinv htot
+  dsimp only [classifyCall]
+  rw [hcr]
+  refine ⟨stEnd.nextSse, rfl, hinv.1.sseLe8, ?_⟩
+  simpa [initState] using htot
+
+/-- **Win64 variadic float mirroring law**: On Win64/MSVC variadic calls, any `floatScalar`
+in positional slot `s < 4` is passed in `XMM s` AND mirrored in `win64Gpr s`. -/
+theorem win64_vararg_float_mirrored (linkage : LinkageKind) (st : AbiState) (sz : Nat)
+    (hlt : st.nextSlot < 4) :
+    classifyArg .win64Msvc linkage true st (.floatScalar sz) =
+      (.inRegAndMirrorGpr (xmmByIdx st.nextSlot) (win64Gpr st.nextSlot),
+        { st with nextSlot := st.nextSlot + 1 }) := by
+  simp [classifyArg, hlt]
+
+/-! ### 4.6 Call-Site 16-Byte Stack Alignment & Win64 SEH Frame Alignment -/
+
+/-- The rounded outgoing call-site frame size is always 16-byte aligned and covers `outStackBytes`. -/
+theorem callSiteFrameBytes_aligned16 (plan : CallPlan) :
+    Aligned16 (callSiteFrameBytes plan) ∧ plan.outStackBytes ≤ callSiteFrameBytes plan :=
+  ⟨alignUp16_mod plan.outStackBytes, alignUp16_ge plan.outStackBytes⟩
+
+/-- On Win64/MSVC, the outgoing call frame is 16-byte aligned and at least 32 bytes (shadow space). -/
+theorem win64_unwind_frame_aligned16 (linkage : LinkageKind) (isVariadic : Bool)
+    (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall .win64Msvc linkage isVariadic retTy argTys
+    Aligned16 (callSiteFrameBytes plan) ∧ 32 ≤ callSiteFrameBytes plan := by
+  have hsh := win64_shadow_space_preserved linkage isVariadic retTy argTys
+  have hal := callSiteFrameBytes_aligned16 (classifyCall .win64Msvc linkage isVariadic retTy argTys)
+  exact ⟨hal.1, Nat.le_trans hsh.2.1 hal.2⟩
+
+/-! ### 4.7 Disjointness of Assigned Physical Registers (No Collision with `sret` or Prior Args) -/
+
+/-- A register slot lies strictly within the fresh index range `[lo, hi)` of `st`. -/
+def RegInRange (target : TargetAbi) (stLo stHi : AbiState) : RegSlot → Prop
+  | .gpr g =>
+      match target with
+      | .sysvAmd64 => ∃ i, stLo.nextInt ≤ i ∧ i < stHi.nextInt ∧ i < 6 ∧ g = sysvGpr i
+      | .win64Msvc => ∃ s, stLo.nextSlot ≤ s ∧ s < stHi.nextSlot ∧ s < 4 ∧ g = win64Gpr s
+  | .xmm x =>
+      match target with
+      | .sysvAmd64 => ∃ i, stLo.nextSse ≤ i ∧ i < stHi.nextSse ∧ i < 8 ∧ x = xmmByIdx i
+      | .win64Msvc => ∃ s, stLo.nextSlot ≤ s ∧ s < stHi.nextSlot ∧ s < 4 ∧ x = xmmByIdx s
+
+theorem regInRange_disjoint (target : TargetAbi) (st0 st1 st2 : AbiState) (r : RegSlot)
+    (h1 : RegInRange target st0 st1 r) (h2 : RegInRange target st1 st2 r) : False := by
+  cases r with
+  | gpr g =>
+    cases target with
+    | sysvAmd64 =>
+      rcases h1 with ⟨i, _, hi1, hi6, hgi⟩
+      rcases h2 with ⟨j, hj1, _, hj6, hgj⟩
+      have hij := sysvGpr_injective hi6 hj6 (hgi.symm.trans hgj)
+      omega
+    | win64Msvc =>
+      rcases h1 with ⟨i, _, hi1, hi4, hgi⟩
+      rcases h2 with ⟨j, hj1, _, hj4, hgj⟩
+      have hij := win64Gpr_injective hi4 hj4 (hgi.symm.trans hgj)
+      omega
+  | xmm x =>
+    cases target with
+    | sysvAmd64 =>
+      rcases h1 with ⟨i, _, hi1, hi8, hxi⟩
+      rcases h2 with ⟨j, hj1, _, hj8, hxj⟩
+      have hij := xmmByIdx_injective hi8 hj8 (hxi.symm.trans hxj)
+      omega
+    | win64Msvc =>
+      rcases h1 with ⟨i, _, hi1, hi4, hxi⟩
+      rcases h2 with ⟨j, hj1, _, hj4, hxj⟩
+      have hij := xmmByIdx_injective (by omega) (by omega) (hxi.symm.trans hxj)
+      omega
+
+theorem regInRange_mono (target : TargetAbi) (stA stB stC stD : AbiState) (r : RegSlot)
+    (hAB_i : stA.nextInt ≤ stB.nextInt) (hAB_s : stA.nextSse ≤ stB.nextSse)
+    (hAB_l : stA.nextSlot ≤ stB.nextSlot)
+    (hCD_i : stC.nextInt ≤ stD.nextInt) (hCD_s : stC.nextSse ≤ stD.nextSse)
+    (hCD_l : stC.nextSlot ≤ stD.nextSlot)
+    (h : RegInRange target stB stC r) : RegInRange target stA stD r := by
+  cases r with
+  | gpr g =>
+    cases target with
+    | sysvAmd64 =>
+      rcases h with ⟨i, h1, h2, h3, h4⟩
+      exact ⟨i, Nat.le_trans hAB_i h1, Nat.lt_of_lt_of_le h2 hCD_i, h3, h4⟩
+    | win64Msvc =>
+      rcases h with ⟨s, h1, h2, h3, h4⟩
+      exact ⟨s, Nat.le_trans hAB_l h1, Nat.lt_of_lt_of_le h2 hCD_l, h3, h4⟩
+  | xmm x =>
+    cases target with
+    | sysvAmd64 =>
+      rcases h with ⟨i, h1, h2, h3, h4⟩
+      exact ⟨i, Nat.le_trans hAB_s h1, Nat.lt_of_lt_of_le h2 hCD_s, h3, h4⟩
+    | win64Msvc =>
+      rcases h with ⟨s, h1, h2, h3, h4⟩
+      exact ⟨s, Nat.le_trans hAB_l h1, Nat.lt_of_lt_of_le h2 hCD_l, h3, h4⟩
+
+private theorem classifySysvTwoEightbytes_regs_nodup (eb0 eb1 : EightbyteClass)
+    (st : AbiState) (sz : Nat) :
+    let (a, st') := classifySysvTwoEightbytes eb0 eb1 st sz
+    (argRegs a).Nodup ∧ ∀ r ∈ argRegs a, RegInRange .sysvAmd64 st st' r := by
+  cases eb0 <;> cases eb1 <;> simp only [classifySysvTwoEightbytes] <;> split
+  all_goals
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at *
+    simp [argRegs, RegInRange]
+    try exact ⟨by
+        intro heq
+        have := xmmByIdx_injective (by omega) (by omega) heq
+        omega,
+      ⟨st.nextSse, Nat.le_refl _, by omega, by omega, rfl⟩,
+      ⟨st.nextSse + 1, by omega, by omega, by omega, rfl⟩⟩
+    try exact ⟨by
+        intro heq
+        have := sysvGpr_injective (by omega) (by omega) heq
+        omega,
+      ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
+      ⟨st.nextInt + 1, by omega, by omega, by omega, rfl⟩⟩
+    try exact ⟨⟨st.nextSse, Nat.le_refl _, by omega, by omega, rfl⟩,
+      ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩⟩
+    try exact ⟨⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
+      ⟨st.nextSse, Nat.le_refl _, by omega, by omega, rfl⟩⟩
+
+theorem classifyArg_regs_nodup_and_in_range (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (st : AbiState) (ty : TypeLayout) :
+    let (a, st') := classifyArg target linkage isVariadic st ty
+    (argRegs a).Nodup ∧ ∀ r ∈ argRegs a, RegInRange target st st' r := by
+  cases target with
+  | win64Msvc =>
+    cases ty with
+    | floatScalar _ =>
+      by_cases hlt : st.nextSlot < 4
+      · cases isVariadic <;> simp [classifyArg, hlt, argRegs, RegInRange]
+        · exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · exact ⟨⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩,
+            ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩⟩
+      · simp [classifyArg, hlt, argRegs]
+    | structAgg sz align eb0 eb1 =>
+      by_cases hbv : win64AggByValueSize sz = true
+      · by_cases hlt : st.nextSlot < 4
+        · simp [classifyArg, hbv, hlt, argRegs, RegInRange]
+          exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, hbv, hlt, argRegs]
+      · by_cases hlt : st.nextSlot < 4
+        · simp [classifyArg, hbv, hlt, argRegs, RegInRange]
+          exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, hbv, hlt, argRegs]
+    | arrayAgg _ _ | sliceAgg | intScalar _ | voidTy =>
+      by_cases hlt : st.nextSlot < 4
+      · simp [classifyArg, hlt, argRegs, RegInRange]
+        exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+      · simp [classifyArg, hlt, argRegs]
+  | sysvAmd64 =>
+    cases ty with
+    | floatScalar _ =>
+      by_cases hlt : st.nextSse < 8
+      · simp [classifyArg, hlt, argRegs, RegInRange]
+        exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+      · simp [classifyArg, hlt, argRegs]
+    | structAgg sz align eb0 eb1 =>
+      by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+      · cases linkage with
+        | externC => simp [classifyArg, hmem, argRegs]
+        | internalStatic =>
+          by_cases hlt : st.nextInt < 6
+          · simp [classifyArg, hmem, hlt, argRegs, RegInRange]
+            exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+          · simp [classifyArg, hmem, hlt, argRegs]
+      · by_cases hle8 : sz ≤ 8
+        · by_cases he0 : eb0 == .sse
+          · by_cases hlt : st.nextSse < 8
+            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs, RegInRange]
+              exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs]
+          · by_cases hlt : st.nextInt < 6
+            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs, RegInRange]
+              exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs]
+        · simp only [classifyArg, hmem, hle8, ↓reduceIte, Bool.false_eq_true]
+          exact classifySysvTwoEightbytes_regs_nodup eb0 eb1 st sz
+    | arrayAgg sz align =>
+      by_cases hgt : sz > 16
+      · by_cases hlt : st.nextInt < 6
+        · simp [classifyArg, hgt, hlt, argRegs, RegInRange]
+          exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, hgt, hlt, argRegs]
+      · by_cases hle8 : sz ≤ 8
+        · by_cases hlt : st.nextInt < 6
+          · simp [classifyArg, hgt, hle8, hlt, argRegs, RegInRange]
+            exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+          · simp [classifyArg, hgt, hle8, hlt, argRegs]
+        · by_cases hfit : st.nextInt + 2 ≤ 6
+          · simp [classifyArg, hgt, hle8, hfit, argRegs, RegInRange]
+            exact ⟨by
+                intro heq
+                have := sysvGpr_injective (by omega) (by omega) heq
+                omega,
+              ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
+              ⟨st.nextInt + 1, by omega, by omega, by omega, rfl⟩⟩
+          · simp [classifyArg, hgt, hle8, hfit, argRegs]
+    | sliceAgg =>
+      by_cases hfit : st.nextInt + 2 ≤ 6
+      · simp [classifyArg, hfit, argRegs, RegInRange]
+        exact ⟨by
+            intro heq
+            have := sysvGpr_injective (by omega) (by omega) heq
+            omega,
+          ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
+          ⟨st.nextInt + 1, by omega, by omega, by omega, rfl⟩⟩
+      · simp [classifyArg, hfit, argRegs]
+    | intScalar _ | voidTy =>
+      by_cases hlt : st.nextInt < 6
+      · simp [classifyArg, hlt, argRegs, RegInRange]
+        exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+      · simp [classifyArg, hlt, argRegs]
+
+theorem classifyArgs_regs_nodup_and_in_range (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (st : AbiState) (tys : List TypeLayout) (hinv : StateInv target st) :
+    let (args, stEnd) := classifyArgs target linkage isVariadic st tys
+    st.nextInt ≤ stEnd.nextInt ∧
+    st.nextSse ≤ stEnd.nextSse ∧
+    st.nextSlot ≤ stEnd.nextSlot ∧
+    (args.flatMap argRegs).Nodup ∧
+    (∀ r ∈ args.flatMap argRegs, RegInRange target st stEnd r) := by
+  induction tys generalizing st with
+  | nil =>
+    simp [classifyArgs]
+  | cons ty rest ih =>
+    simp only [classifyArgs]
+    have hstep := classifyArg_step_inv target linkage isVariadic st ty hinv
+    have hreg := classifyArg_regs_nodup_and_in_range target linkage isVariadic st ty
+    rcases hca : classifyArg target linkage isVariadic st ty with ⟨a, st1⟩
+    rw [hca] at hstep hreg
+    rcases hstep with ⟨hinv1, hi1, hs1, hl1, _, _⟩
+    rcases hreg with ⟨hnodupA, hinA⟩
+    have hrest := ih st1 hinv1
+    rcases hcr : classifyArgs target linkage isVariadic st1 rest with ⟨as, stEnd⟩
+    rw [hcr] at hrest
+    rcases hrest with ⟨hi2, hs2, hl2, hnodupAs, hinAs⟩
+    refine ⟨Nat.le_trans hi1 hi2, Nat.le_trans hs1 hs2, Nat.le_trans hl1 hl2, ?_, ?_⟩
+    · simp only [List.flatMap_cons]
+      rw [List.nodup_append]
+      refine ⟨hnodupA, hnodupAs, ?_⟩
+      intro r1 hrA r2 hrAs heq
+      subst heq
+      exact regInRange_disjoint target st st1 stEnd r1 (hinA r1 hrA) (hinAs r1 hrAs)
+    · intro r hr
+      simp only [List.flatMap_cons, List.mem_append] at hr
+      rcases hr with hrA | hrAs
+      · exact regInRange_mono target st st st1 stEnd r
+          (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) hi2 hs2 hl2 (hinA r hrA)
+      · exact regInRange_mono target st st1 stEnd stEnd r
+          hi1 hs1 hl1 (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (hinAs r hrAs)
+
+/-- **Global register collision-freedom**: Across any `CallPlan`, the list of all assigned
+physical registers (`retSretRegs plan.ret ++ plan.args.flatMap argRegs`) is duplicate-free.
+In particular, no explicit parameter ever collides with the hidden `sret` pointer or with
+another parameter's register. -/
+private theorem classifyReturn_sret_reg (target : TargetAbi) (retTy : TypeLayout) (g : GprReg)
+    (h : classifyReturn target retTy = .retSret g) :
+    (target = .sysvAmd64 → g = .rdi) ∧ (target = .win64Msvc → g = .rcx) := by
+  constructor
+  · intro ht; subst ht
+    cases retTy with
+    | voidTy | intScalar _ | floatScalar _ | sliceAgg => simp [classifyReturn] at h
+    | arrayAgg sz _ =>
+      simp only [classifyReturn] at h
+      by_cases h1 : sz > 16
+      · simp [h1] at h; exact h.symm
+      · by_cases h2 : sz ≤ 8 <;> simp [h1, h2] at h
+    | structAgg sz _ eb0 eb1 =>
+      simp only [classifyReturn] at h
+      by_cases h1 : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+      · simp [h1] at h; exact h.symm
+      · by_cases h2 : sz ≤ 8
+        · simp [h1, h2] at h
+        · cases eb0 <;> cases eb1 <;> simp [h1, h2] at h
+  · intro ht; subst ht
+    cases retTy with
+    | voidTy | intScalar _ | floatScalar _ => simp [classifyReturn] at h
+    | sliceAgg => simp [classifyReturn] at h; exact h.symm
+    | arrayAgg sz _ =>
+      simp only [classifyReturn] at h
+      by_cases hb : win64AggByValueSize sz = true <;> simp [hb] at h
+      exact h.symm
+    | structAgg sz _ _ _ =>
+      simp only [classifyReturn] at h
+      by_cases hb : win64AggByValueSize sz = true <;> simp [hb] at h
+      exact h.symm
+
+theorem classifyCall_regs_nodup (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    let plan := classifyCall target linkage isVariadic retTy argTys
+    (retSretRegs plan.ret ++ plan.args.flatMap argRegs).Nodup := by
+  have h0 := initState_inv target (classifyReturn target retTy)
+  have hrest := classifyArgs_regs_nodup_and_in_range target linkage isVariadic
+    (initState target (classifyReturn target retTy)) argTys h0
+  rcases hcr : classifyArgs target linkage isVariadic
+      (initState target (classifyReturn target retTy)) argTys with ⟨args, stEnd⟩
+  rw [hcr] at hrest
+  rcases hrest with ⟨_, _, _, hnodupArgs, hinArgs⟩
+  dsimp only [classifyCall]
+  rw [hcr]
+  rw [List.nodup_append]
+  refine ⟨?_, hnodupArgs, ?_⟩
+  · cases classifyReturn target retTy <;> simp [retSretRegs]
+  · intro r1 hrSret r2 hrArgs heq
+    subst heq
+    have hrange := hinArgs r1 hrArgs
+    cases hret : classifyReturn target retTy with
+    | retVoid | retInReg _ | retInTwoRegs _ _ =>
+      simp [hret, retSretRegs] at hrSret
+    | retSret g =>
+      simp only [hret, retSretRegs, List.mem_singleton] at hrSret
+      subst hrSret
+      have hst0 : (initState target (.retSret g)).nextInt = 1 ∧
+          (initState target (.retSret g)).nextSlot = 1 :=
+        sret_reserves_first_slot target g
+      have hg := classifyReturn_sret_reg target retTy g hret
+      rw [hret] at hrange
+      cases target with
+      | sysvAmd64 =>
+        have hgrdi := hg.1 rfl
+        rcases hrange with ⟨i, hi1, _, hi6, hgi⟩
+        have h0i : sysvGpr 0 = sysvGpr i := by rw [← hgi, hgrdi]; rfl
+        have := sysvGpr_injective (by decide) hi6 h0i
+        omega
+      | win64Msvc =>
+        have hgrcx := hg.2 rfl
+        rcases hrange with ⟨s, hs1, _, hs4, hgs⟩
+        have h0s : win64Gpr 0 = win64Gpr s := by rw [← hgs, hgrcx]; rfl
+        have := win64Gpr_injective (by decide) hs4 h0s
+        omega
+
+/-! ## 5. Concrete ABI 1.0 Anchor Witnesses (Aligned with `tests/test_abi_three_way_layout.py`) -/
+
+/-- `PairVal { a: i64, b: i64 }` (16B, two integer eightbytes). -/
+def tyPairVal : TypeLayout := .structAgg 16 8 .integer .integer
+
+/-- `WideTriple { x: i64, y: i64, z: i64 }` (24B, `MEMORY` class on SysV, >8B on Win64). -/
+def tyWideTriple : TypeLayout := .structAgg 24 8 .memory .memory
+
+/-- `FmxClosure { fn, env }` (16B, two integer eightbytes). -/
+def tyFmxClosure : TypeLayout := .structAgg 16 8 .integer .integer
+
+/-- `BitSet[FlagDword, u32]` (4B backing integer). -/
+def tyBitSetU32 : TypeLayout := .intScalar 4
+
+/-- `c_sum24(w: WideTriple) -> i64` on SysV `extern "C"`: passes `WideTriple` by value on stack
+at offset 0 (`MEMORY` class, 24 bytes), catching the `fermix#629` native-backend bug. -/
+theorem witness_sysv_externC_c_sum24 :
+    (classifyCall .sysvAmd64 .externC false (.intScalar 8) [tyWideTriple]).args =
+      [.byValStack 0 24] := by
+  decide
+
+/-- `c_sum24` as an internal static Fermix function on SysV: passes `WideTriple` by hidden pointer
+in `RDI` (Route A `const T * FMX_RESTRICT`). -/
+theorem witness_sysv_internal_c_sum24 :
+    (classifyCall .sysvAmd64 .internalStatic false (.intScalar 8) [tyWideTriple]).args =
+      [.byPtrInReg .rdi] := by
+  decide
+
+/-- `c_mk24(a: i64, b: i64, c: i64) -> WideTriple` on SysV `extern "C"`: returns via `sret` in
+`RDI` and shifts the 3 integer args to `RSI`, `RDX`, `RCX`. -/
+theorem witness_sysv_c_mk24_sret_shift :
+    let plan := classifyCall .sysvAmd64 .externC false tyWideTriple
+      [.intScalar 8, .intScalar 8, .intScalar 8]
+    plan.ret = .retSret .rdi ∧
+    plan.args = [.inReg (.gpr .rsi), .inReg (.gpr .rdx), .inReg (.gpr .rcx)] := by
+  decide
+
+/-- `PairVal` (16B) on SysV vs Win64: SysV uses 2 GPRs (`RDI`/`RSI`, return `RAX`/`RDX`);
+Win64 uses hidden pointer (`RDX` after `RCX` `sret`) and `sret` (`RCX`). -/
+theorem witness_pairVal_sysv_vs_win64 :
+    let sysv := classifyCall .sysvAmd64 .externC false tyPairVal [tyPairVal]
+    let win64 := classifyCall .win64Msvc .externC false tyPairVal [tyPairVal]
+    sysv.ret = .retInTwoRegs (.gpr .rax) (.gpr .rdx) ∧
+    sysv.args = [.inTwoRegs (.gpr .rdi) (.gpr .rsi)] ∧
+    win64.ret = .retSret .rcx ∧
+    win64.args = [.byPtrInReg .rdx] := by
+  decide
+
+/-- Variadic `printf("%g\n", f64)`: SysV passes `RDI`, `XMM0` with `AL = 1`; Win64 passes `RCX`
+and mirrors `XMM1` into `RDX` with 32B shadow space. -/
+theorem witness_variadic_printf_f64 :
+    let sysv := classifyCall .sysvAmd64 .externC true (.intScalar 4) [.intScalar 8, .floatScalar 8]
+    let win64 := classifyCall .win64Msvc .externC true (.intScalar 4) [.intScalar 8, .floatScalar 8]
+    sysv.sysvAlSseCount = some 1 ∧
+    sysv.args = [.inReg (.gpr .rdi), .inReg (.xmm .xmm0)] ∧
+    win64.shadowSpaceBytes = 32 ∧
+    win64.args = [.inReg (.gpr .rcx), .inRegAndMirrorGpr .xmm1 .rdx] := by
+  decide
+
+/-- `BitSet[FlagDword, u32]` passes and returns by value in GPR0 (`RDI`/`RAX` on SysV,
+`RCX`/`RAX` on Win64). -/
+theorem witness_bitset_u32 :
+    (classifyCall .sysvAmd64 .externC false tyBitSetU32 [tyBitSetU32]).args = [.inReg (.gpr .rdi)] ∧
+    (classifyCall .win64Msvc .externC false tyBitSetU32 [tyBitSetU32]).args = [.inReg (.gpr .rcx)] := by
+  decide
+
+end FermixFormal.AbiClassifier
