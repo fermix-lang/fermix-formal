@@ -37,6 +37,7 @@ import FermixFormal.FCoreV2ControlExprAndCast
 import FermixFormal.FCoreV2TrappingAndShortCircuit
 import FermixFormal.NativeX86Lowering
 import FermixFormal.AbiClassifier
+import FermixFormal.X86IsaSubset
 import FermixFormal.Elf64Wx
 import FermixFormal.SimdPow2TailEquiv
 import FermixFormal.WheelInvariants

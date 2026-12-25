@@ -3704,3 +3704,50 @@ example :
   FermixFormal.AbiClassifier.witness_bitset_u32
 
 end SpecCheck.AbiClassifier
+
+-- =============================================================================
+-- FermixFormal.X86IsaSubset (fermix#631 Phase 2 minimal x86-64 ISA subset)
+-- =============================================================================
+
+namespace SpecCheck.X86IsaSubset
+open FermixFormal.X86IsaSubset
+
+example (ins : X64Instr) (rest : List UInt8) :
+    decodeInstr (encodeInstr ins ++ rest) = some (ins, rest) :=
+  FermixFormal.X86IsaSubset.decodeInstr_encodeInstr ins rest
+
+example {ins1 ins2 : X64Instr} (h : encodeInstr ins1 = encodeInstr ins2) :
+    ins1 = ins2 :=
+  FermixFormal.X86IsaSubset.encodeInstr_injective h
+
+example (w r x b : Bool) :
+    let byte := mkRex w r x b
+    isRex byte = true ∧ rexW byte = w ∧ rexR byte = r ∧ rexX byte = x ∧ rexB byte = b :=
+  FermixFormal.X86IsaSubset.rex_roundtrip w r x b
+
+example (s : CpuState) (r : Reg64) :
+    (stepInstr s (.xorRR r r)).regs r = 0 ∧ (stepInstr s (.xorRR r r)).zf = true :=
+  FermixFormal.X86IsaSubset.xor_self_zeroes_reg s r
+
+example (s : CpuState) (r : Reg64) :
+    let s1 := stepInstr s (.pushR r)
+    let s2 := stepInstr s1 (.popR r)
+    s2.regs .rsp = s.regs .rsp ∧ s2.regs r = s.regs r :=
+  FermixFormal.X86IsaSubset.push_pop_roundtrip s r
+
+example (s : CpuState) (n : UInt32) :
+    (stepInstr (stepInstr s (.subRspImm32 n)) (.addRspImm32 n)).regs .rsp = s.regs .rsp :=
+  FermixFormal.X86IsaSubset.sub_add_rsp_roundtrip s n
+
+example (s : CpuState) (n : UInt32)
+    (hs : (s.regs .rsp).toNat % 16 = 0) (hn : n.toNat % 16 = 0) :
+    ((stepInstr s (.subRspImm32 n)).regs .rsp).toNat % 16 = 0 :=
+  FermixFormal.X86IsaSubset.sub_rsp_preserves_align16 s n hs hn
+
+example : encodeInstr .ret = [0xC3] := FermixFormal.X86IsaSubset.enc_ret_anchor
+example : encodeInstr .ud2 = [0x0F, 0x0B] := FermixFormal.X86IsaSubset.enc_ud2_anchor
+example : encodeInstr .syscall = [0x0F, 0x05] := FermixFormal.X86IsaSubset.enc_syscall_anchor
+example : encodeInstr (.movRR .rbp .rsp) = [0x48, 0x89, 0xE5] :=
+  FermixFormal.X86IsaSubset.enc_mov_rbp_rsp_anchor
+
+end SpecCheck.X86IsaSubset
