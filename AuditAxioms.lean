@@ -1070,3 +1070,29 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.AbiClassifier.witness_pairVal_sysv_vs_win64
 #print axioms FermixFormal.AbiClassifier.witness_variadic_printf_f64
 #print axioms FermixFormal.AbiClassifier.witness_bitset_u32
+
+-- FermixFormal.X86IsaSubset (fermix#631 Phase 2 minimal x86-64 ISA subset encoder/decoder & semantics)
+#print axioms FermixFormal.X86IsaSubset.Reg64.ofBits_roundtrip
+#print axioms FermixFormal.X86IsaSubset.Reg64.low3_lt8
+#print axioms FermixFormal.X86IsaSubset.Xmm16.ofBits_roundtrip
+#print axioms FermixFormal.X86IsaSubset.CondCode.ofUInt8?_toUInt8
+#print axioms FermixFormal.X86IsaSubset.CondCode.ofUInt8?_add_0x80
+#print axioms FermixFormal.X86IsaSubset.rex_roundtrip
+#print axioms FermixFormal.X86IsaSubset.modrm_roundtrip
+#print axioms FermixFormal.X86IsaSubset.sib_roundtrip
+#print axioms FermixFormal.X86IsaSubset.decodeU32LE_encodeU32LE
+#print axioms FermixFormal.X86IsaSubset.decodeU64LE_encodeU64LE
+#print axioms FermixFormal.X86IsaSubset.decodeInstr_encodeInstr
+#print axioms FermixFormal.X86IsaSubset.encodeInstr_injective
+#print axioms FermixFormal.X86IsaSubset.xor_self_zeroes_reg
+#print axioms FermixFormal.X86IsaSubset.push_pop_roundtrip
+#print axioms FermixFormal.X86IsaSubset.sub_add_rsp_roundtrip
+#print axioms FermixFormal.X86IsaSubset.sub_rsp_preserves_align16
+#print axioms FermixFormal.X86IsaSubset.mov_rr_preserves_other_regs
+#print axioms FermixFormal.X86IsaSubset.enc_ret_anchor
+#print axioms FermixFormal.X86IsaSubset.enc_ud2_anchor
+#print axioms FermixFormal.X86IsaSubset.enc_syscall_anchor
+#print axioms FermixFormal.X86IsaSubset.enc_push_rbp_anchor
+#print axioms FermixFormal.X86IsaSubset.enc_mov_rbp_rsp_anchor
+#print axioms FermixFormal.X86IsaSubset.enc_xor_rax_rax_anchor
+#print axioms FermixFormal.X86IsaSubset.enc_addsd_xmm0_xmm1_anchor
