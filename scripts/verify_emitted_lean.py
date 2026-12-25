@@ -37,9 +37,60 @@ AXIOM_LINE = re.compile(
 
 
 def strip_comments(src: str) -> str:
-    src = re.sub(r"/-.*?-/", "", src, flags=re.DOTALL)
-    src = re.sub(r"--[^\n]*", "", src)
-    return src
+    """Strip Lean 4 `--` line comments and nested `/- ... -/` block comments.
+
+    Handles string literals (including escapes) so comment markers inside
+    strings do not open/close comments, and preserves newlines inside removed
+    block comments so callers reporting line numbers stay accurate.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    depth = 0
+    while i < n:
+        if depth > 0:
+            if src.startswith("/-", i):
+                depth += 1
+                i += 2
+                continue
+            if src.startswith("-/", i):
+                depth -= 1
+                i += 2
+                continue
+            if src[i] == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if src.startswith("--", i):
+            nl = src.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        if src.startswith("/-", i):
+            depth = 1
+            i += 2
+            continue
+        if src[i] == '"':
+            out.append('""')
+            i += 1
+            while i < n:
+                ch = src[i]
+                if ch == "\\":
+                    if i + 1 < n and src[i + 1] == "\n":
+                        out.append("\n")
+                    i += 2
+                    continue
+                if ch == "\n":
+                    out.append("\n")
+                    i += 1
+                    continue
+                if ch == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        out.append(src[i])
+        i += 1
+    return "".join(out)
 
 
 def verify_file(path: Path) -> int:
