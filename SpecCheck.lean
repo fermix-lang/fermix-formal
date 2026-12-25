@@ -3751,3 +3751,71 @@ example : encodeInstr (.movRR .rbp .rsp) = [0x48, 0x89, 0xE5] :=
   FermixFormal.X86IsaSubset.enc_mov_rbp_rsp_anchor
 
 end SpecCheck.X86IsaSubset
+
+-- =============================================================================
+-- FermixFormal.VlaSimd (fermix#639 ADR-16 VLA SIMD active-lane bounds & equiv)
+-- =============================================================================
+
+namespace SpecCheck.VlaSimd
+open FermixFormal.VlaSimd
+
+example (vlenMax rem : Nat) : vsetvl vlenMax rem = min vlenMax rem := rfl
+
+example (vlenMax : Nat) : vsetvl vlenMax 0 = 0 :=
+  FermixFormal.VlaSimd.vsetvl_zero_right vlenMax
+
+example {vlenMax rem : Nat} (hv : 0 < vlenMax) (hr : 0 < rem) :
+    1 ≤ vsetvl vlenMax rem ∧ vsetvl vlenMax rem ≤ rem :=
+  FermixFormal.VlaSimd.vsetvl_active_lane_bound hv hr
+
+example {vlenMax n off rem i : Nat}
+    (hslice : off + rem ≤ n) (hi : i < vsetvl vlenMax rem) :
+    off + i < n :=
+  FermixFormal.VlaSimd.vsetvl_active_lane_in_bounds hslice hi
+
+example {vlenMax n off rem : Nat}
+    (hv : 0 < vlenMax) (hslice : off + rem ≤ n) :
+    (rem = 0 → vsetvl vlenMax rem = 0) ∧
+    (0 < rem →
+      1 ≤ vsetvl vlenMax rem ∧
+      vsetvl vlenMax rem ≤ rem ∧
+      (∀ i, i < vsetvl vlenMax rem → off + i < n) ∧
+      (off + vsetvl vlenMax rem) + (rem - vsetvl vlenMax rem) ≤ n) :=
+  FermixFormal.VlaSimd.vsetvl_zero_tail_invariant hv hslice
+
+example {α β : Type} (vlenMax : Nat) (hv : 0 < vlenMax) (f : α → β) (xs : List α) :
+    vlaMapLoop vlenMax hv f xs = xs.map f :=
+  FermixFormal.VlaSimd.vlaMapLoop_eq_scalar vlenMax hv f xs
+
+example {α β : Type} (w1 w2 : Nat) (hw1 : 0 < w1) (hw2 : 0 < w2)
+    (f : α → β) (xs : List α) :
+    vlaMapLoop w1 hw1 f xs = vlaMapLoop w2 hw2 f xs :=
+  FermixFormal.VlaSimd.vlaMapLoop_width_independent w1 w2 hw1 hw2 f xs
+
+example {α β γ : Type} (vlenMax : Nat) (hv : 0 < vlenMax)
+    (f : α → β → γ) (xs : List α) (ys : List β) :
+    vlaZipWithLoop vlenMax hv f xs ys = List.zipWith f xs ys :=
+  FermixFormal.VlaSimd.vlaZipWithLoop_eq_scalar vlenMax hv f xs ys
+
+example {α β : Type} (vlenMax : Nat) (hv : 0 < vlenMax)
+    (f : β → α → β) (acc : β) (xs : List α) :
+    vlaFoldLoop vlenMax hv f acc xs = xs.foldl f acc :=
+  FermixFormal.VlaSimd.vlaFoldLoop_eq_scalar vlenMax hv f acc xs
+
+example {α β : Type} (vlenMax : Nat) (hv : 0 < vlenMax)
+    (f : α → β) (xs : List α) (off rem : Nat) (hslice : off + rem ≤ xs.length) :
+    vlaSliceMap vlenMax hv f xs off rem hslice = ((xs.drop off).take rem).map f :=
+  FermixFormal.VlaSimd.vlaSliceMap_eq_scalar vlenMax hv f xs off rem hslice
+
+example :
+    let xs : List (BitVec 32) := [1, 2, 3, 4, 5, 6, 7].map (BitVec.ofNat 32)
+    let f : BitVec 32 → BitVec 32 := fun x => x * 3 + 1
+    let expected := xs.map f
+    vlaMapExec 1 f 7 xs = expected ∧
+    vlaMapExec 3 f 7 xs = expected ∧
+    vlaMapExec 4 f 7 xs = expected ∧
+    vlaMapExec 8 f 7 xs = expected ∧
+    vlaMapExec 16 f 7 xs = expected :=
+  FermixFormal.VlaSimd.vla_map_width_equiv_witness
+
+end SpecCheck.VlaSimd

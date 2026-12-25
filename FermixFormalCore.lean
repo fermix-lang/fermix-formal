@@ -40,6 +40,7 @@ import FermixFormal.AbiClassifier
 import FermixFormal.X86IsaSubset
 import FermixFormal.Elf64Wx
 import FermixFormal.SimdPow2TailEquiv
+import FermixFormal.VlaSimd
 import FermixFormal.WheelInvariants
 import FermixFormal.DagArena
 import FermixFormal.Basic
