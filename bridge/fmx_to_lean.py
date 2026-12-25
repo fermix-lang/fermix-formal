@@ -24,7 +24,7 @@ def strip_comments(src: str) -> str:
 
 def parse_enums(src: str):
     enums = []
-    for m in re.finditer(r"pub\s+enum\s+(\w+)\s*\{([^}]*)\}", src, re.S):
+    for m in re.finditer(r"pub\s+enum\s+(\w+)\s*\{([^}]*)\}", src, re.DOTALL):
         name = m.group(1)
         variants = [v.strip() for v in m.group(2).split(",") if v.strip()]
         enums.append((name, variants))
@@ -33,7 +33,7 @@ def parse_enums(src: str):
 
 def parse_structs(src: str):
     structs = []
-    for m in re.finditer(r"pub\s+frozen\s+struct\s+(\w+)\s*\{([^}]*)\}", src, re.S):
+    for m in re.finditer(r"pub\s+frozen\s+struct\s+(\w+)\s*\{([^}]*)\}", src, re.DOTALL):
         name = m.group(1)
         fields = []
         for line in m.group(2).split(","):
@@ -64,7 +64,7 @@ def parse_functions(src: str):
         r"(?:@no_recursion\s+)?"
         r'export\s+"C"\s+fn\s+(\w+)\s*\(([^)]*)\)\s*->\s*(\w+)'
         r"(?:\s+where\s+[^{]*)?\s*\{",
-        re.S,
+        re.DOTALL,
     )
     for m in pattern.finditer(src):
         name = m.group(1)
@@ -144,7 +144,7 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
     stmt = stmts[0]
     rest = stmts[1:]
 
-    m = re.match(r"^return\s+(.+)$", stmt, re.S)
+    m = re.match(r"^return\s+(.+)$", stmt, re.DOTALL)
     if m:
         return pad + fmx_expr_to_lean(m.group(1))
 
@@ -156,7 +156,7 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
             + translate_block_to_lean(rest, indent)
         )
 
-    m = re.match(r"^(?:var|let)\s+(\w+)\s*:\s*([^=]+?)\s*=\s*(.+)$", stmt, re.S)
+    m = re.match(r"^(?:var|let)\s+(\w+)\s*:\s*([^=]+?)\s*=\s*(.+)$", stmt, re.DOTALL)
     if m:
         vname, vtype, rhs = m.group(1), m.group(2).strip(), m.group(3).strip()
         if rest:
@@ -165,7 +165,7 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
                 + re.escape(vname)
                 + r"\s*\)\s*\{(.*)\}$",
                 rest[0],
-                re.S,
+                re.DOTALL,
             )
             if cm:
                 op, a, b, fail_body = cm.group(1), cm.group(2), cm.group(3), cm.group(4)
@@ -182,7 +182,7 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
             + translate_block_to_lean(rest, indent)
         )
 
-    m = re.match(r"^(\w+)\.(\w+)\s*=\s*(.+)$", stmt, re.S)
+    m = re.match(r"^(\w+)\.(\w+)\s*=\s*(.+)$", stmt, re.DOTALL)
     if m:
         vname, field, rhs = m.group(1), m.group(2), m.group(3).strip()
         return (
@@ -190,18 +190,18 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
             + translate_block_to_lean(rest, indent)
         )
 
-    m = re.match(r"^if\s+([^{]+?)\s*\{(.*)\}$", stmt, re.S)
+    m = re.match(r"^if\s+([^{]+?)\s*\{(.*)\}$", stmt, re.DOTALL)
     if m:
         cond, tbody = m.group(1).strip(), m.group(2).strip()
         t_code = translate_block_to_lean(split_top_stmts(tbody), indent + 2)
         e_code = translate_block_to_lean(rest, indent + 2)
         return f"{pad}if {fmx_expr_to_lean(cond)} then\n{t_code}\n{pad}else\n{e_code}"
 
-    m = re.match(r"^match\s+([^{]+?)\s*\{(.*)\}$", stmt, re.S)
+    m = re.match(r"^match\s+([^{]+?)\s*\{(.*)\}$", stmt, re.DOTALL)
     if m:
         scrut, arms_raw = m.group(1).strip(), m.group(2).strip()
         lines = [f"{pad}match {fmx_expr_to_lean(scrut)} with"]
-        for am in re.finditer(r"([\w.]+)\s*=>\s*\{([^}]*)\}", arms_raw, re.S):
+        for am in re.finditer(r"([\w.]+)\s*=>\s*\{([^}]*)\}", arms_raw, re.DOTALL):
             pat, abody = am.group(1).strip(), am.group(2).strip()
             a_stmts = split_top_stmts(abody)
             acode = (

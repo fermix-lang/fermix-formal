@@ -1,0 +1,12 @@
+[project]
+name = "fermix-formal-harness"
+version = "0.1.0"
+description = "Lean 4 formal verification, bridge, and governance harness for Fermix"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+# Uses Ruff's default rule set (matches `ruff check .` with zero unapproved suppressions).

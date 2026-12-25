@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
-import verify_ssot as ssot  # noqa: E402  # type: ignore[import-not-found]
+import verify_ssot as ssot  # type: ignore[import-not-found]
 
 VALID_SHA1 = "a" * 40
 VALID_SHA256 = "0123456789abcdef" * 4

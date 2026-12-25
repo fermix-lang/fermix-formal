@@ -37,7 +37,7 @@ AXIOM_LINE = re.compile(
 
 
 def strip_comments(src: str) -> str:
-    src = re.sub(r"/-.*?-/", "", src, flags=re.S)
+    src = re.sub(r"/-.*?-/", "", src, flags=re.DOTALL)
     src = re.sub(r"--[^\n]*", "", src)
     return src
 
@@ -65,7 +65,7 @@ def verify_file(path: Path) -> int:
         return 1
 
     code = strip_comments(raw)
-    if re.search(r"^\s*(?:public\s+)?import\b", code, re.M):
+    if re.search(r"^\s*(?:public\s+)?import\b", code, re.MULTILINE):
         print(f"ERROR: emitted obligation {path} must not contain `import` statements", file=sys.stderr)
         return 1
 
@@ -74,7 +74,7 @@ def verify_file(path: Path) -> int:
             print(f"ERROR: forbidden `{kw}` in {path}", file=sys.stderr)
             return 1
 
-    if re.search(r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*axiom\b", code, re.M):
+    if re.search(r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*axiom\b", code, re.MULTILINE):
         print(f"ERROR: custom `axiom` declaration forbidden in {path}", file=sys.stderr)
         return 1
 
@@ -82,6 +82,7 @@ def verify_file(path: Path) -> int:
         ["lean", "-D", "warningAsError=true", str(path)],
         capture_output=True,
         text=True,
+        check=False,
     )
     output = proc.stdout + proc.stderr
     if output:
