@@ -3467,3 +3467,105 @@ example :
   unsigned_shr_overshift_top_witness
 
 end SpecCheck.UnsignedShrInterval
+
+/-! ## `FermixFormal.CapGraph` (`Quiver.Monotone` / `Quiver.StrictMono` Capability DAGs, `mathlib4#44885`) -/
+
+namespace SpecCheck.CapGraph
+
+open FermixFormal.CapAttenuation
+open FermixFormal.CapGraph
+
+universe u v w
+
+example {V : Type u} [Quiver.{u, v} V] {α : Type w} {le lt : α → α → Prop} {f : V → α}
+    (h_le_of_lt : ∀ {x y : α}, lt x y → le x y)
+    (hf : StrictMono lt f) : Monotone le f :=
+  StrictMono.monotone h_le_of_lt hf
+
+example {V : Type u} [Quiver.{u, v} V] {α : Type w} {le : α → α → Prop} {f : V → α}
+    (h_refl : ∀ x : α, le x x)
+    (h_trans : ∀ {x y z : α}, le x y → le y z → le x z)
+    (hf : Monotone le f) {a b : V} (p : Path a b) :
+    le (f a) (f b) :=
+  Monotone.le_of_path h_refl h_trans hf p
+
+example {V : Type u} [Quiver.{u, v} V] {α : Type w} {le lt : α → α → Prop} {f : V → α}
+    (h_refl : ∀ x : α, le x x)
+    (h_trans : ∀ {x y z : α}, le x y → le y z → le x z)
+    (h_le_of_lt : ∀ {x y : α}, lt x y → le x y)
+    (h_lt_of_le_of_lt : ∀ {x y z : α}, le x y → lt y z → lt x z)
+    (hf : StrictMono lt f) {a b : V} (p : Path a b) (hp : 0 < p.length) :
+    lt (f a) (f b) :=
+  StrictMono.lt_of_path h_refl h_trans h_le_of_lt h_lt_of_le_of_lt hf p hp
+
+example {V : Type u} [Quiver.{u, v} V] {α : Type w} {le lt : α → α → Prop} {f : V → α}
+    (h_refl : ∀ x : α, le x x)
+    (h_trans : ∀ {x y z : α}, le x y → le y z → le x z)
+    (h_le_of_lt : ∀ {x y : α}, lt x y → le x y)
+    (h_lt_of_le_of_lt : ∀ {x y z : α}, le x y → lt y z → lt x z)
+    (h_irrefl : ∀ x : α, ¬ lt x x)
+    (hf : StrictMono lt f) {a : V} (p : Path a a) :
+    p = .nil :=
+  StrictMono.path_eq_nil h_refl h_trans h_le_of_lt h_lt_of_le_of_lt h_irrefl hf p
+
+example {V : Type u} [Quiver.{u, v} V] {α : Type w} {le : α → α → Prop} {f : V → α}
+    (h_refl : ∀ x : α, le x x)
+    (h_trans : ∀ {x y z : α}, le x y → le y z → le x z)
+    (hf : Monotone le f) {a b : V} (h : Reachable a b) :
+    le (f a) (f b) :=
+  Monotone.le_of_reachable h_refl h_trans hf h
+
+example {V : Type u} [Quiver.{u, v} V] {α : Type w} {le lt : α → α → Prop} {f : V → α}
+    (h_refl : ∀ x : α, le x x)
+    (h_trans : ∀ {x y z : α}, le x y → le y z → le x z)
+    (h_le_of_lt : ∀ {x y : α}, lt x y → le x y)
+    (h_lt_of_le_of_lt : ∀ {x y z : α}, le x y → lt y z → lt x z)
+    (h_irrefl : ∀ x : α, ¬ lt x x)
+    (hf : StrictMono lt f) {a b : V}
+    (hab : Reachable a b) (hba : Reachable b a) :
+    a = b :=
+  StrictMono.antisymm_reachable h_refl h_trans h_le_of_lt h_lt_of_le_of_lt h_irrefl hf hab hba
+
+example {V : Type u} [Quiver V] (cap : V → Cap)
+    (h_mono : ∀ {a b : V}, (a ⟶ b) → Cap.le (cap b) (cap a))
+    {a b : V} (h : Reachable a b) :
+    Cap.le (cap b) (cap a) :=
+  cap_le_of_reachable cap h_mono h
+
+example {V : Type u} [Quiver V] (cap : V → Cap)
+    (h_strict : ∀ {a b : V}, (a ⟶ b) → capLt (cap b) (cap a))
+    {a : V} (p : Path a a) :
+    p = .nil :=
+  strict_attenuation_path_eq_nil cap h_strict p
+
+example {V : Type u} [Quiver V] (cap : V → Cap)
+    (h_strict : ∀ {a b : V}, (a ⟶ b) → capLt (cap b) (cap a))
+    {a b : V} (hab : Reachable a b) (hba : Reachable b a) :
+    a = b :=
+  strict_attenuation_antisymm cap h_strict hab hba
+
+example {V : Type u} [Quiver V] (epoch : V → Nat) (cap : V → Cap)
+    (h_edge : ∀ {a b : V}, (a ⟶ b) → epoch a < epoch b ∧ Cap.le (cap b) (cap a))
+    {a : V} (p : Path a a) :
+    p = .nil :=
+  epoch_spawn_path_eq_nil epoch cap h_edge p
+
+example {V : Type u} [Quiver V] (epoch : V → Nat) (cap : V → Cap)
+    (h_edge : ∀ {a b : V}, (a ⟶ b) → epoch a < epoch b ∧ Cap.le (cap b) (cap a))
+    {a b : V} (hab : Reachable a b) (hba : Reachable b a) :
+    a = b :=
+  epoch_spawn_antisymm epoch cap h_edge hab hba
+
+example :
+    (∀ (v : DiamondNode) (p : Path v v), p = .nil) ∧
+    (∀ {a b : DiamondNode}, Reachable a b → Reachable b a → a = b) ∧
+    Cap.le (diamondCap .sharedParser) (diamondCap .root) :=
+  diamond_parser_dag_witness
+
+example :
+    (∀ (v : RingNode) (p : Path v v), p = .nil) ∧
+    (∀ {a b : RingNode}, Reachable a b → Reachable b a → a = b) ∧
+    Cap.le (ringCap .ring3B) (ringCap .ring0) :=
+  ring_hierarchy_dag_witness
+
+end SpecCheck.CapGraph
