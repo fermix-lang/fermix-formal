@@ -43,6 +43,42 @@ namespace FermixFormal.NativeX86Lowering
 
 open FermixFormal.FCoreV2 (Expr BinOp UnOp Word ExprEnv evalExpr)
 
+/-- SysV AMD64 eightbyte classification lattice (`MEMORY` > `INTEGER` > `SSE`). -/
+inductive EightbyteClass where
+  | integer
+  | sse
+  | memory
+  deriving DecidableEq, Repr, BEq
+
+/-- General-purpose registers used in SysV AMD64 and Win64 argument/return passing. -/
+inductive GprReg where
+  | rdi
+  | rsi
+  | rdx
+  | rcx
+  | r8
+  | r9
+  | rax
+  deriving DecidableEq, Repr, BEq
+
+/-- SSE/XMM vector registers used for floating-point argument/return passing. -/
+inductive XmmReg where
+  | xmm0
+  | xmm1
+  | xmm2
+  | xmm3
+  | xmm4
+  | xmm5
+  | xmm6
+  | xmm7
+  deriving DecidableEq, Repr, BEq
+
+/-- A physical register slot (either GPR or XMM). -/
+inductive RegSlot where
+  | gpr (r : GprReg)
+  | xmm (x : XmmReg)
+  deriving DecidableEq, Repr, BEq
+
 /-! ## 1. SysV AMD64 16-Byte Stack-Frame Alignment Invariant -/
 
 /-- A stack pointer value is 16-byte aligned. -/
@@ -667,5 +703,330 @@ theorem buggy_restore_overlaps_counterexample :
   simp only [lowerAggregateCallBuggy, allocSlots, allocSlot, restoreTemp, alignUp16,
     SlotSpan.disjoint]
   omega
+
+/-! ## 6. Mixed `(.integer, .sse)` 16-Byte Payload Enum Register Allocation (`#707`) -/
+
+/-- Pair of physical registers holding eightbytes `(eb0, eb1)` of a 16-byte payload enum. -/
+structure RegPair where
+  lo : RegSlot
+  hi : RegSlot
+  deriving DecidableEq, Repr, BEq
+
+/-- Whether a physical register slot belongs to the integer GPR bank. -/
+def RegSlot.isGpr : RegSlot → Bool
+  | .gpr _ => true
+  | .xmm _ => false
+
+/-- Whether a physical register slot belongs to the SSE/XMM register bank. -/
+def RegSlot.isXmm : RegSlot → Bool
+  | .gpr _ => false
+  | .xmm _ => true
+
+/-- A register slot matches an eightbyte class iff `.integer` maps to GPR and `.sse` to XMM. -/
+def RegSlot.matchesClass (slot : RegSlot) (cls : EightbyteClass) : Prop :=
+  match slot, cls with
+  | .gpr _, .integer => True
+  | .xmm _, .sse => True
+  | _, _ => False
+
+/-- A register pair matches a two-eightbyte classification `(eb0, eb1)`. -/
+def RegPair.matchesClasses (rp : RegPair) (eb0 eb1 : EightbyteClass) : Prop :=
+  rp.lo.matchesClass eb0 ∧ rp.hi.matchesClass eb1
+
+/-- SysV AMD64 integer argument register lookup (`0..5` → `rdi..r9`). -/
+def sysvArgGpr : Nat → Option GprReg
+  | 0 => some .rdi
+  | 1 => some .rsi
+  | 2 => some .rdx
+  | 3 => some .rcx
+  | 4 => some .r8
+  | 5 => some .r9
+  | _ => none
+
+/-- SysV AMD64 SSE argument register lookup (`0..7` → `xmm0..xmm7`). -/
+def sysvArgXmm : Nat → Option XmmReg
+  | 0 => some .xmm0
+  | 1 => some .xmm1
+  | 2 => some .xmm2
+  | 3 => some .xmm3
+  | 4 => some .xmm4
+  | 5 => some .xmm5
+  | 6 => some .xmm6
+  | 7 => some .xmm7
+  | _ => none
+
+/-- Win64 positional integer argument register lookup (`0..3` → `rcx, rdx, r8, r9`). -/
+def win64SlotGpr : Nat → Option GprReg
+  | 0 => some .rcx
+  | 1 => some .rdx
+  | 2 => some .r8
+  | 3 => some .r9
+  | _ => none
+
+/-- Lowered ABI location for a 16-byte payload enum argument or return value. -/
+inductive EnumCallLoc where
+  | regs (pair : RegPair)
+  | stackSpill (offset slotBytes : Nat)
+  | indirectPtr (ptrReg : GprReg)
+  | indirectStack (offset : Nat)
+  deriving DecidableEq, Repr, BEq
+
+/-- Incremental SysV AMD64 register/stack state for lowering 16-byte payload enums. -/
+structure EnumAllocState where
+  nextGpr : Nat
+  nextXmm : Nat
+  outStackBytes : Nat
+  deriving DecidableEq, Repr, BEq
+
+/-- Lower one 16-byte payload enum argument under SysV AMD64 register-bank rules.
+If the required GPR/XMM slots are exhausted (or either class is `.memory`), all 16 bytes
+spill atomically to the outgoing stack. -/
+def lowerSysvEnumArg (eb0 eb1 : EightbyteClass) (st : EnumAllocState) :
+    EnumCallLoc × EnumAllocState :=
+  match eb0, eb1 with
+  | .integer, .sse =>
+    match sysvArgGpr st.nextGpr, sysvArgXmm st.nextXmm with
+    | some g, some x =>
+      (.regs ⟨.gpr g, .xmm x⟩,
+        { st with nextGpr := st.nextGpr + 1, nextXmm := st.nextXmm + 1 })
+    | _, _ =>
+      (.stackSpill st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
+  | .sse, .integer =>
+    match sysvArgXmm st.nextXmm, sysvArgGpr st.nextGpr with
+    | some x, some g =>
+      (.regs ⟨.xmm x, .gpr g⟩,
+        { st with nextGpr := st.nextGpr + 1, nextXmm := st.nextXmm + 1 })
+    | _, _ =>
+      (.stackSpill st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
+  | .sse, .sse =>
+    match sysvArgXmm st.nextXmm, sysvArgXmm (st.nextXmm + 1) with
+    | some x0, some x1 =>
+      (.regs ⟨.xmm x0, .xmm x1⟩, { st with nextXmm := st.nextXmm + 2 })
+    | _, _ =>
+      (.stackSpill st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
+  | .integer, .integer =>
+    match sysvArgGpr st.nextGpr, sysvArgGpr (st.nextGpr + 1) with
+    | some g0, some g1 =>
+      (.regs ⟨.gpr g0, .gpr g1⟩, { st with nextGpr := st.nextGpr + 2 })
+    | _, _ =>
+      (.stackSpill st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
+  | _, _ =>
+    (.stackSpill st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
+
+/-- Lower a 16-byte payload enum return value under SysV AMD64 (`rax`/`rdx` and `xmm0`/`xmm1`). -/
+def lowerSysvEnumRet (eb0 eb1 : EightbyteClass) : EnumCallLoc :=
+  match eb0, eb1 with
+  | .integer, .sse => .regs ⟨.gpr .rax, .xmm .xmm0⟩
+  | .sse, .integer => .regs ⟨.xmm .xmm0, .gpr .rax⟩
+  | .sse, .sse => .regs ⟨.xmm .xmm0, .xmm .xmm1⟩
+  | .integer, .integer => .regs ⟨.gpr .rax, .gpr .rdx⟩
+  | _, _ => .indirectPtr .rdi
+
+/-- Lower a 16-byte payload enum argument under Win64/MSVC: 16B aggregates are never split
+across `(gpr, xmm)` and instead pass by hidden pointer in integer slot `0..3` or on the stack. -/
+def lowerWin64EnumArg16 (slotIdx outStackBytes : Nat) : EnumCallLoc :=
+  match win64SlotGpr slotIdx with
+  | some g => .indirectPtr g
+  | none => .indirectStack outStackBytes
+
+/-- Lower a 16-byte payload enum return value under Win64/MSVC (`sret` hidden pointer in `rcx`). -/
+def lowerWin64EnumRet16 : EnumCallLoc := .indirectPtr .rcx
+
+/-- Separate GPR and XMM 64-bit register banks for modeling mixed enum register moves. -/
+structure RegBank where
+  gpr : GprReg → Word
+  xmm : XmmReg → Word
+
+/-- Write one 64-bit value into a physical `RegSlot`, leaving the opposite bank untouched. -/
+def RegBank.write (bank : RegBank) (slot : RegSlot) (v : Word) : RegBank :=
+  match slot with
+  | .gpr g => { bank with gpr := fun r => if r = g then v else bank.gpr r }
+  | .xmm x => { bank with xmm := fun r => if r = x then v else bank.xmm r }
+
+/-- Read one 64-bit value from a physical `RegSlot`. -/
+def RegBank.read (bank : RegBank) : RegSlot → Word
+  | .gpr g => bank.gpr g
+  | .xmm x => bank.xmm x
+
+/-- Pack `(tagWord, payloadWord)` into a two-register location `(lo, hi)`. -/
+def packMixedEnum (bank : RegBank) (pair : RegPair) (tagWord payloadWord : Word) : RegBank :=
+  (bank.write pair.lo tagWord).write pair.hi payloadWord
+
+/-- Unpack `(tagWord, payloadWord)` from a two-register location `(lo, hi)`. -/
+def unpackMixedEnum (bank : RegBank) (pair : RegPair) : Word × Word :=
+  (bank.read pair.lo, bank.read pair.hi)
+
+/-- Caller-side `RSP` after allocating 16-byte-aligned outgoing spill storage. -/
+def callerCallSiteRsp (preCallRsp rawOutgoingBytes : Nat) : Nat :=
+  preCallRsp - alignUp16 rawOutgoingBytes
+
+/-- **Mixed `(.integer, .sse)` SysV argument allocation**: when GPR and XMM slots are available,
+the tag eightbyte goes to `sysvArgGpr st.nextGpr`, the float payload eightbyte goes to
+`sysvArgXmm st.nextXmm`, both bank counters advance by 1, and no stack spill is emitted. -/
+theorem sysv_mixed_int_sse_arg_regs (st : EnumAllocState)
+    (hg : st.nextGpr < 6) (hx : st.nextXmm < 8) :
+    ∃ g x,
+      sysvArgGpr st.nextGpr = some g ∧
+      sysvArgXmm st.nextXmm = some x ∧
+      lowerSysvEnumArg .integer .sse st =
+        (.regs ⟨.gpr g, .xmm x⟩,
+          { nextGpr := st.nextGpr + 1
+            nextXmm := st.nextXmm + 1
+            outStackBytes := st.outStackBytes }) ∧
+      RegPair.matchesClasses ⟨.gpr g, .xmm x⟩ .integer .sse := by
+  have hg_some : ∃ g, sysvArgGpr st.nextGpr = some g := by
+    match h : st.nextGpr with
+    | 0 => exact ⟨.rdi, rfl⟩ | 1 => exact ⟨.rsi, rfl⟩ | 2 => exact ⟨.rdx, rfl⟩
+    | 3 => exact ⟨.rcx, rfl⟩ | 4 => exact ⟨.r8, rfl⟩ | 5 => exact ⟨.r9, rfl⟩
+    | n + 6 => omega
+  have hx_some : ∃ x, sysvArgXmm st.nextXmm = some x := by
+    match h : st.nextXmm with
+    | 0 => exact ⟨.xmm0, rfl⟩ | 1 => exact ⟨.xmm1, rfl⟩ | 2 => exact ⟨.xmm2, rfl⟩
+    | 3 => exact ⟨.xmm3, rfl⟩ | 4 => exact ⟨.xmm4, rfl⟩ | 5 => exact ⟨.xmm5, rfl⟩
+    | 6 => exact ⟨.xmm6, rfl⟩ | 7 => exact ⟨.xmm7, rfl⟩
+    | n + 8 => omega
+  rcases hg_some with ⟨g, hgs⟩
+  rcases hx_some with ⟨x, hxs⟩
+  refine ⟨g, x, hgs, hxs, ?_, trivial, trivial⟩
+  simp [lowerSysvEnumArg, hgs, hxs]
+
+/-- **Mixed `(.integer, .sse)` SysV return allocation**: returns tag in `rax` and float
+payload in `xmm0`, strictly matching the `(.integer, .sse)` register-bank classes. -/
+theorem sysv_mixed_int_sse_ret_regs :
+    lowerSysvEnumRet .integer .sse = .regs ⟨.gpr .rax, .xmm .xmm0⟩ ∧
+    RegPair.matchesClasses ⟨.gpr .rax, .xmm .xmm0⟩ .integer .sse :=
+  ⟨rfl, trivial, trivial⟩
+
+/-- **First mixed `(.integer, .sse)` SysV argument**: allocates `(.rdi, .xmm0)` directly. -/
+theorem sysv_mixed_int_sse_first_arg_exact :
+    lowerSysvEnumArg .integer .sse ⟨0, 0, 0⟩ =
+      (.regs ⟨.gpr .rdi, .xmm .xmm0⟩, ⟨1, 1, 0⟩) := rfl
+
+/-- **Register-bank disjointness & round-trip**: packing `(tagWord, payloadWord)` into
+`(.gpr g, .xmm x)` preserves every other register in both banks and unpacks identically. -/
+theorem sysv_mixed_int_sse_bank_disjoint (bank : RegBank) (g : GprReg) (x : XmmReg)
+    (tagWord payloadWord : Word) :
+    let bank' := packMixedEnum bank ⟨.gpr g, .xmm x⟩ tagWord payloadWord
+    unpackMixedEnum bank' ⟨.gpr g, .xmm x⟩ = (tagWord, payloadWord) ∧
+    (∀ r, r ≠ g → bank'.gpr r = bank.gpr r) ∧
+    (∀ r, r ≠ x → bank'.xmm r = bank.xmm r) := by
+  refine ⟨?_, ?_, ?_⟩
+  · simp [packMixedEnum, unpackMixedEnum, RegBank.write, RegBank.read]
+  · intro r hr
+    simp [packMixedEnum, RegBank.write, hr]
+  · intro r hr
+    simp [packMixedEnum, RegBank.write, hr]
+
+/-- **Atomic spill on exhaustion**: if either the GPR bank (`≥ 6`) or the XMM bank (`≥ 8`) is
+full, SysV spills all 16 bytes of a `(.integer, .sse)` enum atomically to the stack rather
+than splitting one eightbyte into a register and one onto the stack. -/
+theorem sysv_mixed_int_sse_spill_on_exhaustion (st : EnumAllocState)
+    (hex : 6 ≤ st.nextGpr ∨ 8 ≤ st.nextXmm) :
+    lowerSysvEnumArg .integer .sse st =
+      (.stackSpill st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 }) := by
+  rcases hex with hg | hx
+  · have hgn : sysvArgGpr st.nextGpr = none := by
+      match h : st.nextGpr with
+      | 0 | 1 | 2 | 3 | 4 | 5 => omega
+      | _ + 6 => rfl
+    simp [lowerSysvEnumArg, hgn]
+  · have hxn : sysvArgXmm st.nextXmm = none := by
+      match h : st.nextXmm with
+      | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => omega
+      | _ + 8 => rfl
+    cases hgn : sysvArgGpr st.nextGpr <;> simp [lowerSysvEnumArg, hgn, hxn]
+
+/-- **16-byte stack alignment preservation across mixed-enum spills and calls**:
+both adding `k` 16-byte enum spill slots to a SysV prologue and subtracting `alignUp16`
+outgoing spill bytes from a 16-byte-aligned pre-call `RSP` preserve `Aligned16`. -/
+theorem mixed_enum_spill_preserves_16b_alignment
+    (entryRsp savedCount rawLocalBytes preCallRsp k : Nat)
+    (hentry : AbiEntryRsp entryRsp)
+    (hspace : frameBytes savedCount (rawLocalBytes + 16 * k) ≤ entryRsp)
+    (hpre : Aligned16 preCallRsp)
+    (hcallSpace : alignUp16 (16 * k) ≤ preCallRsp) :
+    Aligned16 (prologueRsp entryRsp savedCount (rawLocalBytes + 16 * k)) ∧
+    Aligned16 (callerCallSiteRsp preCallRsp (16 * k)) := by
+  refine ⟨prologue_preserves_16b_alignment entryRsp savedCount (rawLocalBytes + 16 * k)
+    hentry hspace, ?_⟩
+  unfold Aligned16 callerCallSiteRsp at *
+  have hm := alignUp16_mod (16 * k)
+  omega
+
+/-- **Two consecutive mixed enum arguments never collide**: from a fresh SysV state, argument 0
+uses `(.rdi, .xmm0)` and argument 1 uses `(.rsi, .xmm1)` with distinct GPRs and distinct XMMs. -/
+theorem sysv_mixed_enum_two_args_no_collision :
+    let (loc0, st1) := lowerSysvEnumArg .integer .sse ⟨0, 0, 0⟩
+    let (loc1, st2) := lowerSysvEnumArg .integer .sse st1
+    loc0 = .regs ⟨.gpr .rdi, .xmm .xmm0⟩ ∧
+    loc1 = .regs ⟨.gpr .rsi, .xmm .xmm1⟩ ∧
+    st2 = ⟨2, 2, 0⟩ := by
+  decide
+
+/-- **Win64 16-byte enum integer-slot rule**: Win64 passes a 16-byte mixed enum via hidden
+pointer in GPR slot `rcx/rdx/r8/r9` for `slotIdx < 4` (or `indirectStack` for `slotIdx ≥ 4`)
+and returns via `.indirectPtr .rcx` — never splitting across `(gpr, xmm)`. -/
+theorem win64_enum16_uses_indirect_gpr_slot (slotIdx outStackBytes : Nat) :
+    lowerWin64EnumRet16 = .indirectPtr .rcx ∧
+    (slotIdx < 4 → ∃ g, win64SlotGpr slotIdx = some g ∧
+      lowerWin64EnumArg16 slotIdx outStackBytes = .indirectPtr g) ∧
+    (4 ≤ slotIdx →
+      lowerWin64EnumArg16 slotIdx outStackBytes = .indirectStack outStackBytes) := by
+  refine ⟨rfl, ?_, ?_⟩
+  · intro hlt
+    match h : slotIdx with
+    | 0 => exact ⟨.rcx, rfl, rfl⟩ | 1 => exact ⟨.rdx, rfl, rfl⟩
+    | 2 => exact ⟨.r8, rfl, rfl⟩ | 3 => exact ⟨.r9, rfl, rfl⟩
+    | _ + 4 => omega
+  · intro hge
+    match h : slotIdx with
+    | 0 | 1 | 2 | 3 => omega
+    | _ + 4 => rfl
+
+/-- **Counterexample — misclassifying the second eightbyte as `.integer` breaks the ABI**:
+using `(.integer, .integer)` instead of `(.integer, .sse)` routes the float payload into
+`rdx`/`rsi` instead of `xmm0`, fails `RegPair.matchesClasses _ .integer .sse`, and disagrees
+with both `lowerSysvEnumRet .integer .sse` and `lowerSysvEnumArg .integer .sse`. -/
+theorem buggy_int_int_misclassification_breaks_abi :
+    let wrongRet : RegPair := ⟨.gpr .rax, .gpr .rdx⟩
+    let wrongArg : RegPair := ⟨.gpr .rdi, .gpr .rsi⟩
+    lowerSysvEnumRet .integer .integer = .regs wrongRet ∧
+    lowerSysvEnumRet .integer .integer ≠ lowerSysvEnumRet .integer .sse ∧
+    ¬ RegPair.matchesClasses wrongRet .integer .sse ∧
+    (lowerSysvEnumArg .integer .integer ⟨0, 0, 0⟩).1 = .regs wrongArg ∧
+    (lowerSysvEnumArg .integer .integer ⟨0, 0, 0⟩).1 ≠
+      (lowerSysvEnumArg .integer .sse ⟨0, 0, 0⟩).1 ∧
+    ¬ RegPair.matchesClasses wrongArg .integer .sse := by
+  refine ⟨rfl, ?_, ?_, rfl, ?_, ?_⟩
+  · decide
+  · simp [RegPair.matchesClasses, RegSlot.matchesClass]
+  · decide
+  · simp [RegPair.matchesClasses, RegSlot.matchesClass]
+
+/-- **Counterexample — dropping 16-byte alignment breaks the call-site ABI invariant**:
+subtracting an unpadded 8-byte spill slot from a 16-byte-aligned pre-call `RSP`
+(`0x7FFFFFF0`) produces `0x7FFFFFE8`, which violates `Aligned16`. -/
+theorem dropping_16b_alignment_breaks_spill_invariant :
+    Aligned16 0x7FFFFFF0 ∧
+    ¬ Aligned16 (0x7FFFFFF0 - 8) ∧
+    Aligned16 (callerCallSiteRsp 0x7FFFFFF0 8) := by
+  simp only [Aligned16, callerCallSiteRsp, alignUp16]
+  decide
+
+/-- **Concrete mixed-enum round-trip witness**: tag `1#64` and IEEE-754 `f64` π bits
+`0x400921FB54442D18#64` pass via `(.rdi, .xmm0)` and return via `(.rax, .xmm0)` without
+disturbing unrelated registers (`rsi`, `xmm1`). -/
+theorem mixed_enum_roundtrip_concrete_witness :
+    let init : RegBank :=
+      { gpr := fun r => if r = .rsi then 0xDEAD#64 else 0#64
+        xmm := fun r => if r = .xmm1 then 0xBEEF#64 else 0#64 }
+    let piBits : Word := 0x400921FB54442D18#64
+    let argBank := packMixedEnum init ⟨.gpr .rdi, .xmm .xmm0⟩ 1#64 piBits
+    let (tag, payload) := unpackMixedEnum argBank ⟨.gpr .rdi, .xmm .xmm0⟩
+    let retBank := packMixedEnum argBank ⟨.gpr .rax, .xmm .xmm0⟩ tag payload
+    unpackMixedEnum retBank ⟨.gpr .rax, .xmm .xmm0⟩ = (1#64, piBits) ∧
+    retBank.gpr .rsi = 0xDEAD#64 ∧
+    retBank.xmm .xmm1 = 0xBEEF#64 := by
+  decide
 
 end FermixFormal.NativeX86Lowering

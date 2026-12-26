@@ -1195,3 +1195,32 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VlaSimd.vsetvlU64_high_bit_preserved
 #print axioms FermixFormal.VlaSimd.vsetvlU64_mono_rem
 #print axioms FermixFormal.VlaSimd.vsetvlU64_high_bit_witness
+
+-- FermixFormal.NativeX86Lowering (mixed (.integer, .sse) 16B payload enum reg alloc & 16B alignment, fermix#707)
+#print axioms FermixFormal.NativeX86Lowering.sysv_mixed_int_sse_arg_regs
+#print axioms FermixFormal.NativeX86Lowering.sysv_mixed_int_sse_ret_regs
+#print axioms FermixFormal.NativeX86Lowering.sysv_mixed_int_sse_first_arg_exact
+#print axioms FermixFormal.NativeX86Lowering.sysv_mixed_int_sse_bank_disjoint
+#print axioms FermixFormal.NativeX86Lowering.sysv_mixed_int_sse_spill_on_exhaustion
+#print axioms FermixFormal.NativeX86Lowering.mixed_enum_spill_preserves_16b_alignment
+#print axioms FermixFormal.NativeX86Lowering.sysv_mixed_enum_two_args_no_collision
+#print axioms FermixFormal.NativeX86Lowering.win64_enum16_uses_indirect_gpr_slot
+#print axioms FermixFormal.NativeX86Lowering.buggy_int_int_misclassification_breaks_abi
+#print axioms FermixFormal.NativeX86Lowering.dropping_16b_alignment_breaks_spill_invariant
+#print axioms FermixFormal.NativeX86Lowering.mixed_enum_roundtrip_concrete_witness
+
+-- FermixFormal.BorrowSlice (dynamic signed-i64 subslice lowering & triple N_TRAP(1) guards, fermix#708)
+#print axioms FermixFormal.BorrowSlice.dynSubslice_ok_implies_bounds
+#print axioms FermixFormal.BorrowSlice.dynSubslice_ok_refines_nat_subSlice
+#print axioms FermixFormal.BorrowSlice.dynSubslice_guard1_neg_lo_traps
+#print axioms FermixFormal.BorrowSlice.dynSubslice_guard2_hi_lt_lo_traps
+#print axioms FermixFormal.BorrowSlice.dynSubslice_guard3_u64_hi_gt_len_traps
+#print axioms FermixFormal.BorrowSlice.dynSubslice_any_guard_violated_traps
+#print axioms FermixFormal.BorrowSlice.dynSubslice_empty_eq_bounds_ok
+#print axioms FermixFormal.BorrowSlice.dynSubslice_full_is_identity
+#print axioms FermixFormal.BorrowSlice.dynSubslice_fromStart_sound
+#print axioms FermixFormal.BorrowSlice.dynSubslice_toEnd_sound
+#print axioms FermixFormal.BorrowSlice.dynSubslice_neg_lo_counterexample
+#print axioms FermixFormal.BorrowSlice.dynSubslice_reversed_bounds_counterexample
+#print axioms FermixFormal.BorrowSlice.dynSubslice_hi_gt_len_counterexample
+#print axioms FermixFormal.BorrowSlice.dynSubslice_neg_hi_u64_wrap_trap_witness
