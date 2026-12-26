@@ -1346,4 +1346,501 @@ theorem witness_bitset_u32 :
     (classifyCall .win64Msvc .externC false tyBitSetU32 [tyBitSetU32]).args = [.inReg (.gpr .rcx)] := by
   decide
 
+/-! ## 6. Tagged Union / Payload Enum ABI Layout & SysV/Win64 Classification -/
+
+/-! ### 6.1 General Alignment Helper -/
+
+/-- Round `offset` up to the next multiple of `align` (returns `offset` when `align = 0`). -/
+def alignUp (offset align : Nat) : Nat :=
+  if align == 0 then offset
+  else ((offset + align - 1) / align) * align
+
+theorem alignUp_ge (offset align : Nat) : offset ≤ alignUp offset align := by
+  unfold alignUp
+  by_cases h0 : align = 0
+  · simp [h0]
+  · have hpos : 0 < align := Nat.pos_of_ne_zero h0
+    have hbeq : (align == 0) = false := beq_false_of_ne h0
+    simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
+    have hdiv := Nat.div_add_mod (offset + align - 1) align
+    have hmod := Nat.mod_lt (offset + align - 1) hpos
+    have hcomm : ((offset + align - 1) / align) * align = align * ((offset + align - 1) / align) :=
+      Nat.mul_comm _ _
+    omega
+
+theorem alignUp_mod (offset align : Nat) (h : 0 < align) :
+    alignUp offset align % align = 0 := by
+  unfold alignUp
+  have hbeq : (align == 0) = false := beq_false_of_ne (Nat.ne_of_gt h)
+  simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
+  exact Nat.mul_mod_left ((offset + align - 1) / align) align
+
+/-! ### 6.2 Optional Eightbyte Class Algebra (`none` = `NO_CLASS`) -/
+
+/-- SysV eightbyte class merge where `none` represents `NO_CLASS` (identity element). -/
+def mergeOptClass (a b : Option EightbyteClass) : Option EightbyteClass :=
+  match a, b with
+  | none, b => b
+  | a, none => a
+  | some c1, some c2 => some (mergeClass c1 c2)
+
+theorem mergeOptClass_comm (a b : Option EightbyteClass) :
+    mergeOptClass a b = mergeOptClass b a := by
+  cases a with
+  | none => cases b <;> rfl
+  | some c1 =>
+    cases b with
+    | none => rfl
+    | some c2 => simp [mergeOptClass, mergeClass_comm]
+
+theorem mergeOptClass_assoc (a b c : Option EightbyteClass) :
+    mergeOptClass (mergeOptClass a b) c = mergeOptClass a (mergeOptClass b c) := by
+  cases a <;> cases b <;> cases c <;> simp [mergeOptClass, mergeClass_assoc]
+
+theorem mergeOptClass_none_left (a : Option EightbyteClass) :
+    mergeOptClass none a = a := rfl
+
+theorem mergeOptClass_none_right (a : Option EightbyteClass) :
+    mergeOptClass a none = a := by
+  cases a <;> rfl
+
+/-! ### 6.3 Payload Enum Layout Specifications -/
+
+/-- A single payload field inside an enum variant, with arbitrary size, alignment,
+and per-eightbyte SysV classification (`ebClasses`). `none` denotes `NO_CLASS`. -/
+structure FieldSpec where
+  name : String
+  size : Nat
+  align : Nat
+  /-- Per-eightbyte classification relative to the start of the field (offset 0 within the field).
+  Supports arbitrary nested structs, arrays, floats, integers, or `none` (`NO_CLASS`). -/
+  ebClasses : List (Option EightbyteClass)
+  deriving DecidableEq, Repr, BEq
+
+/-- A single variant of a tagged union / payload enum. -/
+structure VariantLayout where
+  name : String
+  tagValue : Nat
+  fields : List FieldSpec
+  deriving DecidableEq, Repr, BEq
+
+/-- Specification of a tagged union / payload enum (`enum E { V0(T0...), V1(T1...), ... }`). -/
+structure PayloadEnumSpec where
+  name : String
+  tagSize : Nat
+  tagAlign : Nat
+  variants : List VariantLayout
+  deriving DecidableEq, Repr, BEq
+
+/-- Computed ABI layout for a `PayloadEnumSpec`. -/
+structure ComputedPayloadEnumLayout where
+  tagSize : Nat
+  tagAlign : Nat
+  maxPayloadSize : Nat
+  maxPayloadAlign : Nat
+  payloadOffset : Nat
+  totalAlign : Nat
+  totalSize : Nat
+  deriving DecidableEq, Repr, BEq
+
+/-- Maximum alignment across a field list (at least `1`). -/
+def fieldListAlign (fields : List FieldSpec) : Nat :=
+  fields.foldr (fun f acc => max f.align acc) 1
+
+/-- C-layout byte offset loop for a field list starting at `offset`. -/
+def fieldListRawSize : Nat → List FieldSpec → Nat
+  | offset, [] => offset
+  | offset, f :: rest =>
+      let fOff := alignUp offset f.align
+      fieldListRawSize (fOff + f.size) rest
+
+/-- Total C-layout size of a field list, tail-padded to `fieldListAlign`. -/
+def fieldListSize (fields : List FieldSpec) : Nat :=
+  alignUp (fieldListRawSize 0 fields) (fieldListAlign fields)
+
+/-- Payload byte size of a single enum variant. -/
+def variantPayloadSize (v : VariantLayout) : Nat :=
+  fieldListSize v.fields
+
+/-- Payload alignment requirement of a single enum variant. -/
+def variantPayloadAlign (v : VariantLayout) : Nat :=
+  fieldListAlign v.fields
+
+/-- Compute the tagged union / payload enum layout across all variants. -/
+def computePayloadEnumLayout (spec : PayloadEnumSpec) : ComputedPayloadEnumLayout :=
+  let maxPayloadSize := spec.variants.foldr (fun v acc => max (variantPayloadSize v) acc) 0
+  let maxPayloadAlign := spec.variants.foldr (fun v acc => max (variantPayloadAlign v) acc) 1
+  let payloadOffset := alignUp spec.tagSize maxPayloadAlign
+  let totalAlign := max spec.tagAlign maxPayloadAlign
+  let totalSize := alignUp (payloadOffset + maxPayloadSize) totalAlign
+  { tagSize := spec.tagSize
+    tagAlign := spec.tagAlign
+    maxPayloadSize := maxPayloadSize
+    maxPayloadAlign := maxPayloadAlign
+    payloadOffset := payloadOffset
+    totalAlign := totalAlign
+    totalSize := totalSize }
+
+/-! ### 6.4 SysV Eightbyte Classification & Projection to `TypeLayout` -/
+
+/-- Inner loop accumulating a field's per-eightbyte classes overlapping target eightbyte `ebIdx`. -/
+def fieldEightbyteContribGo (fOff fEnd ebStart ebEnd : Nat) :
+    Nat → Option EightbyteClass → List (Option EightbyteClass) → Option EightbyteClass
+  | _, acc, [] => acc
+  | i, acc, c :: rest =>
+      let cStart := fOff + i * 8
+      let cEnd := cStart + 8
+      let effEnd := min cEnd fEnd
+      let acc' := if cStart < ebEnd && ebStart < effEnd then mergeOptClass acc c else acc
+      fieldEightbyteContribGo fOff fEnd ebStart ebEnd (i + 1) acc' rest
+
+/-- Merge the eightbyte classes contributed by a single field placed at byte offset `fOff`
+into target eightbyte `ebIdx` (covering bytes `[ebIdx * 8, (ebIdx + 1) * 8)`). -/
+def fieldEightbyteContrib (f : FieldSpec) (fOff ebIdx : Nat) : Option EightbyteClass :=
+  let ebStart := ebIdx * 8
+  let ebEnd := ebStart + 8
+  fieldEightbyteContribGo fOff (fOff + f.size) ebStart ebEnd 0 none f.ebClasses
+
+/-- Inner loop walking a field list with C-aligned offsets and merging eightbyte `ebIdx`. -/
+def fieldsEightbyteClassGo (ebIdx : Nat) :
+    Nat → Option EightbyteClass → List FieldSpec → Option EightbyteClass
+  | _, acc, [] => acc
+  | offset, acc, f :: rest =>
+      let fOff := alignUp offset f.align
+      let acc' := mergeOptClass acc (fieldEightbyteContrib f fOff ebIdx)
+      fieldsEightbyteClassGo ebIdx (fOff + f.size) acc' rest
+
+/-- Compute the merged eightbyte class of a variant's field list at target eightbyte `ebIdx`,
+starting at `startOffset` (typically `payloadOffset`). -/
+def fieldsEightbyteClass (startOffset : Nat) (fields : List FieldSpec) (ebIdx : Nat) :
+    Option EightbyteClass :=
+  fieldsEightbyteClassGo ebIdx startOffset none fields
+
+/-- Merge the tag eightbyte (`.integer` across `[0, tagSize)`) with every variant's eightbyte
+contribution at `payloadOffset` for target eightbyte `ebIdx`. -/
+def payloadEnumMergedEb (spec : PayloadEnumSpec) (layout : ComputedPayloadEnumLayout)
+    (ebIdx : Nat) : Option EightbyteClass :=
+  let ebStart := ebIdx * 8
+  let ebEnd := ebStart + 8
+  let tagClass : Option EightbyteClass :=
+    if 0 < ebEnd && ebStart < spec.tagSize then some .integer else none
+  spec.variants.foldr
+    (fun v acc => mergeOptClass (fieldsEightbyteClass layout.payloadOffset v.fields ebIdx) acc)
+    tagClass
+
+/-- Classify a `PayloadEnumSpec`'s `(eb0, eb1)` pair for SysV AMD64.
+When `totalSize > 16`, returns `(.memory, .memory)`. Otherwise merges the tag eightbyte
+(`.integer` at `0..tagSize`) with every variant's eightbyte classes at `payloadOffset`. -/
+def classifyPayloadEnumEightbytes (spec : PayloadEnumSpec) : EightbyteClass × EightbyteClass :=
+  let layout := computePayloadEnumLayout spec
+  if layout.totalSize > 16 then
+    (.memory, .memory)
+  else
+    let eb0 := (payloadEnumMergedEb spec layout 0).getD .integer
+    let eb1 := (payloadEnumMergedEb spec layout 1).getD .integer
+    (eb0, eb1)
+
+/-- Project a `PayloadEnumSpec` into `TypeLayout.structAgg` so `classifyReturn` and
+`classifyCall` apply directly on both SysV AMD64 and Win64. -/
+def payloadEnumToTypeLayout (spec : PayloadEnumSpec) : TypeLayout :=
+  let layout := computePayloadEnumLayout spec
+  let (eb0, eb1) := classifyPayloadEnumEightbytes spec
+  .structAgg layout.totalSize layout.totalAlign eb0 eb1
+
+/-! ### 6.5 Payload Enum Soundness Theorems -/
+
+private theorem foldr_max_ge {α : Type} (f : α → Nat) (init : Nat) (xs : List α)
+    (x : α) (hx : x ∈ xs) :
+    f x ≤ xs.foldr (fun a acc => max (f a) acc) init := by
+  induction xs with
+  | nil => cases hx
+  | cons y rest ih =>
+    simp only [List.foldr_cons]
+    simp only [List.mem_cons] at hx
+    rcases hx with rfl | hmem
+    · exact Nat.le_max_left _ _
+    · exact Nat.le_trans (ih hmem) (Nat.le_max_right _ _)
+
+/-- **Tag-payload disjointness**: The aligned payload always begins at or after `tagSize`. -/
+theorem payloadEnum_payload_disjoint_from_tag (spec : PayloadEnumSpec) :
+    spec.tagSize ≤ (computePayloadEnumLayout spec).payloadOffset :=
+  alignUp_ge spec.tagSize _
+
+/-- **Variant containment**: Every variant's payload fits completely inside `[payloadOffset, totalSize]`. -/
+theorem payloadEnum_variant_fits_total_size (spec : PayloadEnumSpec)
+    (v : VariantLayout) (hv : v ∈ spec.variants) :
+    (computePayloadEnumLayout spec).payloadOffset + variantPayloadSize v ≤
+      (computePayloadEnumLayout spec).totalSize := by
+  unfold computePayloadEnumLayout
+  dsimp only
+  have hmax : variantPayloadSize v ≤
+      spec.variants.foldr (fun v acc => max (variantPayloadSize v) acc) 0 :=
+    foldr_max_ge variantPayloadSize 0 spec.variants v hv
+  exact Nat.le_trans (Nat.add_le_add_left hmax _) (alignUp_ge _ _)
+
+/-- **Total size alignment**: When `totalAlign > 0`, `totalSize` is an exact multiple of `totalAlign`. -/
+theorem payloadEnum_total_size_aligned (spec : PayloadEnumSpec)
+    (hpos : 0 < (computePayloadEnumLayout spec).totalAlign) :
+    (computePayloadEnumLayout spec).totalSize % (computePayloadEnumLayout spec).totalAlign = 0 :=
+  alignUp_mod _ _ hpos
+
+private theorem foldr_merge_tag_integer_ne_sse (pOff : Nat) (vs : List VariantLayout) :
+    vs.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
+      (some .integer) ≠ some .sse := by
+  induction vs with
+  | nil => intro h; cases h
+  | cons v rest ih =>
+    simp only [List.foldr_cons]
+    cases hacc : rest.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
+        (some .integer) with
+    | none =>
+      have : (some EightbyteClass.integer : Option EightbyteClass) ≠ some .sse := by decide
+      cases rest with
+      | nil => simp at hacc
+      | cons w ws =>
+        exfalso
+        clear ih
+        have hstep : ∀ (xs : List VariantLayout),
+            xs.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
+              (some .integer) ≠ none := by
+          intro xs
+          induction xs with
+          | nil => intro h; cases h
+          | cons a as iha =>
+            simp only [List.foldr_cons]
+            cases fieldsEightbyteClass pOff a.fields 0 <;>
+            cases htail : as.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
+              (some .integer) <;> simp [mergeOptClass]
+            exact iha htail
+        exact hstep (w :: ws) hacc
+    | some c =>
+      rw [hacc] at ih
+      cases hv : fieldsEightbyteClass pOff v.fields 0 with
+      | none => simpa [mergeOptClass] using ih
+      | some cv =>
+        cases cv <;> cases c <;> simp [mergeOptClass, mergeClass] at ih ⊢
+
+private theorem foldr_merge_tag_integer_eq_integer (pOff : Nat) (vs : List VariantLayout)
+    (hnomem : ∀ v ∈ vs, fieldsEightbyteClass pOff v.fields 0 ≠ some .memory) :
+    vs.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
+      (some .integer) = some .integer := by
+  induction vs with
+  | nil => rfl
+  | cons v rest ih =>
+    have hv_nomem : fieldsEightbyteClass pOff v.fields 0 ≠ some .memory :=
+      hnomem v (List.mem_cons_self ..)
+    have hrest : rest.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
+        (some .integer) = some .integer :=
+      ih (fun w hw => hnomem w (List.mem_cons_of_mem v hw))
+    simp only [List.foldr_cons, hrest]
+    cases hv : fieldsEightbyteClass pOff v.fields 0 with
+    | none => rfl
+    | some c =>
+      cases c with
+      | integer => rfl
+      | sse => rfl
+      | memory => exact False.elim (hv_nomem hv)
+
+/-- For any `size ≤ 16` payload enum with `tagSize > 0`, eightbyte 0 is NEVER `.sse`. -/
+theorem payloadEnum_sysv_tag_eightbyte_never_sse (spec : PayloadEnumSpec)
+    (hsz : (computePayloadEnumLayout spec).totalSize ≤ 16)
+    (htag : 0 < spec.tagSize) :
+    (classifyPayloadEnumEightbytes spec).1 ≠ .sse := by
+  unfold classifyPayloadEnumEightbytes
+  have hnotgt : ¬ (computePayloadEnumLayout spec).totalSize > 16 := by omega
+  simp only [hnotgt, ↓reduceIte]
+  unfold payloadEnumMergedEb
+  have hcond : (0 < 0 * 8 + 8 && 0 * 8 < spec.tagSize) = true := by
+    simp [htag]
+  simp only [hcond, ↓reduceIte]
+  have hne := foldr_merge_tag_integer_ne_sse (computePayloadEnumLayout spec).payloadOffset spec.variants
+  cases hres : spec.variants.foldr
+      (fun v acc => mergeOptClass (fieldsEightbyteClass (computePayloadEnumLayout spec).payloadOffset v.fields 0) acc)
+      (some .integer) with
+  | none => decide
+  | some c =>
+    rw [hres] at hne
+    cases c with
+    | integer => decide
+    | memory => decide
+    | sse => exact False.elim (hne rfl)
+
+/-- **SysV tag eightbyte law**: If `totalSize ≤ 16`, `tagSize > 0`, and no variant contributes
+`.memory` to eightbyte 0, then eightbyte 0 is always `.integer`. -/
+theorem payloadEnum_sysv_tag_eightbyte_integer (spec : PayloadEnumSpec)
+    (hsz : (computePayloadEnumLayout spec).totalSize ≤ 16)
+    (htag : 0 < spec.tagSize)
+    (hnomem : ∀ v ∈ spec.variants,
+      fieldsEightbyteClass (computePayloadEnumLayout spec).payloadOffset v.fields 0 ≠ some .memory) :
+    (classifyPayloadEnumEightbytes spec).1 = .integer := by
+  unfold classifyPayloadEnumEightbytes
+  have hnotgt : ¬ (computePayloadEnumLayout spec).totalSize > 16 := by omega
+  simp only [hnotgt, ↓reduceIte]
+  unfold payloadEnumMergedEb
+  have hcond : (0 < 0 * 8 + 8 && 0 * 8 < spec.tagSize) = true := by
+    simp [htag]
+  simp only [hcond, ↓reduceIte]
+  rw [foldr_merge_tag_integer_eq_integer _ _ hnomem]
+  rfl
+
+private theorem foldr_merge_sse_or_none (pOff : Nat) (vs : List VariantLayout)
+    (hall : ∀ v ∈ vs,
+      fieldsEightbyteClass pOff v.fields 1 = some .sse ∨
+      fieldsEightbyteClass pOff v.fields 1 = none) :
+    vs.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 1) acc) none = some .sse ∨
+    vs.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 1) acc) none = none := by
+  induction vs with
+  | nil => right; rfl
+  | cons v rest ih =>
+    have hv := hall v (List.mem_cons_self ..)
+    have hr := ih (fun w hw => hall w (List.mem_cons_of_mem v hw))
+    simp only [List.foldr_cons]
+    rcases hv with hvs | hvn <;> rcases hr with hrs | hrn
+    · left; rw [hvs, hrs]; rfl
+    · left; rw [hvs, hrn]; rfl
+    · left; rw [hvn, hrs]; rfl
+    · right; rw [hvn, hrn]; rfl
+
+private theorem foldr_merge_sse_when_exists (pOff : Nat) (vs : List VariantLayout)
+    (hall : ∀ v ∈ vs,
+      fieldsEightbyteClass pOff v.fields 1 = some .sse ∨
+      fieldsEightbyteClass pOff v.fields 1 = none)
+    (hsome : ∃ v ∈ vs, fieldsEightbyteClass pOff v.fields 1 = some .sse) :
+    vs.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 1) acc) none = some .sse := by
+  induction vs with
+  | nil =>
+    rcases hsome with ⟨_, hmem, _⟩
+    cases hmem
+  | cons v rest ih =>
+    have hall_rest : ∀ w ∈ rest,
+        fieldsEightbyteClass pOff w.fields 1 = some .sse ∨
+        fieldsEightbyteClass pOff w.fields 1 = none :=
+      fun w hw => hall w (List.mem_cons_of_mem v hw)
+    rcases hsome with ⟨w, hw_mem, hw_sse⟩
+    simp only [List.mem_cons] at hw_mem
+    simp only [List.foldr_cons]
+    rcases hw_mem with rfl | hmem_rest
+    · rcases foldr_merge_sse_or_none pOff rest hall_rest with hrs | hrn
+      · rw [hw_sse, hrs]; rfl
+      · rw [hw_sse, hrn]; rfl
+    · have hrest_sse := ih hall_rest ⟨w, hmem_rest, hw_sse⟩
+      rcases hall v (List.mem_cons_self ..) with hvs | hvn
+      · rw [hvs, hrest_sse]; rfl
+      · rw [hvn, hrest_sse]; rfl
+
+/-- **SysV float payload enum rule**: If `totalSize ≤ 16`, `payloadOffset = 8`, every variant's
+eightbyte 1 is `.sse` or `NO_CLASS` (`none`), and at least one variant's eightbyte 1 is `.sse`,
+then the merged eightbyte 1 classifies as `.sse`. -/
+theorem payloadEnum_sysv_eb1_sse_when_all_variants_sse (spec : PayloadEnumSpec)
+    (hsz : (computePayloadEnumLayout spec).totalSize ≤ 16)
+    (hpOff : (computePayloadEnumLayout spec).payloadOffset = 8)
+    (hall : ∀ v ∈ spec.variants,
+      fieldsEightbyteClass (computePayloadEnumLayout spec).payloadOffset v.fields 1 = some .sse ∨
+      fieldsEightbyteClass (computePayloadEnumLayout spec).payloadOffset v.fields 1 = none)
+    (hsome : ∃ v ∈ spec.variants,
+      fieldsEightbyteClass (computePayloadEnumLayout spec).payloadOffset v.fields 1 = some .sse) :
+    (classifyPayloadEnumEightbytes spec).2 = .sse := by
+  have htag_le8 : spec.tagSize ≤ 8 := by
+    have hdisj := payloadEnum_payload_disjoint_from_tag spec
+    omega
+  unfold classifyPayloadEnumEightbytes
+  have hnotgt : ¬ (computePayloadEnumLayout spec).totalSize > 16 := by omega
+  simp only [hnotgt, ↓reduceIte]
+  unfold payloadEnumMergedEb
+  have hcond : (0 < 1 * 8 + 8 && 1 * 8 < spec.tagSize) = false := by
+    simp; omega
+  simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+  rw [foldr_merge_sse_when_exists _ _ hall hsome]
+  rfl
+
+/-- **Large payload enum rule**: If `totalSize > 16`, SysV classifies the enum as
+`(.memory, .memory)` with `sret` in `RDI`, and Win64 `classifyReturn` uses `sret` in `RCX`. -/
+theorem payloadEnum_large_is_memory (spec : PayloadEnumSpec)
+    (hsz : (computePayloadEnumLayout spec).totalSize > 16) :
+    classifyPayloadEnumEightbytes spec = (.memory, .memory) ∧
+    classifyReturn .sysvAmd64 (payloadEnumToTypeLayout spec) = .retSret .rdi ∧
+    classifyReturn .win64Msvc (payloadEnumToTypeLayout spec) = .retSret .rcx := by
+  have hcls : classifyPayloadEnumEightbytes spec = (.memory, .memory) := by
+    unfold classifyPayloadEnumEightbytes
+    simp [hsz]
+  refine ⟨hcls, ?_, ?_⟩
+  · unfold payloadEnumToTypeLayout
+    rw [hcls]
+    unfold classifyReturn
+    simp [hsz]
+  · unfold payloadEnumToTypeLayout
+    rw [hcls]
+    exact (win64_struct_return_sret_iff _ _ _ _).2 (by omega)
+
+/-! ### 6.6 Concrete Payload Enum Golden Witnesses -/
+
+/-- `enum ResultU64Err { Ok(u64), Err(u32) }` (16B: `tag: u32` at 0, payload at 8). -/
+def enumResultU64Err : PayloadEnumSpec :=
+  { name := "ResultU64Err"
+    tagSize := 4
+    tagAlign := 4
+    variants :=
+      [ { name := "Ok", tagValue := 0,
+          fields := [{ name := "val", size := 8, align := 8, ebClasses := [some .integer] }] }
+      , { name := "Err", tagValue := 1,
+          fields := [{ name := "code", size := 4, align := 4, ebClasses := [some .integer] }] } ] }
+
+/-- `enum FloatPayloadEnum { Empty, Val(f64) }` (16B: `tag: u32` at 0, `f64` at 8). -/
+def enumFloatPayload : PayloadEnumSpec :=
+  { name := "FloatPayloadEnum"
+    tagSize := 4
+    tagAlign := 4
+    variants :=
+      [ { name := "Empty", tagValue := 0, fields := [] }
+      , { name := "Val", tagValue := 1,
+          fields := [{ name := "x", size := 8, align := 8, ebClasses := [some .sse] }] } ] }
+
+/-- `enum LargeShapeEnum { Empty, Point(f64, f64) }` (24B: `tag: u32` at 0, 16B payload at 8). -/
+def enumLargeShape : PayloadEnumSpec :=
+  { name := "LargeShapeEnum"
+    tagSize := 4
+    tagAlign := 4
+    variants :=
+      [ { name := "Empty", tagValue := 0, fields := [] }
+      , { name := "Point", tagValue := 1,
+          fields :=
+            [ { name := "x", size := 8, align := 8, ebClasses := [some .sse] }
+            , { name := "y", size := 8, align := 8, ebClasses := [some .sse] } ] } ] }
+
+theorem witness_result_u64_err_layout_and_abi :
+    let layout := computePayloadEnumLayout enumResultU64Err
+    let ty := payloadEnumToTypeLayout enumResultU64Err
+    layout.payloadOffset = 8 ∧
+    layout.totalSize = 16 ∧
+    layout.totalAlign = 8 ∧
+    classifyPayloadEnumEightbytes enumResultU64Err = (.integer, .integer) ∧
+    (classifyCall .sysvAmd64 .externC false ty [ty]).ret = .retInTwoRegs (.gpr .rax) (.gpr .rdx) ∧
+    (classifyCall .sysvAmd64 .externC false ty [ty]).args = [.inTwoRegs (.gpr .rdi) (.gpr .rsi)] ∧
+    (classifyCall .win64Msvc .externC false ty [ty]).ret = .retSret .rcx := by
+  decide
+
+theorem witness_float_payload_enum_layout_and_abi :
+    let layout := computePayloadEnumLayout enumFloatPayload
+    let ty := payloadEnumToTypeLayout enumFloatPayload
+    layout.payloadOffset = 8 ∧
+    layout.totalSize = 16 ∧
+    layout.totalAlign = 8 ∧
+    classifyPayloadEnumEightbytes enumFloatPayload = (.integer, .sse) ∧
+    (classifyCall .sysvAmd64 .externC false ty [ty]).ret = .retInTwoRegs (.gpr .rax) (.xmm .xmm0) ∧
+    (classifyCall .sysvAmd64 .externC false ty [ty]).args = [.inTwoRegs (.gpr .rdi) (.xmm .xmm0)] ∧
+    (classifyCall .win64Msvc .externC false ty [ty]).ret = .retSret .rcx := by
+  decide
+
+theorem witness_large_shape_enum_layout_and_abi :
+    let layout := computePayloadEnumLayout enumLargeShape
+    let ty := payloadEnumToTypeLayout enumLargeShape
+    layout.payloadOffset = 8 ∧
+    layout.totalSize = 24 ∧
+    layout.totalAlign = 8 ∧
+    classifyPayloadEnumEightbytes enumLargeShape = (.memory, .memory) ∧
+    (classifyCall .sysvAmd64 .externC false ty [ty]).ret = .retSret .rdi ∧
+    (classifyCall .sysvAmd64 .externC false ty [ty]).args = [.byValStack 0 24] ∧
+    (classifyCall .win64Msvc .externC false ty [ty]).ret = .retSret .rcx := by
+  decide
+
 end FermixFormal.AbiClassifier

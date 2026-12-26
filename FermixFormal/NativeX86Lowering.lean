@@ -28,6 +28,15 @@ x86_64/ELF64 backend:
    - Compiling `FCoreV2.Expr` to an abstract x86_64 stack/ALU instruction sequence preserves
      the exact `BitVec 64` word semantics of `evalExpr`, and conditional-branch lowering
      makes the same taken/not-taken decision as high-level `evalCond`.
+5. **Aggregate return-slot (`ret_slot`) liveness and disjointness (`lowerAggregateCall`,
+   `allocSlot_live`, `allocSlot_disjoint_from_prior`, `restoreTemp_preserves_retSlot_live`,
+   `lowerAggregateCall_retSlot_disjoint_from_args`,
+   `lowerAggregateCall_retSlot_disjoint_from_subsequent`,
+   `buggy_restore_overlaps_counterexample`)**:
+   - Formalizes the monotonic stack-frame temporary allocator for caller-allocated aggregate
+     return slots (`#705` use-after-pop prevention on Win64 and SysV), proving non-overlap with
+     argument temporaries and subsequent/chained allocations, plus a counterexample for the
+     buggy post-argument `ret_slot` allocation order.
 -/
 
 namespace FermixFormal.NativeX86Lowering
@@ -390,5 +399,273 @@ theorem x64_expr_lowering_concrete_witness :
     (execProg (fun _ => 7#64) { stack := [], condFlag := false } (compileExpr e)).stack =
       [13#64] := by
   decide
+
+/-! ## 5. Caller Aggregate `ret_slot` Liveness and Disjointness Invariant (`#705`) -/
+
+/-- Monotonic stack-frame temporary allocator state.
+`tempBytes` tracks the current live temporary watermark, and `maxTempBytes` tracks the
+frame's high-water mark across all temporary allocations. -/
+structure FrameState where
+  tempBytes : Nat
+  maxTempBytes : Nat
+  deriving DecidableEq, Repr
+
+/-- A non-empty contiguous stack-frame slot `[offset, offset + size)`. -/
+structure SlotSpan where
+  offset : Nat
+  size : Nat
+  size_pos : 0 < size
+  deriving DecidableEq
+
+/-- Two stack-frame slots are disjoint when their half-open byte ranges do not overlap. -/
+def SlotSpan.disjoint (a b : SlotSpan) : Prop :=
+  a.offset + a.size ≤ b.offset ∨ b.offset + b.size ≤ a.offset
+
+/-- A stack-frame slot is live in frame state `st` when it lies completely below the live
+temporary watermark `tempBytes` and the watermark does not exceed `maxTempBytes`. -/
+def SlotSpan.liveIn (s : SlotSpan) (st : FrameState) : Prop :=
+  s.offset + s.size ≤ st.tempBytes ∧ st.tempBytes ≤ st.maxTempBytes
+
+theorem SlotSpan.disjoint_symm {a b : SlotSpan} (h : SlotSpan.disjoint a b) :
+    SlotSpan.disjoint b a := by
+  exact h.symm
+
+theorem alignUp16_pos {n : Nat} (hpos : 0 < n) : 0 < alignUp16 n :=
+  Nat.lt_of_lt_of_le hpos (alignUp16_ge n)
+
+/-- Allocate a 16-byte-aligned temporary slot from the frame watermark. -/
+def allocSlot (st : FrameState) (rawSize : Nat) (hpos : 0 < rawSize) :
+    SlotSpan × FrameState :=
+  let aligned := alignUp16 rawSize
+  let slot : SlotSpan :=
+    { offset := st.tempBytes
+      size := aligned
+      size_pos := alignUp16_pos hpos }
+  let newTemp := st.tempBytes + aligned
+  let st' : FrameState :=
+    { tempBytes := newTemp
+      maxTempBytes := max st.maxTempBytes newTemp }
+  (slot, st')
+
+/-- Restore the live temporary watermark to `savedMark` while retaining the high-water mark. -/
+def restoreTemp (st : FrameState) (savedMark : Nat) : FrameState :=
+  { tempBytes := savedMark
+    maxTempBytes := st.maxTempBytes }
+
+/-- Allocate a sequence of positive-sized argument temporaries in order. -/
+def allocSlots (st : FrameState) : List { n : Nat // 0 < n } → List SlotSpan × FrameState
+  | [] => ([], st)
+  | ⟨sz, hpos⟩ :: rest =>
+    let (s, st1) := allocSlot st sz hpos
+    let (ss, st2) := allocSlots st1 rest
+    (s :: ss, st2)
+
+/-- Result of the safe caller-allocated aggregate call lowering protocol:
+1. Allocate `retSlot` first.
+2. Record `argMark` after `retSlot`.
+3. Allocate all argument temporaries at `≥ argMark`.
+4. Restore `tempBytes := argMark` so argument temporaries are reclaimed while `retSlot` stays live. -/
+structure CallLoweringResult where
+  retSlot : SlotSpan
+  argMark : Nat
+  argSlots : List SlotSpan
+  afterArgs : FrameState
+  afterRestore : FrameState
+
+/-- Safe aggregate call lowering (`parse_call` invariant on both Win64 and SysV). -/
+def lowerAggregateCall (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+    (argSizes : List { n : Nat // 0 < n }) : CallLoweringResult :=
+  let (retSlot, stAfterRet) := allocSlot st retSize hret
+  let argMark := stAfterRet.tempBytes
+  let (argSlots, afterArgs) := allocSlots stAfterRet argSizes
+  let afterRestore := restoreTemp afterArgs argMark
+  { retSlot, argMark, argSlots, afterArgs, afterRestore }
+
+/-- Result of the buggy pre-`#705` call lowering protocol:
+record `savedMark`, evaluate/allocate argument temporaries, allocate `retSlot` after them,
+and then restore `tempBytes := savedMark` (prematurely popping `retSlot`). -/
+structure BuggyCallLoweringResult where
+  savedMark : Nat
+  argSlots : List SlotSpan
+  retSlot : SlotSpan
+  afterRestore : FrameState
+
+/-- Buggy post-argument `ret_slot` allocation protocol. -/
+def lowerAggregateCallBuggy (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+    (argSizes : List { n : Nat // 0 < n }) : BuggyCallLoweringResult :=
+  let savedMark := st.tempBytes
+  let (argSlots, stAfterArgs) := allocSlots st argSizes
+  let (retSlot, stAfterRet) := allocSlot stAfterArgs retSize hret
+  let afterRestore := restoreTemp stAfterRet savedMark
+  { savedMark, argSlots, retSlot, afterRestore }
+
+/-- **`allocSlot_live`**: A newly allocated slot is live in the resulting `FrameState`. -/
+theorem allocSlot_live (st : FrameState) (rawSize : Nat) (hpos : 0 < rawSize) :
+    let (slot, st') := allocSlot st rawSize hpos
+    SlotSpan.liveIn slot st' := by
+  simp only [allocSlot, SlotSpan.liveIn]
+  constructor <;> omega
+
+/-- **`allocSlot_disjoint_from_prior`**: Any slot allocated from `st` is disjoint from every
+slot already live in `st`. -/
+theorem allocSlot_disjoint_from_prior (st : FrameState) (rawSize : Nat) (hpos : 0 < rawSize)
+    (prior : SlotSpan) (hlive : SlotSpan.liveIn prior st) :
+    let (slot, _) := allocSlot st rawSize hpos
+    SlotSpan.disjoint prior slot := by
+  simp only [allocSlot, SlotSpan.disjoint]
+  left
+  exact hlive.1
+
+/-- `allocSlot` never decreases `tempBytes`. -/
+theorem allocSlot_tempBytes_mono (st : FrameState) (rawSize : Nat) (hpos : 0 < rawSize) :
+    st.tempBytes ≤ (allocSlot st rawSize hpos).2.tempBytes := by
+  simp only [allocSlot]
+  omega
+
+/-- `allocSlot` never decreases `maxTempBytes`. -/
+theorem allocSlot_maxTempBytes_mono (st : FrameState) (rawSize : Nat) (hpos : 0 < rawSize) :
+    st.maxTempBytes ≤ (allocSlot st rawSize hpos).2.maxTempBytes := by
+  simp only [allocSlot]
+  omega
+
+/-- `allocSlots` never decreases `tempBytes`. -/
+theorem allocSlots_tempBytes_mono (st : FrameState) (sizes : List { n : Nat // 0 < n }) :
+    st.tempBytes ≤ (allocSlots st sizes).2.tempBytes := by
+  induction sizes generalizing st with
+  | nil => simp [allocSlots]
+  | cons sz rest ih =>
+    simp only [allocSlots]
+    exact Nat.le_trans (allocSlot_tempBytes_mono st sz.1 sz.2) (ih (allocSlot st sz.1 sz.2).2)
+
+/-- `allocSlots` never decreases `maxTempBytes`. -/
+theorem allocSlots_maxTempBytes_mono (st : FrameState) (sizes : List { n : Nat // 0 < n }) :
+    st.maxTempBytes ≤ (allocSlots st sizes).2.maxTempBytes := by
+  induction sizes generalizing st with
+  | nil => simp [allocSlots]
+  | cons sz rest ih =>
+    simp only [allocSlots]
+    exact Nat.le_trans (allocSlot_maxTempBytes_mono st sz.1 sz.2) (ih (allocSlot st sz.1 sz.2).2)
+
+/-- Every slot produced by `allocSlots st sizes` begins at or above `st.tempBytes`. -/
+theorem allocSlots_offset_ge (st : FrameState) (sizes : List { n : Nat // 0 < n }) :
+    ∀ s ∈ (allocSlots st sizes).1, st.tempBytes ≤ s.offset := by
+  induction sizes generalizing st with
+  | nil =>
+    intro s hs
+    cases hs
+  | cons sz rest ih =>
+    intro s hs
+    simp only [allocSlots] at hs
+    rcases List.mem_cons.mp hs with rfl | hmem
+    · simp only [allocSlot, Nat.le_refl]
+    · have hmono := allocSlot_tempBytes_mono st sz.1 sz.2
+      exact Nat.le_trans hmono (ih (allocSlot st sz.1 sz.2).2 s hmem)
+
+/-- **`restoreTemp_preserves_retSlot_live`**: Restoring `tempBytes := argMark` after argument
+evaluation keeps `retSlot` live whenever `retSlot` fits within `argMark` and `argMark` does
+not exceed the current watermark. -/
+theorem restoreTemp_preserves_retSlot_live (retSlot : SlotSpan) (st : FrameState)
+    (argMark : Nat)
+    (hret : retSlot.offset + retSlot.size ≤ argMark)
+    (hmark : argMark ≤ st.maxTempBytes) :
+    SlotSpan.liveIn retSlot (restoreTemp st argMark) := by
+  simp only [SlotSpan.liveIn, restoreTemp]
+  exact ⟨hret, hmark⟩
+
+/-- Under `lowerAggregateCall`, `retSlot` remains live after restoring `argMark`. -/
+theorem lowerAggregateCall_retSlot_live_after_restore
+    (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+    (argSizes : List { n : Nat // 0 < n }) :
+    let res := lowerAggregateCall st retSize hret argSizes
+    SlotSpan.liveIn res.retSlot res.afterRestore := by
+  simp only [lowerAggregateCall]
+  have hliveRet := allocSlot_live st retSize hret
+  have hmax := allocSlots_maxTempBytes_mono (allocSlot st retSize hret).2 argSizes
+  exact restoreTemp_preserves_retSlot_live
+    (allocSlot st retSize hret).1
+    (allocSlots (allocSlot st retSize hret).2 argSizes).2
+    (allocSlot st retSize hret).2.tempBytes
+    hliveRet.1
+    (Nat.le_trans hliveRet.2 hmax)
+
+/-- **`lowerAggregateCall_retSlot_disjoint_from_args`**: `retSlot` is disjoint from every
+argument temporary allocated after `argMark`. -/
+theorem lowerAggregateCall_retSlot_disjoint_from_args
+    (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+    (argSizes : List { n : Nat // 0 < n }) :
+    let res := lowerAggregateCall st retSize hret argSizes
+    ∀ s ∈ res.argSlots, SlotSpan.disjoint res.retSlot s := by
+  simp only [lowerAggregateCall]
+  intro s hs
+  have hge := allocSlots_offset_ge (allocSlot st retSize hret).2 argSizes s hs
+  have hliveRet := allocSlot_live st retSize hret
+  left
+  exact Nat.le_trans hliveRet.1 hge
+
+/-- **`lowerAggregateCall_retSlot_disjoint_from_subsequent`**: `retSlot` is disjoint from any
+subsequent sibling temporary allocated after restoring `argMark`. -/
+theorem lowerAggregateCall_retSlot_disjoint_from_subsequent
+    (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+    (argSizes : List { n : Nat // 0 < n })
+    (nextSize : Nat) (hnext : 0 < nextSize) :
+    let res := lowerAggregateCall st retSize hret argSizes
+    let (nextSlot, _) := allocSlot res.afterRestore nextSize hnext
+    SlotSpan.disjoint res.retSlot nextSlot := by
+  have hlive := lowerAggregateCall_retSlot_live_after_restore st retSize hret argSizes
+  exact allocSlot_disjoint_from_prior _ nextSize hnext _ hlive
+
+/-- Chained/nested aggregate call corollary: if a second aggregate call runs immediately after
+restoring the first call's `argMark`, the first `retSlot` is disjoint from the second call's
+`retSlot` and all of its argument temporaries, and remains live after the second restore. -/
+theorem lowerAggregateCall_retSlot_disjoint_from_chained_call
+    (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+    (argSizes : List { n : Nat // 0 < n })
+    (retSize2 : Nat) (hret2 : 0 < retSize2)
+    (argSizes2 : List { n : Nat // 0 < n }) :
+    let res1 := lowerAggregateCall st retSize hret argSizes
+    let res2 := lowerAggregateCall res1.afterRestore retSize2 hret2 argSizes2
+    SlotSpan.disjoint res1.retSlot res2.retSlot ∧
+    (∀ s ∈ res2.argSlots, SlotSpan.disjoint res1.retSlot s) ∧
+    SlotSpan.liveIn res1.retSlot res2.afterRestore := by
+  dsimp only
+  have hlive1 := lowerAggregateCall_retSlot_live_after_restore st retSize hret argSizes
+  have hretDisj := lowerAggregateCall_retSlot_disjoint_from_subsequent
+    st retSize hret argSizes retSize2 hret2
+  refine ⟨hretDisj, ?_, ?_⟩
+  · intro s hs
+    have hge := allocSlots_offset_ge
+      (allocSlot (lowerAggregateCall st retSize hret argSizes).afterRestore retSize2 hret2).2
+      argSizes2 s hs
+    have hmono := allocSlot_tempBytes_mono
+      (lowerAggregateCall st retSize hret argSizes).afterRestore retSize2 hret2
+    left
+    exact Nat.le_trans hlive1.1 (Nat.le_trans hmono hge)
+  · have hlive2 := lowerAggregateCall_retSlot_live_after_restore
+      (lowerAggregateCall st retSize hret argSizes).afterRestore retSize2 hret2 argSizes2
+    have hmonoMark := allocSlot_tempBytes_mono
+      (lowerAggregateCall st retSize hret argSizes).afterRestore retSize2 hret2
+    simp only [lowerAggregateCall, restoreTemp, SlotSpan.liveIn] at hlive1 hlive2 hmonoMark ⊢
+    constructor
+    · exact Nat.le_trans hlive1.1 hmonoMark
+    · exact hlive2.2
+
+/-- **`buggy_restore_overlaps_counterexample`**: Concrete witness demonstrating that the old
+post-argument `ret_slot` allocation order violates disjointness once `tempBytes` is restored
+to `savedMark` and a subsequent temporary is allocated.
+
+With `st = { tempBytes := 0, maxTempBytes := 0 }`, one 16-byte argument temp (`[0, 16)`),
+a 32-byte `retSlot` (`[16, 48)`), and a subsequent 32-byte temp (`[0, 32)`), `retSlot` and
+`nextSlot` overlap on `[16, 32)`. -/
+theorem buggy_restore_overlaps_counterexample :
+    ∃ (st : FrameState) (retSize : Nat) (hret : 0 < retSize)
+      (argSizes : List { n : Nat // 0 < n })
+      (nextSize : Nat) (hnext : 0 < nextSize),
+      let res := lowerAggregateCallBuggy st retSize hret argSizes
+      let (nextSlot, _) := allocSlot res.afterRestore nextSize hnext
+      ¬ SlotSpan.disjoint res.retSlot nextSlot := by
+  refine ⟨⟨0, 0⟩, 32, by decide, [⟨16, by decide⟩], 32, by decide, ?_⟩
+  simp only [lowerAggregateCallBuggy, allocSlots, allocSlot, restoreTemp, alignUp16,
+    SlotSpan.disjoint]
+  omega
 
 end FermixFormal.NativeX86Lowering

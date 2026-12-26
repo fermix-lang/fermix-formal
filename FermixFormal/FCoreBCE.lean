@@ -519,4 +519,62 @@ theorem erase_ghost_preserves_evalGStmt (k : Nat) (s : GStmt) (σ : RStore) (γ1
   rw [ghost_erasure_zero_byte_sound k (eraseGhost s) σ γ2]
   rw [erase_ghost_idempotent s]
 
+/-! ## 5. Sub-`K` Window Bounds Equivalence (`fermix#643` & `fermix#701`) -/
+
+/-- Exact underflow-free `≤` window equivalence on `Nat`:
+when `k ≤ len`, `idx ≤ len - k` holds if and only if `idx + k ≤ len`. -/
+theorem subK_le_window_iff {idx len k : Nat} (hk : k ≤ len) :
+    idx ≤ len - k ↔ idx + k ≤ len := by
+  omega
+
+/-- Exact underflow-free `≤` window equivalence on `UInt64`:
+when `k.toNat ≤ len.toNat`, subtraction `len - k` does not wrap around, so
+`idx.toNat ≤ (len - k).toNat` holds if and only if `idx.toNat + k.toNat ≤ len.toNat`. -/
+theorem subK_le_window_iff_u64 {idx len k : UInt64} (hk : k.toNat ≤ len.toNat) :
+    idx.toNat ≤ (len - k).toNat ↔ idx.toNat + k.toNat ≤ len.toNat := by
+  have hsub : (len - k).toNat = len.toNat - k.toNat :=
+    UInt64.toNat_sub_of_le len k (UInt64.le_iff_toNat_le.mpr hk)
+  rw [hsub]
+  omega
+
+/-- Exact underflow-free `<` window equivalence (`K + 1` window fact):
+`k ≤ len` (NOT `k + 1 ≤ len`) is sufficient for `idx < len - k ↔ idx + (k + 1) ≤ len`,
+including the exact boundary `len = k` where both sides are vacuous (`False`). -/
+theorem subK_lt_window_iff {idx len k : Nat} (hk : k ≤ len) :
+    idx < len - k ↔ idx + (k + 1) ≤ len := by
+  omega
+
+/-- Exact `UInt64` version of `subK_lt_window_iff` when `k.toNat ≤ len.toNat`. -/
+theorem subK_lt_window_iff_u64 {idx len k : UInt64} (hk : k.toNat ≤ len.toNat) :
+    idx.toNat < (len - k).toNat ↔ idx.toNat + (k.toNat + 1) ≤ len.toNat := by
+  have hsub : (len - k).toNat = len.toNat - k.toNat :=
+    UInt64.toNat_sub_of_le len k (UInt64.le_iff_toNat_le.mpr hk)
+  rw [hsub]
+  omega
+
+/-- Exact boundary check when `len = k`: both sides of `subK_lt_window_iff` are vacuous. -/
+theorem subK_lt_window_boundary_eq (idx len : Nat) :
+    ¬ (idx < len - len) ∧ ¬ (idx + (len + 1) ≤ len) := by
+  omega
+
+/-- Offset-window elision soundness: under `k ≤ len` and `idx < len - k`,
+every offset `idx + d` with `d ≤ k` is strictly in bounds (`idx + d < len`),
+so `off`, `off + 1`, ..., `off + k` are all safe to access without bounds checks. -/
+theorem subK_window_elides_offset {idx len k d : Nat}
+    (hk : k ≤ len) (hidx : idx < len - k) (hd : d ≤ k) :
+    idx + d < len := by
+  omega
+
+/-- Concrete `UInt64` counterexample justifying the mandatory `len ≥ k` guard:
+when `len = 15 < k = 16` and `idx = 100`, wrapping subtraction yields
+`len - k = 2^64 - 1`, so `idx ≤ len - k` falsely holds while `idx.toNat + k.toNat ≤ len.toNat` is false. -/
+theorem subK_underflow_counterexample_u64 :
+    let len : UInt64 := 15
+    let k : UInt64 := 16
+    let idx : UInt64 := 100
+    len.toNat < k.toNat ∧
+    idx ≤ len - k ∧
+    ¬ (idx.toNat + k.toNat ≤ len.toNat) := by
+  decide
+
 end FermixFormal.FCoreBCE
