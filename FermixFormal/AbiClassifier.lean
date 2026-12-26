@@ -41,6 +41,7 @@ Key properties proved in this module:
 namespace FermixFormal.AbiClassifier
 
 open FermixFormal.NativeX86Lowering (Aligned16 alignUp16 alignUp16_ge alignUp16_mod)
+export FermixFormal.NativeX86Lowering (EightbyteClass GprReg XmmReg RegSlot)
 
 /-! ## 1. Targets, Linkage, and Type Layout Model -/
 
@@ -54,13 +55,6 @@ inductive TargetAbi where
 inductive LinkageKind where
   | internalStatic
   | externC
-  deriving DecidableEq, Repr, BEq
-
-/-- SysV AMD64 eightbyte classification lattice (`MEMORY` > `INTEGER` > `SSE`). -/
-inductive EightbyteClass where
-  | integer
-  | sse
-  | memory
   deriving DecidableEq, Repr, BEq
 
 /-- SysV AMD64 §3.2.3 eightbyte class merge operator. -/
@@ -106,35 +100,6 @@ inductive TypeLayout where
   | sliceAgg
   /-- Void return type. -/
   | voidTy
-  deriving DecidableEq, Repr, BEq
-
-/-- General-purpose registers used in SysV AMD64 and Win64 argument/return passing. -/
-inductive GprReg where
-  | rdi
-  | rsi
-  | rdx
-  | rcx
-  | r8
-  | r9
-  | rax
-  deriving DecidableEq, Repr, BEq
-
-/-- SSE/XMM vector registers used for floating-point argument/return passing. -/
-inductive XmmReg where
-  | xmm0
-  | xmm1
-  | xmm2
-  | xmm3
-  | xmm4
-  | xmm5
-  | xmm6
-  | xmm7
-  deriving DecidableEq, Repr, BEq
-
-/-- A physical register slot (either GPR or XMM). -/
-inductive RegSlot where
-  | gpr (r : GprReg)
-  | xmm (x : XmmReg)
   deriving DecidableEq, Repr, BEq
 
 /-- Parameter passing decision for a single argument. -/
@@ -1594,7 +1559,7 @@ private theorem foldr_merge_tag_integer_ne_sse (pOff : Nat) (vs : List VariantLa
     cases hacc : rest.foldr (fun v acc => mergeOptClass (fieldsEightbyteClass pOff v.fields 0) acc)
         (some .integer) with
     | none =>
-      have : (some EightbyteClass.integer : Option EightbyteClass) ≠ some .sse := by decide
+      have : (some .integer : Option EightbyteClass) ≠ some .sse := by decide
       cases rest with
       | nil => simp at hacc
       | cons w ws =>

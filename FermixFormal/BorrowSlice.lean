@@ -866,4 +866,261 @@ theorem subslice_pkt_q_next_len_sound (q_next pktLen : Nat)
    fun heq => subslice_empty_one_past_end_safe q_next pktLen pktLen heq (Nat.le_refl pktLen),
    fun i hi_lt => (subslice_offset_in_bounds q_next pktLen pktLen i hlo (Nat.le_refl pktLen) hi_lt).2⟩
 
+/-! ## 8. Dynamic Signed-`i64` Subslice Lowering & Triple `N_TRAP(1)` Guards (`#708`) -/
+
+/-- Native backend trap code emitted for out-of-bounds or invalid subslice bounds (`N_TRAP(1)`). -/
+abbrev trapCodeSubsliceOob : Nat := 1
+
+/-- Outcome of lowering a dynamic subslice expression with runtime trap guards. -/
+inductive SubsliceResult (α : Type) where
+  | ok (val : α)
+  | trap (code : Nat)
+  deriving DecidableEq, Repr, BEq
+
+/-- All four syntactic subslice range forms for signed `i64` bounds. -/
+inductive SubsliceForm where
+  /-- Explicit range `s[lo..hi]`. -/
+  | range (lo hi : BitVec 64)
+  /-- Open-ended suffix `s[lo..]`, resolved to `(lo, len)`. -/
+  | toEnd (lo : BitVec 64)
+  /-- Open-started prefix `s[..hi]`, resolved to `(0, hi)`. -/
+  | fromStart (hi : BitVec 64)
+  /-- Full slice `s[..]`, resolved to `(0, len)`. -/
+  | full
+  deriving DecidableEq, Repr, BEq
+
+/-- Resolve omitted bounds against the runtime slice length `len`. -/
+def SubsliceForm.resolve (len : BitVec 64) : SubsliceForm → BitVec 64 × BitVec 64
+  | .range lo hi => (lo, hi)
+  | .toEnd lo => (lo, len)
+  | .fromStart hi => (0#64, hi)
+  | .full => (0#64, len)
+
+/-- Runtime fat slice representation `(ptr, len)` with 64-bit length word. -/
+structure DynSlice where
+  ptr : Nat
+  len : BitVec 64
+  deriving DecidableEq, Repr, BEq
+
+/-- Guard 1 (`#708`): signed `i64` lower bound is negative (`lo < 0`). -/
+def dynSubsliceGuard1NegLo (lo : BitVec 64) : Bool :=
+  decide (lo.toInt < 0)
+
+/-- Guard 2 (`#708`): signed `i64` bounds are reversed (`hi < lo`). -/
+def dynSubsliceGuard2HiLtLo (lo hi : BitVec 64) : Bool :=
+  decide (hi.toInt < lo.toInt)
+
+/-- Guard 3 (`#708`): unsigned 64-bit upper bound exceeds length (`(u64)hi > (u64)len`). -/
+def dynSubsliceGuard3U64HiGtLen (hi len : BitVec 64) : Bool :=
+  decide (len.toNat < hi.toNat)
+
+/-- Lowered dynamic subslice semantics enforcing the exact triple `N_TRAP(1)` runtime guards:
+1. `lo < 0` (signed) → `trap 1`
+2. `hi < lo` (signed) → `trap 1`
+3. `(u64)hi > (u64)len` (unsigned) → `trap 1`
+Otherwise returns `{ ptr := s.ptr + lo.toNat, len := hi - lo }`. -/
+def lowerDynSubslice (s : DynSlice) (form : SubsliceForm) : SubsliceResult DynSlice :=
+  let (lo, hi) := form.resolve s.len
+  if dynSubsliceGuard1NegLo lo then
+    .trap trapCodeSubsliceOob
+  else if dynSubsliceGuard2HiLtLo lo hi then
+    .trap trapCodeSubsliceOob
+  else if dynSubsliceGuard3U64HiGtLen hi s.len then
+    .trap trapCodeSubsliceOob
+  else
+    .ok { ptr := s.ptr + lo.toNat, len := hi - lo }
+
+private theorem bitvec64_toNat_eq_toInt_of_nonneg (x : BitVec 64) (h : 0 ≤ x.toInt) :
+    (x.toNat : Int) = x.toInt := by
+  by_cases hlt : x.toNat < 2 ^ 63
+  · simp [BitVec.toInt, show 2 * x.toNat < 2 ^ 64 by omega]
+  · exfalso
+    have : x.toInt = (x.toNat : Int) - 2 ^ 64 := by
+      simp [BitVec.toInt, show ¬ (2 * x.toNat < 2 ^ 64) by omega]
+    have hpow := x.isLt
+    omega
+
+/-- **Triple-guard success soundness**: passing all 3 guards implies `0 ≤ lo ≤ hi ≤ len`
+(both signed and unsigned), zero subtraction underflow, `sub.len ≤ len`, and exact pointer
+offset `s.ptr + lo.toNat`. -/
+theorem dynSubslice_ok_implies_bounds (s sub : DynSlice) (lo hi : BitVec 64)
+    (hok : lowerDynSubslice s (.range lo hi) = .ok sub) :
+    0 ≤ lo.toInt ∧
+    lo.toInt ≤ hi.toInt ∧
+    lo.toNat ≤ hi.toNat ∧
+    hi.toNat ≤ s.len.toNat ∧
+    sub.len.toNat = hi.toNat - lo.toNat ∧
+    sub.len.toNat ≤ s.len.toNat ∧
+    sub.ptr = s.ptr + lo.toNat := by
+  unfold lowerDynSubslice SubsliceForm.resolve at hok
+  dsimp only at hok
+  unfold dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen at hok
+  by_cases h1 : lo.toInt < 0
+  · simp [h1] at hok
+  · by_cases h2 : hi.toInt < lo.toInt
+    · simp [h1, h2] at hok
+    · by_cases h3 : s.len.toNat < hi.toNat
+      · simp [h1, h2, h3] at hok
+      · simp only [h1, h2, h3, decide_false, Bool.false_eq_true, ↓reduceIte,
+          SubsliceResult.ok.injEq] at hok
+        subst hok
+        have hlo0 : 0 ≤ lo.toInt := by omega
+        have hlo_hi_i : lo.toInt ≤ hi.toInt := by omega
+        have hhi0 : 0 ≤ hi.toInt := by omega
+        have hlo_nat : (lo.toNat : Int) = lo.toInt := bitvec64_toNat_eq_toInt_of_nonneg lo hlo0
+        have hhi_nat : (hi.toNat : Int) = hi.toInt := bitvec64_toNat_eq_toInt_of_nonneg hi hhi0
+        have hlo_le_hi : lo.toNat ≤ hi.toNat := by omega
+        have hhi_le_len : hi.toNat ≤ s.len.toNat := by omega
+        have hsub : (hi - lo).toNat = hi.toNat - lo.toNat := by
+          rw [BitVec.toNat_sub_of_le (BitVec.le_def.mpr hlo_le_hi)]
+        exact ⟨hlo0, hlo_hi_i, hlo_le_hi, hhi_le_len, hsub, by dsimp only; omega, rfl⟩
+
+/-- **Refinement into Section 7's `SliceView.subSlice`**: when `lowerDynSubslice` succeeds on
+`⟨view.ptr, BitVec.ofNat 64 view.len⟩`, `view.subSlice lo.toNat hi.toNat` succeeds with the
+exact same pointer offset and length. -/
+theorem dynSubslice_ok_refines_nat_subSlice (view : SliceView) (lo hi : BitVec 64)
+    (sub : DynSlice) (hlen : view.len < 2 ^ 64)
+    (hok : lowerDynSubslice ⟨view.ptr, BitVec.ofNat 64 view.len⟩ (.range lo hi) = .ok sub) :
+    ∃ vsub, view.subSlice lo.toNat hi.toNat = .ok vsub ∧
+      vsub.ptr = sub.ptr ∧ vsub.len = sub.len.toNat := by
+  have hb := dynSubslice_ok_implies_bounds ⟨view.ptr, BitVec.ofNat 64 view.len⟩ sub lo hi hok
+  rcases hb with ⟨_, _, hlo_hi, hhi_len, hsub_len, _, hptr⟩
+  have hlen_nat : (BitVec.ofNat 64 view.len).toNat = view.len := by
+    simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlen]
+  rw [hlen_nat] at hhi_len
+  refine ⟨{ root := view.root, ptr := view.ptr + lo.toNat, len := hi.toNat - lo.toNat,
+            kind := view.kind, scope := view.scope }, ?_, hptr.symm, hsub_len.symm⟩
+  simp [SliceView.subSlice, hlo_hi, hhi_len]
+
+/-- **Guard 1 trap**: negative signed `lo` always triggers `N_TRAP(1)`. -/
+theorem dynSubslice_guard1_neg_lo_traps (s : DynSlice) (lo hi : BitVec 64)
+    (hneg : lo.toInt < 0) :
+    lowerDynSubslice s (.range lo hi) = .trap 1 := by
+  simp [lowerDynSubslice, SubsliceForm.resolve, dynSubsliceGuard1NegLo, hneg, trapCodeSubsliceOob]
+
+/-- **Guard 2 trap**: reversed signed bounds (`hi < lo`) trigger `N_TRAP(1)`. -/
+theorem dynSubslice_guard2_hi_lt_lo_traps (s : DynSlice) (lo hi : BitVec 64)
+    (hrev : hi.toInt < lo.toInt) :
+    lowerDynSubslice s (.range lo hi) = .trap 1 := by
+  unfold lowerDynSubslice SubsliceForm.resolve dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo
+  by_cases h1 : lo.toInt < 0 <;> simp [h1, hrev, trapCodeSubsliceOob]
+
+/-- **Guard 3 trap**: unsigned `(u64)hi > (u64)len` triggers `N_TRAP(1)`. -/
+theorem dynSubslice_guard3_u64_hi_gt_len_traps (s : DynSlice) (lo hi : BitVec 64)
+    (hgt : s.len.toNat < hi.toNat) :
+    lowerDynSubslice s (.range lo hi) = .trap 1 := by
+  unfold lowerDynSubslice SubsliceForm.resolve
+    dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen
+  by_cases h1 : lo.toInt < 0
+  · simp [h1, trapCodeSubsliceOob]
+  · by_cases h2 : hi.toInt < lo.toInt <;> simp [h1, h2, hgt, trapCodeSubsliceOob]
+
+/-- **Exact triple-guard trap characterization**: `lowerDynSubslice` traps with `N_TRAP(1)` iff
+at least one of the three guards is violated. -/
+theorem dynSubslice_any_guard_violated_traps (s : DynSlice) (lo hi : BitVec 64) :
+    lowerDynSubslice s (.range lo hi) = .trap 1 ↔
+      lo.toInt < 0 ∨ hi.toInt < lo.toInt ∨ s.len.toNat < hi.toNat := by
+  constructor
+  · intro ht
+    by_cases h1 : lo.toInt < 0
+    · exact Or.inl h1
+    · by_cases h2 : hi.toInt < lo.toInt
+      · exact Or.inr (Or.inl h2)
+      · by_cases h3 : s.len.toNat < hi.toNat
+        · exact Or.inr (Or.inr h3)
+        · unfold lowerDynSubslice SubsliceForm.resolve
+            dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen at ht
+          simp [h1, h2, h3] at ht
+  · rintro (h1 | h2 | h3)
+    · exact dynSubslice_guard1_neg_lo_traps s lo hi h1
+    · exact dynSubslice_guard2_hi_lt_lo_traps s lo hi h2
+    · exact dynSubslice_guard3_u64_hi_gt_len_traps s lo hi h3
+
+/-- **Empty subslice soundness (`lo = hi ≤ len`)**: yields a valid zero-length slice at
+`s.ptr + lo.toNat` with zero dereferenceable elements. -/
+theorem dynSubslice_empty_eq_bounds_ok (s : DynSlice) (lo hi : BitVec 64)
+    (hnonneg : 0 ≤ lo.toInt) (heq : lo = hi) (hle : hi.toNat ≤ s.len.toNat) :
+    lowerDynSubslice s (.range lo hi) = .ok { ptr := s.ptr + lo.toNat, len := 0#64 } ∧
+    ∀ i : Nat, ¬ i < (0#64).toNat := by
+  subst heq
+  refine ⟨?_, fun i hi_lt => by simp at hi_lt⟩
+  unfold lowerDynSubslice SubsliceForm.resolve
+    dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen
+  simp [show ¬ lo.toInt < 0 by omega, show ¬ s.len.toNat < lo.toNat by omega]
+
+/-- **Omitted full slice (`s[..]`)**: identity whenever `s.len` is non-negative signed `i64`. -/
+theorem dynSubslice_full_is_identity (s : DynSlice) (hlen : 0 ≤ s.len.toInt) :
+    lowerDynSubslice s .full = .ok s := by
+  unfold lowerDynSubslice SubsliceForm.resolve
+    dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen
+  simp [show ¬ s.len.toInt < 0 by omega]
+
+/-- **Omitted prefix slice (`s[..hi]`)**: succeeds iff `0 ≤ hi.toInt ∧ hi.toNat ≤ s.len.toNat`
+with `ptr = s.ptr` and `len = hi`, else traps with `N_TRAP(1)`. -/
+theorem dynSubslice_fromStart_sound (s : DynSlice) (hi : BitVec 64) :
+    (0 ≤ hi.toInt ∧ hi.toNat ≤ s.len.toNat →
+      lowerDynSubslice s (.fromStart hi) = .ok { ptr := s.ptr, len := hi }) ∧
+    (hi.toInt < 0 ∨ s.len.toNat < hi.toNat →
+      lowerDynSubslice s (.fromStart hi) = .trap 1) := by
+  have heq : lowerDynSubslice s (.fromStart hi) = lowerDynSubslice s (.range 0#64 hi) := rfl
+  rw [heq]
+  constructor
+  · rintro ⟨hhi0, hle⟩
+    unfold lowerDynSubslice SubsliceForm.resolve
+      dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen
+    simp [show ¬ hi.toInt < 0 by omega, show ¬ s.len.toNat < hi.toNat by omega]
+  · rintro (hneg | hgt)
+    · exact dynSubslice_guard2_hi_lt_lo_traps s 0#64 hi hneg
+    · exact dynSubslice_guard3_u64_hi_gt_len_traps s 0#64 hi hgt
+
+/-- **Omitted suffix slice (`s[lo..]`)**: for non-negative signed `s.len`, succeeds iff
+`0 ≤ lo.toInt ∧ lo.toNat ≤ s.len.toNat` with `ptr = s.ptr + lo.toNat` and `len = s.len - lo`,
+else traps with `N_TRAP(1)`. -/
+theorem dynSubslice_toEnd_sound (s : DynSlice) (lo : BitVec 64) (hlen : 0 ≤ s.len.toInt) :
+    (0 ≤ lo.toInt ∧ lo.toNat ≤ s.len.toNat →
+      lowerDynSubslice s (.toEnd lo) = .ok { ptr := s.ptr + lo.toNat, len := s.len - lo }) ∧
+    (lo.toInt < 0 ∨ s.len.toNat < lo.toNat →
+      lowerDynSubslice s (.toEnd lo) = .trap 1) := by
+  have heq : lowerDynSubslice s (.toEnd lo) = lowerDynSubslice s (.range lo s.len) := rfl
+  rw [heq]
+  have hlen_nat : (s.len.toNat : Int) = s.len.toInt := bitvec64_toNat_eq_toInt_of_nonneg s.len hlen
+  constructor
+  · rintro ⟨hlo0, hle⟩
+    have hlo_nat : (lo.toNat : Int) = lo.toInt := bitvec64_toNat_eq_toInt_of_nonneg lo hlo0
+    unfold lowerDynSubslice SubsliceForm.resolve
+      dynSubsliceGuard1NegLo dynSubsliceGuard2HiLtLo dynSubsliceGuard3U64HiGtLen
+    simp [show ¬ lo.toInt < 0 by omega, show ¬ s.len.toInt < lo.toInt by omega]
+  · rintro (hneg | hgt)
+    · exact dynSubslice_guard1_neg_lo_traps s lo s.len hneg
+    · by_cases h1 : lo.toInt < 0
+      · exact dynSubslice_guard1_neg_lo_traps s lo s.len h1
+      · apply dynSubslice_guard2_hi_lt_lo_traps
+        have hlo_nat : (lo.toNat : Int) = lo.toInt :=
+          bitvec64_toNat_eq_toInt_of_nonneg lo (by omega)
+        omega
+
+/-- **Counterexample — negative `lo` (`s[-1..4]`) traps with `N_TRAP(1)`**. -/
+theorem dynSubslice_neg_lo_counterexample :
+    lowerDynSubslice ⟨0x1000, 8#64⟩ (.range (-1#64) 4#64) = .trap 1 := by
+  decide
+
+/-- **Counterexample — reversed bounds (`s[5..2]`) trap with `N_TRAP(1)`**. -/
+theorem dynSubslice_reversed_bounds_counterexample :
+    lowerDynSubslice ⟨0x1000, 8#64⟩ (.range 5#64 2#64) = .trap 1 := by
+  decide
+
+/-- **Counterexample — `hi > len` (`s[2..10]`) traps with `N_TRAP(1)`**. -/
+theorem dynSubslice_hi_gt_len_counterexample :
+    lowerDynSubslice ⟨0x1000, 8#64⟩ (.range 2#64 10#64) = .trap 1 := by
+  decide
+
+/-- **Counterexample — signed-negative `hi = -1` interpreted as unsigned `u64` (`2^64 - 1 > 8`)**:
+Guard 3 itself fires on `(-1#64, 8#64)`, and both `s[0..-1]` and `s[..-1]` trap with `N_TRAP(1)`. -/
+theorem dynSubslice_neg_hi_u64_wrap_trap_witness :
+    dynSubsliceGuard3U64HiGtLen (-1#64) 8#64 = true ∧
+    (-1#64 : BitVec 64).toNat = 2 ^ 64 - 1 ∧
+    lowerDynSubslice ⟨0x1000, 8#64⟩ (.range 0#64 (-1#64)) = .trap 1 ∧
+    lowerDynSubslice ⟨0x1000, 8#64⟩ (.fromStart (-1#64)) = .trap 1 := by
+  decide
+
 end FermixFormal.BorrowSlice
