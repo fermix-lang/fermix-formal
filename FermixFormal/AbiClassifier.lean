@@ -1808,4 +1808,388 @@ theorem witness_large_shape_enum_layout_and_abi :
     (classifyCall .win64Msvc .externC false ty [ty]).ret = .retSret .rcx := by
   decide
 
+/-! ## 7. Recursive Structural Layout AST & Eightbyte Classifier
+
+Replaces pre-supplied `(eb0 eb1 : EightbyteClass)` annotations on `TypeLayout.structAgg`
+with a pure, structurally recursive SysV AMD64 eightbyte classifier over arbitrary layouts:
+primitive scalars (`i8..i64`, `u8..u64`, `f32`, `f64`, `ptr`), zero-length members,
+nested structs (natural or packed), fixed-size arrays, explicit-offset/unaligned
+cross-8B-boundary fields, and tagged payload enums (`tag + padding + variants`).
+
+Uses `Option EightbyteClass` for the four SysV AMD64 classes:
+`none` = `NO_CLASS`, `some .sse` = `SSE`, `some .integer` = `INTEGER`, `some .memory` = `MEMORY`.
+-/
+
+/-- Additional four-class algebra laws for `mergeOptClass` (complementing `mergeOptClass_comm`,
+`mergeOptClass_assoc`, `mergeOptClass_none_left`, `mergeOptClass_none_right`). -/
+theorem mergeOptClass_idem (a : Option EightbyteClass) :
+    mergeOptClass a a = a := by
+  cases a with
+  | none => rfl
+  | some c => simp [mergeOptClass, mergeClass_idem]
+
+theorem mergeOptClass_memory_left (a : Option EightbyteClass) :
+    mergeOptClass (some .memory) a = some .memory := by
+  cases a <;> simp [mergeOptClass, mergeClass_memory_left]
+
+theorem mergeOptClass_memory_right (a : Option EightbyteClass) :
+    mergeOptClass a (some .memory) = some .memory := by
+  cases a <;> simp [mergeOptClass, mergeClass_memory_right]
+
+theorem mergeOptClass_integer_dominates_sse :
+    mergeOptClass (some .integer) (some .sse) = some .integer ∧
+    mergeOptClass (some .sse) (some .integer) = some .integer :=
+  ⟨rfl, rfl⟩
+
+/-- Primitive ABI leaf types for recursive SysV AMD64 eightbyte classification. -/
+inductive AbiPrim where
+  | i8 | i16 | i32 | i64
+  | u8 | u16 | u32 | u64
+  | f32 | f64
+  | ptr
+  deriving DecidableEq, Repr, BEq
+
+def AbiPrim.size : AbiPrim → Nat
+  | .i8 | .u8 => 1
+  | .i16 | .u16 => 2
+  | .i32 | .u32 | .f32 => 4
+  | .i64 | .u64 | .f64 | .ptr => 8
+
+def AbiPrim.align : AbiPrim → Nat := AbiPrim.size
+
+def AbiPrim.ebClass : AbiPrim → EightbyteClass
+  | .f32 | .f64 => .sse
+  | _ => .integer
+
+/-- Recursive structural layout AST covering primitives, zero-length members, nested structs,
+fixed arrays, explicit-offset (including unaligned / cross-8B-boundary) structs, and tagged
+payload enums (`tag + padding + variants`). -/
+inductive StructuralLayout where
+  | zeroSized
+  | prim (p : AbiPrim)
+  | fixedArray (elem : StructuralLayout) (len : Nat)
+  | structFields (fields : List StructuralLayout) (packed : Bool := false)
+  | placedStruct (totalSize totalAlign : Nat) (fields : List (Nat × StructuralLayout))
+  | taggedEnum (tag : AbiPrim) (variants : List (List StructuralLayout))
+  deriving Repr
+
+mutual
+  /-- Alignment of a `StructuralLayout` in bytes (always `≥ 1`). -/
+  def StructuralLayout.layoutAlign : StructuralLayout → Nat
+    | .zeroSized => 1
+    | .prim p => p.align
+    | .fixedArray elem _ => elem.layoutAlign
+    | .structFields _ true => 1
+    | .structFields fields false => layoutListAlign fields
+    | .placedStruct _ al _ => max al 1
+    | .taggedEnum tag variants => max tag.align (layoutVariantsAlign variants)
+
+  def layoutListAlign : List StructuralLayout → Nat
+    | [] => 1
+    | f :: rest => max f.layoutAlign (layoutListAlign rest)
+
+  def layoutVariantsAlign : List (List StructuralLayout) → Nat
+    | [] => 1
+    | v :: rest => max (layoutListAlign v) (layoutVariantsAlign rest)
+end
+
+mutual
+  /-- Byte size of a `StructuralLayout` including internal and trailing alignment padding. -/
+  def StructuralLayout.layoutSize : StructuralLayout → Nat
+    | .zeroSized => 0
+    | .prim p => p.size
+    | .fixedArray elem len =>
+        if len == 0 then 0
+        else len * alignUp elem.layoutSize elem.layoutAlign
+    | .structFields fields packed =>
+        let al := if packed then 1 else layoutListAlign fields
+        alignUp (layoutListRawSize packed 0 fields) al
+    | .placedStruct totalSize totalAlign _ =>
+        alignUp totalSize (max totalAlign 1)
+    | .taggedEnum tag variants =>
+        let maxPAlign := layoutVariantsAlign variants
+        let maxPSize := layoutVariantsMaxSize variants
+        let pOff := alignUp tag.size maxPAlign
+        let totalAlign := max tag.align maxPAlign
+        alignUp (pOff + maxPSize) totalAlign
+
+  def layoutListRawSize (packed : Bool) : Nat → List StructuralLayout → Nat
+    | off, [] => off
+    | off, f :: rest =>
+        let fOff := if packed then off else alignUp off f.layoutAlign
+        layoutListRawSize packed (fOff + f.layoutSize) rest
+
+  def layoutVariantsMaxSize : List (List StructuralLayout) → Nat
+    | [] => 0
+    | v :: rest =>
+        let vAl := layoutListAlign v
+        let vSz := alignUp (layoutListRawSize false 0 v) vAl
+        max vSz (layoutVariantsMaxSize rest)
+end
+
+/-- Fold `n` repetitions of an array element starting at `baseOff` with stride `stride`. -/
+def mergeArrayCopies (ebIdx : Nat) (f : Nat → Option EightbyteClass)
+    (baseOff stride : Nat) : Nat → Option EightbyteClass → Option EightbyteClass
+  | 0, acc => acc
+  | n + 1, acc =>
+      let acc' := mergeOptClass acc (f (baseOff + n * stride))
+      mergeArrayCopies ebIdx f baseOff stride n acc'
+
+mutual
+  /-- Compute the merged SysV eightbyte class (`Option EightbyteClass`, with `none = NO_CLASS`)
+  contributed by layout `l` placed at byte offset `baseOff` into target eightbyte `ebIdx`
+  covering `[ebIdx * 8, ebIdx * 8 + 8)`.
+  Unaligned or cross-8B-boundary fields overlap both adjacent eightbytes and are automatically
+  merged into both. Zero-length members always yield `none` (`NO_CLASS`). -/
+  def StructuralLayout.classifyEbAt (ebIdx : Nat) :
+      StructuralLayout → Nat → Option EightbyteClass
+    | .zeroSized, _ => none
+    | .prim p, baseOff =>
+        let ebStart := ebIdx * 8
+        let ebEnd := ebStart + 8
+        if baseOff < ebEnd && ebStart < baseOff + p.size then some p.ebClass else none
+    | .fixedArray elem len, baseOff =>
+        let stride := alignUp elem.layoutSize elem.layoutAlign
+        let f : Nat → Option EightbyteClass := fun off => elem.classifyEbAt ebIdx off
+        mergeArrayCopies ebIdx f baseOff stride len none
+    | .structFields fields packed, baseOff =>
+        classifyListEbAt ebIdx packed baseOff 0 none fields
+    | .placedStruct _ _ fields, baseOff =>
+        classifyPlacedEbAt ebIdx baseOff none fields
+    | .taggedEnum tag variants, baseOff =>
+        let ebStart := ebIdx * 8
+        let ebEnd := ebStart + 8
+        let tagCls : Option EightbyteClass :=
+          if baseOff < ebEnd && ebStart < baseOff + tag.size then some tag.ebClass else none
+        let pOff := alignUp (baseOff + tag.size) (layoutVariantsAlign variants)
+        classifyVariantsEbAt ebIdx pOff tagCls variants
+
+  def classifyListEbAt (ebIdx : Nat) (packed : Bool) (baseOff : Nat) :
+      Nat → Option EightbyteClass → List StructuralLayout → Option EightbyteClass
+    | _, acc, [] => acc
+    | relOff, acc, f :: rest =>
+        let fOff := if packed then relOff else alignUp relOff f.layoutAlign
+        let acc' := mergeOptClass acc (f.classifyEbAt ebIdx (baseOff + fOff))
+        classifyListEbAt ebIdx packed baseOff (fOff + f.layoutSize) acc' rest
+
+  def classifyPlacedEbAt (ebIdx : Nat) (baseOff : Nat) :
+      Option EightbyteClass → List (Nat × StructuralLayout) → Option EightbyteClass
+    | acc, [] => acc
+    | acc, (relOff, f) :: rest =>
+        let acc' := mergeOptClass acc (f.classifyEbAt ebIdx (baseOff + relOff))
+        classifyPlacedEbAt ebIdx baseOff acc' rest
+
+  def classifyVariantsEbAt (ebIdx : Nat) (pOff : Nat) :
+      Option EightbyteClass → List (List StructuralLayout) → Option EightbyteClass
+    | acc, [] => acc
+    | acc, v :: rest =>
+        let vCls := classifyListEbAt ebIdx false pOff 0 none v
+        let acc' := mergeOptClass acc vCls
+        classifyVariantsEbAt ebIdx pOff acc' rest
+end
+
+/-- Recursive SysV AMD64 classifier preserving `NO_CLASS` (`none`).
+Aggregates with `layoutSize > 16` immediately classify as `(some .memory, some .memory)`. -/
+def classifyLayoutEightbytesOpt (l : StructuralLayout) :
+    Option EightbyteClass × Option EightbyteClass :=
+  if l.layoutSize > 16 then
+    (some .memory, some .memory)
+  else
+    (l.classifyEbAt 0 0, l.classifyEbAt 1 0)
+
+/-- Recursive SysV AMD64 `(eb0, eb1)` classifier defaulting any empty (`NO_CLASS`) slot
+to `.integer` for projection into `TypeLayout.structAgg`. -/
+def classifyLayoutEightbytes (l : StructuralLayout) : EightbyteClass × EightbyteClass :=
+  let (eb0, eb1) := classifyLayoutEightbytesOpt l
+  (eb0.getD .integer, eb1.getD .integer)
+
+/-- Project a `StructuralLayout` into `TypeLayout` using its recursively computed `(eb0, eb1)`. -/
+def structuralToTypeLayout (l : StructuralLayout) : TypeLayout :=
+  let sz := l.layoutSize
+  let al := l.layoutAlign
+  if sz == 0 then .voidTy
+  else
+    let (eb0, eb1) := classifyLayoutEightbytes l
+    .structAgg sz al eb0 eb1
+
+/-! ### 7.1 Core Properties of the Recursive Classifier -/
+
+/-- Any `StructuralLayout` larger than 16 bytes classifies as `(.memory, .memory)`. -/
+theorem classifyLayout_gt16_is_memory (l : StructuralLayout) (hsz : l.layoutSize > 16) :
+    classifyLayoutEightbytesOpt l = (some .memory, some .memory) ∧
+    classifyLayoutEightbytes l = (.memory, .memory) := by
+  have hopt : classifyLayoutEightbytesOpt l = (some .memory, some .memory) := by
+    unfold classifyLayoutEightbytesOpt
+    simp [hsz]
+  refine ⟨hopt, ?_⟩
+  unfold classifyLayoutEightbytes
+  rw [hopt]
+  rfl
+
+/-- Zero-length members always yield `NO_CLASS` (`none`) in every eightbyte. -/
+theorem zeroSized_class_is_noClass (ebIdx baseOff : Nat) :
+    StructuralLayout.zeroSized.classifyEbAt ebIdx baseOff = none := rfl
+
+/-- Zero-length members are neutral when prepended to a struct field list. -/
+theorem zeroSized_head_neutral (ebIdx : Nat) (packed : Bool) (baseOff relOff : Nat)
+    (acc : Option EightbyteClass) (rest : List StructuralLayout) :
+    classifyListEbAt ebIdx packed baseOff relOff acc (.zeroSized :: rest) =
+      classifyListEbAt ebIdx packed baseOff (if packed then relOff else alignUp relOff 1) acc rest := by
+  simp only [classifyListEbAt, StructuralLayout.layoutAlign, StructuralLayout.layoutSize,
+    StructuralLayout.classifyEbAt, mergeOptClass_none_right, Nat.add_zero]
+
+/-- Zero-length members are strictly neutral in `packed` structs at any position. -/
+theorem zeroSized_head_neutral_packed (ebIdx baseOff relOff : Nat)
+    (acc : Option EightbyteClass) (rest : List StructuralLayout) :
+    classifyListEbAt ebIdx true baseOff relOff acc (.zeroSized :: rest) =
+      classifyListEbAt ebIdx true baseOff relOff acc rest := by
+  simpa using zeroSized_head_neutral ebIdx true baseOff relOff acc rest
+
+/-- Zero-length members are neutral in `placedStruct` at any offset. -/
+theorem zeroSized_head_neutral_placed (ebIdx baseOff relOff : Nat)
+    (acc : Option EightbyteClass) (rest : List (Nat × StructuralLayout)) :
+    classifyPlacedEbAt ebIdx baseOff acc ((relOff, .zeroSized) :: rest) =
+      classifyPlacedEbAt ebIdx baseOff acc rest := by
+  simp only [classifyPlacedEbAt, StructuralLayout.classifyEbAt, mergeOptClass_none_right]
+
+private theorem classifyVariantsEbAt_preserves_not_sse (ebIdx pOff : Nat)
+    (acc : Option EightbyteClass) (vs : List (List StructuralLayout))
+    (h : acc = some .integer ∨ acc = some .memory) :
+    classifyVariantsEbAt ebIdx pOff acc vs = some .integer ∨
+    classifyVariantsEbAt ebIdx pOff acc vs = some .memory := by
+  induction vs generalizing acc with
+  | nil => exact h
+  | cons v rest ih =>
+    simp only [classifyVariantsEbAt]
+    apply ih
+    rcases h with rfl | rfl
+    · cases classifyListEbAt ebIdx false pOff 0 none v with
+      | none => left; rfl
+      | some cv => cases cv <;> simp [mergeOptClass, mergeClass]
+    · cases classifyListEbAt ebIdx false pOff 0 none v with
+      | none => right; rfl
+      | some cv => cases cv <;> simp [mergeOptClass, mergeClass]
+
+/-- **Recursive tag eightbyte non-SSE theorem**: For any `≤ 16B` tagged payload enum with an
+integer tag (`tag.ebClass = .integer`), eightbyte 0 is NEVER `.sse`. -/
+theorem taggedEnum_eb0_never_sse (tag : AbiPrim) (variants : List (List StructuralLayout))
+    (htagInt : tag.ebClass = .integer)
+    (hsz : (StructuralLayout.taggedEnum tag variants).layoutSize ≤ 16) :
+    (classifyLayoutEightbytes (.taggedEnum tag variants)).1 ≠ .sse := by
+  unfold classifyLayoutEightbytes classifyLayoutEightbytesOpt
+  have hnotgt : ¬ (StructuralLayout.taggedEnum tag variants).layoutSize > 16 := by omega
+  have htagPos : 0 < tag.size := by cases tag <;> decide
+  have hcond : (decide (0 < 0 * 8 + 8) && decide (0 * 8 < tag.size)) = true := by
+    simp [htagPos]
+  simp only [hnotgt, ↓reduceIte, StructuralLayout.classifyEbAt, htagInt, Nat.zero_add, hcond]
+  rcases classifyVariantsEbAt_preserves_not_sse 0
+      (alignUp tag.size (layoutVariantsAlign variants))
+      (some .integer) variants (Or.inl rfl) with h | h <;> rw [h] <;> decide
+
+private theorem classifyVariantsEbAt_preserves_integer (ebIdx pOff : Nat)
+    (vs : List (List StructuralLayout))
+    (hnomem : ∀ v ∈ vs, classifyListEbAt ebIdx false pOff 0 none v ≠ some .memory) :
+    classifyVariantsEbAt ebIdx pOff (some .integer) vs = some .integer := by
+  induction vs with
+  | nil => rfl
+  | cons v rest ih =>
+    have hv := hnomem v (List.mem_cons_self ..)
+    have hstep : mergeOptClass (some .integer) (classifyListEbAt ebIdx false pOff 0 none v) =
+        some .integer := by
+      cases hvc : classifyListEbAt ebIdx false pOff 0 none v with
+      | none => rfl
+      | some c =>
+        cases c with
+        | integer => rfl
+        | sse => rfl
+        | memory => exact False.elim (hv hvc)
+    simp only [classifyVariantsEbAt, hstep]
+    exact ih (fun w hw => hnomem w (List.mem_cons_of_mem v hw))
+
+/-- **Recursive tag eightbyte theorem**: For any `≤ 16B` tagged payload enum with an integer
+tag (`tag.ebClass = .integer`) and no variant contributing `some .memory` to eightbyte 0,
+eightbyte 0 is ALWAYS `.integer`. -/
+theorem taggedEnum_eb0_always_integer (tag : AbiPrim) (variants : List (List StructuralLayout))
+    (htagInt : tag.ebClass = .integer)
+    (hsz : (StructuralLayout.taggedEnum tag variants).layoutSize ≤ 16)
+    (hnomem : ∀ v ∈ variants,
+      classifyListEbAt 0 false (alignUp tag.size (layoutVariantsAlign variants)) 0 none v ≠
+        some .memory) :
+    (classifyLayoutEightbytes (.taggedEnum tag variants)).1 = .integer := by
+  unfold classifyLayoutEightbytes classifyLayoutEightbytesOpt
+  have hnotgt : ¬ (StructuralLayout.taggedEnum tag variants).layoutSize > 16 := by omega
+  have htagPos : 0 < tag.size := by cases tag <;> decide
+  have hcond : (decide (0 < 0 * 8 + 8) && decide (0 * 8 < tag.size)) = true := by
+    simp [htagPos]
+  simp only [hnotgt, ↓reduceIte, StructuralLayout.classifyEbAt, htagInt, hcond, Nat.zero_add]
+  rw [classifyVariantsEbAt_preserves_integer 0 _ variants hnomem]
+  rfl
+
+/-! ### 7.2 Golden Vectors & Exact Agreement with `PayloadEnumSpec` -/
+
+/-- Recursive AST form of `enum ResultU64Err { Ok(u64), Err(u32) }`. -/
+def layoutResultU64Err : StructuralLayout :=
+  .taggedEnum .u32 [[.prim .u64], [.prim .u32]]
+
+/-- Recursive AST form of `enum FloatPayloadEnum { Empty, Val(f64) }`. -/
+def layoutFloatPayload : StructuralLayout :=
+  .taggedEnum .u32 [[], [.prim .f64]]
+
+/-- Recursive AST form of `enum LargeShapeEnum { Empty, Point(f64, f64) }`. -/
+def layoutLargeShape : StructuralLayout :=
+  .taggedEnum .u32 [[], [.prim .f64, .prim .f64]]
+
+/-- Nested struct with `integer` dominating `sse` in eightbyte 1:
+`Outer { a: f64, inner: { b: f32, c: i32 } }` (16B → `(.sse, .integer)`). -/
+def layoutNestedMixed : StructuralLayout :=
+  .structFields [.prim .f64, .structFields [.prim .f32, .prim .i32]]
+
+/-- Nested all-float struct: `OuterSse { a: { x: f32, y: f32 }, b: f64 }` (16B → `(.sse, .sse)`). -/
+def layoutNestedSse : StructuralLayout :=
+  .structFields [.structFields [.prim .f32, .prim .f32], .prim .f64]
+
+/-- Unaligned cross-8B-boundary field: `u32` starting at byte 6 spans `[6, 10)` across
+eightbytes 0 (`[0, 8)`) and 1 (`[8, 16)`), merging into BOTH eightbytes! -/
+def layoutCross8BUnaligned : StructuralLayout :=
+  .placedStruct 10 1 [(6, .prim .u32)]
+
+theorem witness_recursive_matches_result_u64_err :
+    layoutResultU64Err.layoutSize = (computePayloadEnumLayout enumResultU64Err).totalSize ∧
+    layoutResultU64Err.layoutAlign = (computePayloadEnumLayout enumResultU64Err).totalAlign ∧
+    classifyLayoutEightbytes layoutResultU64Err = classifyPayloadEnumEightbytes enumResultU64Err ∧
+    structuralToTypeLayout layoutResultU64Err = payloadEnumToTypeLayout enumResultU64Err := by
+  decide
+
+theorem witness_recursive_matches_float_payload :
+    layoutFloatPayload.layoutSize = (computePayloadEnumLayout enumFloatPayload).totalSize ∧
+    layoutFloatPayload.layoutAlign = (computePayloadEnumLayout enumFloatPayload).totalAlign ∧
+    classifyLayoutEightbytes layoutFloatPayload = classifyPayloadEnumEightbytes enumFloatPayload ∧
+    structuralToTypeLayout layoutFloatPayload = payloadEnumToTypeLayout enumFloatPayload := by
+  decide
+
+theorem witness_recursive_matches_large_shape :
+    layoutLargeShape.layoutSize = (computePayloadEnumLayout enumLargeShape).totalSize ∧
+    layoutLargeShape.layoutAlign = (computePayloadEnumLayout enumLargeShape).totalAlign ∧
+    classifyLayoutEightbytes layoutLargeShape = classifyPayloadEnumEightbytes enumLargeShape ∧
+    structuralToTypeLayout layoutLargeShape = payloadEnumToTypeLayout enumLargeShape := by
+  decide
+
+theorem witness_recursive_nested_structs_and_cross8b :
+    classifyLayoutEightbytes layoutNestedMixed = (.sse, .integer) ∧
+    (classifyCall .sysvAmd64 .externC false (structuralToTypeLayout layoutNestedMixed)
+      [structuralToTypeLayout layoutNestedMixed]).ret =
+      .retInTwoRegs (.xmm .xmm0) (.gpr .rax) ∧
+    classifyLayoutEightbytes layoutNestedSse = (.sse, .sse) ∧
+    (classifyCall .sysvAmd64 .externC false (structuralToTypeLayout layoutNestedSse)
+      [structuralToTypeLayout layoutNestedSse]).ret =
+      .retInTwoRegs (.xmm .xmm0) (.xmm .xmm1) ∧
+    classifyLayoutEightbytes layoutCross8BUnaligned = (.integer, .integer) := by
+  decide
+
+theorem witness_recursive_zero_sized_neutral :
+    classifyLayoutEightbytesOpt .zeroSized = (none, none) ∧
+    classifyLayoutEightbytes (.structFields [.zeroSized, .prim .f64, .zeroSized, .prim .f32]) =
+      (.sse, .sse) := by
+  decide
+
 end FermixFormal.AbiClassifier
