@@ -1824,5 +1824,133 @@ class FmxTvCliTests(unittest.TestCase):
             self.assertEqual(json.loads(proc_branch.stdout)["status"], "PASS")
 
 
+
+    def test_emit_payload_enum_abi_vectors(self) -> None:
+        proc = run_fmx_tv("--emit-payload-enum-abi-vectors")
+        self.assertEqual(proc.returncode, 0, msg=f"stderr:\n{proc.stderr}")
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["schema"], "fmx-payload-enum-abi-vectors-v1")
+        self.assertEqual(data["source_module"], "FermixFormal.AbiClassifier")
+        by_name = {v["name"]: v for v in data["vectors"]}
+        self.assertEqual(set(by_name.keys()), {"ResultU64Err", "FloatPayloadEnum", "LargeShapeEnum"})
+        self.assertEqual(by_name["FloatPayloadEnum"]["total_size"], 16)
+        self.assertEqual(by_name["FloatPayloadEnum"]["sysv_eb0"], "integer")
+        self.assertEqual(by_name["FloatPayloadEnum"]["sysv_eb1"], "sse")
+        self.assertEqual(by_name["LargeShapeEnum"]["total_size"], 24)
+        self.assertEqual(by_name["LargeShapeEnum"]["sysv_eb0"], "memory")
+
+    def test_v3_native_ret_slot_closure_effect_and_subk_bce_witnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. native-ret-slot positive & negative
+            ret_ok = {
+                "schema": "fmx-tv-v3",
+                "kind": "native-ret-slot",
+                "source": "ret_slot_ok.fmx",
+                "functions": [{
+                    "name": "mk24_chain",
+                    "retSlot": {"offset": 0, "size": 32},
+                    "argSlots": [{"offset": 32, "size": 16}],
+                    "subsequentSlots": [{"offset": 32, "size": 32}],
+                    "tempBytesAfterRestore": 32,
+                    "maxTempBytes": 64,
+                }],
+            }
+            p1 = write_witness(tmp, "ret_ok.json", ret_ok)
+            r1 = run_fmx_tv("--check", str(p1))
+            self.assertEqual(r1.returncode, 0, msg=r1.stderr)
+            self.assertEqual(json.loads(r1.stdout)["status"], "PASS")
+
+            ret_bad = {
+                "schema": "fmx-tv-v3",
+                "kind": "native-ret-slot",
+                "source": "ret_slot_bad.fmx",
+                "functions": [{
+                    "name": "mk24_buggy",
+                    "retSlot": {"offset": 0, "size": 32},
+                    "argSlots": [{"offset": 32, "size": 16}],
+                    "subsequentSlots": [{"offset": 0, "size": 32}],
+                    "tempBytesAfterRestore": 0,
+                    "maxTempBytes": 48,
+                }],
+            }
+            p2 = write_witness(tmp, "ret_bad.json", ret_bad)
+            r2 = run_fmx_tv("--check", str(p2))
+            self.assertEqual(r2.returncode, 1)
+            self.assertEqual(json.loads(r2.stdout)["failure"]["reason"], "retSlotNotLive")
+
+            # 2. closure-effect-scope positive & negative
+            cl_ok = {
+                "schema": "fmx-tv-v3",
+                "kind": "closure-effect-scope",
+                "source": "cl_ok.fmx",
+                "functions": [{
+                    "name": "outer_infallible",
+                    "enclosingErrTy": None,
+                    "expr": {
+                        "op": "closureLit",
+                        "clErrTy": 1,
+                        "bodyKind": "expr",
+                        "body": {"op": "tryProp", "errTy": 1, "inner": {"op": "val", "val": 7}},
+                    },
+                }],
+            }
+            p3 = write_witness(tmp, "cl_ok.json", cl_ok)
+            r3 = run_fmx_tv("--check", str(p3))
+            self.assertEqual(r3.returncode, 0, msg=r3.stderr)
+            self.assertEqual(json.loads(r3.stdout)["status"], "PASS")
+
+            cl_bad = {
+                "schema": "fmx-tv-v3",
+                "kind": "closure-effect-scope",
+                "source": "cl_bad.fmx",
+                "functions": [{
+                    "name": "outer_fallible_leaking",
+                    "enclosingErrTy": 1,
+                    "expr": {
+                        "op": "closureLit",
+                        "clErrTy": None,
+                        "bodyKind": "block",
+                        "body": {"op": "tryProp", "errTy": 1, "inner": {"op": "val", "val": 7}},
+                    },
+                }],
+            }
+            p4 = write_witness(tmp, "cl_bad.json", cl_bad)
+            r4 = run_fmx_tv("--check", str(p4))
+            self.assertEqual(r4.returncode, 1)
+            self.assertEqual(json.loads(r4.stdout)["failure"]["reason"], "effectScopeViolation")
+
+            # 3. subk-bce positive & negative
+            subk_ok = {
+                "schema": "fmx-tv-v3",
+                "kind": "subk-bce",
+                "source": "subk_ok.fmx",
+                "windowChecks": [
+                    {"name": "w1", "idx": 6, "len": 10, "k": 4, "strict": False, "elided": True},
+                ],
+                "vsetvlChecks": [
+                    {"name": "v1", "rem": 9223372036854775813, "maxVl": 16, "emittedVl": 16},
+                ],
+            }
+            p5 = write_witness(tmp, "subk_ok.json", subk_ok)
+            r5 = run_fmx_tv("--check", str(p5))
+            self.assertEqual(r5.returncode, 0, msg=r5.stderr)
+            self.assertEqual(json.loads(r5.stdout)["status"], "PASS")
+
+            subk_bad = {
+                "schema": "fmx-tv-v3",
+                "kind": "subk-bce",
+                "source": "subk_bad.fmx",
+                "windowChecks": [
+                    {"name": "underflow", "idx": 0, "len": 0, "k": 1, "strict": True, "elided": True},
+                ],
+                "vsetvlChecks": [],
+            }
+            p6 = write_witness(tmp, "subk_bad.json", subk_bad)
+            r6 = run_fmx_tv("--check", str(p6))
+            self.assertEqual(r6.returncode, 1)
+            self.assertEqual(json.loads(r6.stdout)["failure"]["reason"], "windowUnderflowElided")
+
+
 if __name__ == "__main__":
     unittest.main()

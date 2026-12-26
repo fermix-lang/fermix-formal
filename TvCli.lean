@@ -7,6 +7,9 @@ import FermixFormal.FlattenAudit
 import FermixFormal.BorrowSlice
 import FermixFormal.SourceCrossCheck
 import FermixFormal.AbiClassifier
+import FermixFormal.NativeX86Lowering
+import FermixFormal.Closures
+import FermixFormal.VlaSimd
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -679,6 +682,297 @@ def decodeCrossCheckWitness (root : Json) : Except String FermixFormal.SourceCro
     functions := functions ++ [← decodeCrossCheckFnSpec item]
   pure { source, functions, allowedCallees }
 
+
+/-! ## 3b. Native `ret_slot`, Fallible Closure Effect Scope, and `sub-K` BCE / `vsetvlU64` Witnesses (`fmx-tv-v3`) -/
+
+structure RawSlotSpan where
+  offset : Nat
+  size : Nat
+  deriving DecidableEq, Repr
+
+structure NativeRetSlotFnSpec where
+  name : String
+  retSlot : RawSlotSpan
+  argSlots : List RawSlotSpan
+  subsequentSlots : List RawSlotSpan
+  tempBytesAfterRestore : Nat
+  maxTempBytes : Nat
+  deriving DecidableEq, Repr
+
+structure NativeRetSlotWitness where
+  source : String
+  functions : List NativeRetSlotFnSpec
+  deriving DecidableEq, Repr
+
+inductive NativeRetSlotFailure where
+  | emptyFunctions
+  | emptyFunctionName
+  | zeroSizeSlot (fnName : String) (role : String) (offset : Nat)
+  | retSlotNotLive (fnName : String) (retEnd tempBytesAfterRestore maxTempBytes : Nat)
+  | retSlotOverlapsArg (fnName : String) (retOff retSize argOff argSize : Nat)
+  | retSlotOverlapsSubsequent (fnName : String) (retOff retSize subOff subSize : Nat)
+  | slotExceedsFrame (fnName : String) (role : String) (slotEnd maxTempBytes : Nat)
+  deriving DecidableEq, Repr
+
+inductive NativeRetSlotValidationResult where
+  | ok
+  | invalid (failure : NativeRetSlotFailure)
+  deriving DecidableEq, Repr
+
+def NativeRetSlotValidationResult.isOk : NativeRetSlotValidationResult → Bool
+  | .ok => true
+  | .invalid _ => false
+
+private def spansDisjointBool (a b : RawSlotSpan) : Bool :=
+  (a.offset + a.size ≤ b.offset) || (b.offset + b.size ≤ a.offset)
+
+def validateNativeRetSlotFn (f : NativeRetSlotFnSpec) : NativeRetSlotValidationResult := Id.run do
+  if f.name.isEmpty then
+    return .invalid .emptyFunctionName
+  if f.retSlot.size == 0 then
+    return .invalid (.zeroSizeSlot f.name "retSlot" f.retSlot.offset)
+  let retEnd := f.retSlot.offset + f.retSlot.size
+  if !(retEnd ≤ f.tempBytesAfterRestore && f.tempBytesAfterRestore ≤ f.maxTempBytes) then
+    return .invalid (.retSlotNotLive f.name retEnd f.tempBytesAfterRestore f.maxTempBytes)
+  for a in f.argSlots do
+    if a.size == 0 then
+      return .invalid (.zeroSizeSlot f.name "argSlot" a.offset)
+    if a.offset + a.size > f.maxTempBytes then
+      return .invalid (.slotExceedsFrame f.name "argSlot" (a.offset + a.size) f.maxTempBytes)
+    if !spansDisjointBool f.retSlot a then
+      return .invalid (.retSlotOverlapsArg f.name f.retSlot.offset f.retSlot.size a.offset a.size)
+  for s in f.subsequentSlots do
+    if s.size == 0 then
+      return .invalid (.zeroSizeSlot f.name "subsequentSlot" s.offset)
+    if s.offset + s.size > f.maxTempBytes then
+      return .invalid (.slotExceedsFrame f.name "subsequentSlot" (s.offset + s.size) f.maxTempBytes)
+    if !spansDisjointBool f.retSlot s then
+      return .invalid (.retSlotOverlapsSubsequent f.name f.retSlot.offset f.retSlot.size s.offset s.size)
+  return .ok
+
+def validateNativeRetSlotWitness (w : NativeRetSlotWitness) : NativeRetSlotValidationResult := Id.run do
+  if w.functions.isEmpty then
+    return .invalid .emptyFunctions
+  for f in w.functions do
+    match validateNativeRetSlotFn f with
+    | .ok => pure ()
+    | .invalid err => return .invalid err
+  return .ok
+
+def decodeRawSlotSpan (j : Json) : Except String RawSlotSpan := do
+  let offset ← getNatField j "offset"
+  let size ← getNatField j "size"
+  pure { offset, size }
+
+def decodeRawSlotSpanList (j : Json) : Except String (List RawSlotSpan) := do
+  let arr ← j.getArr?
+  let mut out : List RawSlotSpan := []
+  for item in arr do
+    out := out ++ [← decodeRawSlotSpan item]
+  pure out
+
+def decodeNativeRetSlotWitness (root : Json) : Except String NativeRetSlotWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List NativeRetSlotFnSpec := []
+  for item in fnsArr do
+    let name ← getStrField item "name"
+    let retSlot ← decodeRawSlotSpan (← getField item "retSlot")
+    let argSlots ← decodeRawSlotSpanList (← getField item "argSlots")
+    let subsequentSlots ← decodeRawSlotSpanList (← getField item "subsequentSlots")
+    let tempBytesAfterRestore ← getNatField item "tempBytesAfterRestore"
+    let maxTempBytes ← getNatField item "maxTempBytes"
+    functions := functions ++ [{ name := name, retSlot := retSlot, argSlots := argSlots, subsequentSlots := subsequentSlots, tempBytesAfterRestore := tempBytesAfterRestore, maxTempBytes := maxTempBytes }]
+  pure { source, functions }
+
+structure ClosureEffectFnSpec where
+  name : String
+  enclosingErrTy : FermixFormal.Closures.FallibleSig
+  expr : FermixFormal.Closures.EffExpr
+  deriving DecidableEq, Repr
+
+structure ClosureEffectScopeWitness where
+  source : String
+  functions : List ClosureEffectFnSpec
+  deriving DecidableEq, Repr
+
+inductive ClosureEffectFailure where
+  | emptyFunctions
+  | emptyFunctionName
+  | effectScopeViolation (fnName : String)
+  deriving DecidableEq, Repr
+
+inductive ClosureEffectValidationResult where
+  | ok
+  | invalid (failure : ClosureEffectFailure)
+  deriving DecidableEq, Repr
+
+def ClosureEffectValidationResult.isOk : ClosureEffectValidationResult → Bool
+  | .ok => true
+  | .invalid _ => false
+
+def validateClosureEffectWitness (w : ClosureEffectScopeWitness) : ClosureEffectValidationResult := Id.run do
+  if w.functions.isEmpty then
+    return .invalid .emptyFunctions
+  for f in w.functions do
+    if f.name.isEmpty then
+      return .invalid .emptyFunctionName
+    if !(FermixFormal.Closures.checkEffectScope f.enclosingErrTy f.expr) then
+      return .invalid (.effectScopeViolation f.name)
+  return .ok
+
+private def decodeOptErrTy (j : Json) (key : String) : Except String FermixFormal.Closures.FallibleSig := do
+  match j.getObjVal? key with
+  | .error _ => pure none
+  | .ok Json.null => pure none
+  | .ok v => pure (some (← v.getNat?))
+
+partial def decodeEffExpr (j : Json) : Except String FermixFormal.Closures.EffExpr := do
+  let op ← getStrField j "op"
+  match op with
+  | "unit" => pure .unit
+  | "val" => pure (.val (← getNatField j "val"))
+  | "retOk" => pure (.retOk (← decodeEffExpr (← getField j "inner")))
+  | "retErr" =>
+      pure (.retErr (← getNatField j "errTy") (← decodeEffExpr (← getField j "inner")))
+  | "tryProp" =>
+      pure (.tryProp (← getNatField j "errTy") (← decodeEffExpr (← getField j "inner")))
+  | "catchExpr" =>
+      let handledErr ← getNatField j "handledErr"
+      let body ← decodeEffExpr (← getField j "body")
+      let handler ← decodeEffExpr (← getField j "handler")
+      pure (.catchExpr handledErr body handler)
+  | "closureLit" =>
+      let clSig ← decodeOptErrTy j "clErrTy"
+      let kindStr ← getStrField j "bodyKind"
+      let kind : FermixFormal.Closures.ClosureBodyKind ←
+        match kindStr with
+        | "block" => pure .block
+        | "expr" => pure .expr
+        | other => throw s!"unknown closure bodyKind '{other}' (expected 'block' or 'expr')"
+      let body ← decodeEffExpr (← getField j "body")
+      pure (.closureLit clSig kind body)
+  | "callClosure" =>
+      let callee ← decodeEffExpr (← getField j "callee")
+      let arg ← decodeEffExpr (← getField j "arg")
+      pure (.callClosure callee arg)
+  | "seq" =>
+      let first ← decodeEffExpr (← getField j "first")
+      let rest ← decodeEffExpr (← getField j "rest")
+      pure (.seq first rest)
+  | other =>
+      throw s!"unknown EffExpr op '{other}'"
+
+def decodeClosureEffectWitness (root : Json) : Except String ClosureEffectScopeWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let fnsArr ← (← getField root "functions").getArr?
+  let mut functions : List ClosureEffectFnSpec := []
+  for item in fnsArr do
+    let name ← getStrField item "name"
+    let enclosingErrTy ← decodeOptErrTy item "enclosingErrTy"
+    let expr ← decodeEffExpr (← getField item "expr")
+    functions := functions ++ [{ name := name, enclosingErrTy := enclosingErrTy, expr := expr }]
+  pure { source, functions }
+
+structure SubKWindowSpec where
+  name : String
+  idx : Nat
+  len : Nat
+  k : Nat
+  strict : Bool
+  elided : Bool
+  deriving DecidableEq, Repr
+
+structure VsetvlU64Spec where
+  name : String
+  rem : Nat
+  maxVl : Nat
+  emittedVl : Nat
+  deriving DecidableEq, Repr
+
+structure SubKBceWitness where
+  source : String
+  windowChecks : List SubKWindowSpec
+  vsetvlChecks : List VsetvlU64Spec
+  deriving DecidableEq, Repr
+
+inductive SubKBceFailure where
+  | emptyChecks
+  | windowUnderflowElided (name : String) (len k : Nat)
+  | windowOutOfBoundsElided (name : String) (idx len k : Nat) (strict : Bool)
+  | vsetvlU64Mismatch (name : String) (rem maxVl expected actual : Nat)
+  deriving DecidableEq, Repr
+
+inductive SubKBceValidationResult where
+  | ok
+  | invalid (failure : SubKBceFailure)
+  deriving DecidableEq, Repr
+
+def SubKBceValidationResult.isOk : SubKBceValidationResult → Bool
+  | .ok => true
+  | .invalid _ => false
+
+def validateSubKBceWitness (w : SubKBceWitness) : SubKBceValidationResult := Id.run do
+  if w.windowChecks.isEmpty && w.vsetvlChecks.isEmpty then
+    return .invalid .emptyChecks
+  for wc in w.windowChecks do
+    if wc.elided then
+      if wc.len < wc.k then
+        return .invalid (.windowUnderflowElided wc.name wc.len wc.k)
+      let okBound :=
+        if wc.strict then
+          wc.idx < wc.len - wc.k
+        else
+          wc.idx ≤ wc.len - wc.k
+      if !okBound then
+        return .invalid (.windowOutOfBoundsElided wc.name wc.idx wc.len wc.k wc.strict)
+  for vc in w.vsetvlChecks do
+    let expected := (FermixFormal.VlaSimd.vsetvlU64 (UInt64.ofNat vc.rem) (UInt64.ofNat vc.maxVl)).toNat
+    if vc.emittedVl != expected then
+      return .invalid (.vsetvlU64Mismatch vc.name vc.rem vc.maxVl expected vc.emittedVl)
+  return .ok
+
+def decodeSubKBceWitness (root : Json) : Except String SubKBceWitness := do
+  let source :=
+    match root.getObjVal? "source" with
+    | .ok v => (v.getStr?).toOption.getD "<unknown>"
+    | .error _ => "<unknown>"
+  let windowChecks ←
+    match root.getObjVal? "windowChecks" with
+    | .error _ => pure []
+    | .ok wv =>
+        let arr ← wv.getArr?
+        let mut out : List SubKWindowSpec := []
+        for item in arr do
+          let name ← getStrField item "name"
+          let idx ← getNatField item "idx"
+          let len ← getNatField item "len"
+          let k ← getNatField item "k"
+          let strict ← getBoolField item "strict"
+          let elided ← getBoolField item "elided"
+          out := out ++ [{ name := name, idx := idx, len := len, k := k, strict := strict, elided := elided }]
+        pure out
+  let vsetvlChecks ←
+    match root.getObjVal? "vsetvlChecks" with
+    | .error _ => pure []
+    | .ok vv =>
+        let arr ← vv.getArr?
+        let mut out : List VsetvlU64Spec := []
+        for item in arr do
+          let name ← getStrField item "name"
+          let rem ← getNatField item "rem"
+          let maxVl ← getNatField item "maxVl"
+          let emittedVl ← getNatField item "emittedVl"
+          out := out ++ [{ name := name, rem := rem, maxVl := maxVl, emittedVl := emittedVl }]
+        pure out
+  pure { source, windowChecks, vsetvlChecks }
+
 inductive WitnessFile where
   | v1 (name : String) (surface : SurfStmt) (lowered : CoreStmt)
   | v2Drop (name : String) (surface : DropSurfStmt) (lowered : DropCoreStmt)
@@ -690,6 +984,9 @@ inductive WitnessFile where
   | v3FlattenAudit (witness : FlattenWitness)
   | v3BorrowSlice (witness : FermixFormal.BorrowSlice.BorrowSliceWitness)
   | v3SourceCrossCheck (witness : FermixFormal.SourceCrossCheck.CrossCheckWitness)
+  | v3NativeRetSlot (witness : NativeRetSlotWitness)
+  | v3ClosureEffectScope (witness : ClosureEffectScopeWitness)
+  | v3SubKBce (witness : SubKBceWitness)
 
 def decodeWitness (text : String) : Except String WitnessFile := do
   let root ← Json.parse text
@@ -746,8 +1043,17 @@ def decodeWitness (text : String) : Except String WitnessFile := do
     | "source-cross-check" =>
         let w ← decodeCrossCheckWitness root
         pure (.v3SourceCrossCheck w)
+    | "native-ret-slot" =>
+        let w ← decodeNativeRetSlotWitness root
+        pure (.v3NativeRetSlot w)
+    | "closure-effect-scope" =>
+        let w ← decodeClosureEffectWitness root
+        pure (.v3ClosureEffectScope w)
+    | "subk-bce" =>
+        let w ← decodeSubKBceWitness root
+        pure (.v3SubKBce w)
     | other =>
-        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', 'c23-refinement', 'flatten-audit', or 'borrow-slice')"
+        throw s!"unsupported fmx-tv-v3 kind '{other}' (expected 'cfg', 'core-ir', 'c23-refinement', 'flatten-audit', 'borrow-slice', 'native-ret-slot', 'closure-effect-scope', or 'subk-bce')"
   else
     throw s!"unsupported schema '{schema}' (expected '{schemaVersion}', '{schemaVersionV2}', or '{schemaVersionV3}')"
 
@@ -1270,6 +1576,115 @@ def encodeCrossCheckVerdict (w : FermixFormal.SourceCrossCheck.CrossCheckWitness
         ("failure", encodeCrossCheckFailure failure)
       ]
 
+
+def encodeNativeRetSlotFailure : NativeRetSlotFailure → Json
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .emptyFunctionName =>
+      Json.mkObj [("reason", Json.str "emptyFunctionName")]
+  | .zeroSizeSlot fnName role offset =>
+      Json.mkObj [("reason", Json.str "zeroSizeSlot"), ("function", Json.str fnName),
+        ("role", Json.str role), ("offset", Json.num offset)]
+  | .retSlotNotLive fnName retEnd tempBytes maxTemp =>
+      Json.mkObj [("reason", Json.str "retSlotNotLive"), ("function", Json.str fnName),
+        ("retEnd", Json.num retEnd), ("tempBytesAfterRestore", Json.num tempBytes),
+        ("maxTempBytes", Json.num maxTemp)]
+  | .retSlotOverlapsArg fnName retOff retSize argOff argSize =>
+      Json.mkObj [("reason", Json.str "retSlotOverlapsArg"), ("function", Json.str fnName),
+        ("retOffset", Json.num retOff), ("retSize", Json.num retSize),
+        ("argOffset", Json.num argOff), ("argSize", Json.num argSize)]
+  | .retSlotOverlapsSubsequent fnName retOff retSize subOff subSize =>
+      Json.mkObj [("reason", Json.str "retSlotOverlapsSubsequent"), ("function", Json.str fnName),
+        ("retOffset", Json.num retOff), ("retSize", Json.num retSize),
+        ("subOffset", Json.num subOff), ("subSize", Json.num subSize)]
+  | .slotExceedsFrame fnName role slotEnd maxTemp =>
+      Json.mkObj [("reason", Json.str "slotExceedsFrame"), ("function", Json.str fnName),
+        ("role", Json.str role), ("slotEnd", Json.num slotEnd), ("maxTempBytes", Json.num maxTemp)]
+
+def encodeNativeRetSlotVerdict (w : NativeRetSlotWitness) (res : NativeRetSlotValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "native-ret-slot"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "native-ret-slot"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeNativeRetSlotFailure failure)
+      ]
+
+def encodeClosureEffectFailure : ClosureEffectFailure → Json
+  | .emptyFunctions =>
+      Json.mkObj [("reason", Json.str "emptyFunctions")]
+  | .emptyFunctionName =>
+      Json.mkObj [("reason", Json.str "emptyFunctionName")]
+  | .effectScopeViolation fnName =>
+      Json.mkObj [("reason", Json.str "effectScopeViolation"), ("function", Json.str fnName)]
+
+def encodeClosureEffectVerdict (w : ClosureEffectScopeWitness) (res : ClosureEffectValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "closure-effect-scope"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "closure-effect-scope"),
+        ("source", Json.str w.source),
+        ("functionCount", Json.num w.functions.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeClosureEffectFailure failure)
+      ]
+
+def encodeSubKBceFailure : SubKBceFailure → Json
+  | .emptyChecks =>
+      Json.mkObj [("reason", Json.str "emptyChecks")]
+  | .windowUnderflowElided name len k =>
+      Json.mkObj [("reason", Json.str "windowUnderflowElided"), ("name", Json.str name),
+        ("len", Json.num len), ("k", Json.num k)]
+  | .windowOutOfBoundsElided name idx len k strict =>
+      Json.mkObj [("reason", Json.str "windowOutOfBoundsElided"), ("name", Json.str name),
+        ("idx", Json.num idx), ("len", Json.num len), ("k", Json.num k), ("strict", Json.bool strict)]
+  | .vsetvlU64Mismatch name rem maxVl expected actual =>
+      Json.mkObj [("reason", Json.str "vsetvlU64Mismatch"), ("name", Json.str name),
+        ("rem", Json.num rem), ("maxVl", Json.num maxVl),
+        ("expected", Json.num expected), ("actual", Json.num actual)]
+
+def encodeSubKBceVerdict (w : SubKBceWitness) (res : SubKBceValidationResult) : Json :=
+  match res with
+  | .ok =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "subk-bce"),
+        ("source", Json.str w.source),
+        ("windowCheckCount", Json.num w.windowChecks.length),
+        ("vsetvlCheckCount", Json.num w.vsetvlChecks.length),
+        ("status", Json.str "PASS")
+      ]
+  | .invalid failure =>
+      Json.mkObj [
+        ("schema", Json.str schemaVersionV3),
+        ("kind", Json.str "subk-bce"),
+        ("source", Json.str w.source),
+        ("windowCheckCount", Json.num w.windowChecks.length),
+        ("vsetvlCheckCount", Json.num w.vsetvlChecks.length),
+        ("status", Json.str "FAIL"),
+        ("failure", encodeSubKBceFailure failure)
+      ]
+
 /-! ## 5. Built-in Self-Test Suite (`--self-test`) -/
 
 inductive SelfTestPayload where
@@ -1283,6 +1698,9 @@ inductive SelfTestPayload where
   | v3FlattenAudit (witness : FlattenWitness)
   | v3BorrowSlice (witness : FermixFormal.BorrowSlice.BorrowSliceWitness)
   | v3SourceCrossCheck (fmxSrc : String) (cSrc : String) (witness : FermixFormal.SourceCrossCheck.CrossCheckWitness)
+  | v3NativeRetSlot (witness : NativeRetSlotWitness)
+  | v3ClosureEffectScope (witness : ClosureEffectScopeWitness)
+  | v3SubKBce (witness : SubKBceWitness)
 
 structure SelfTestCase where
   name : String
@@ -1301,6 +1719,9 @@ def SelfTestCase.runIsOk (tc : SelfTestCase) : Bool :=
   | .v3FlattenAudit w => (validateFlattenWitness w).isOk
   | .v3BorrowSlice w => (FermixFormal.BorrowSlice.validateBorrowSliceWitness w).isOk
   | .v3SourceCrossCheck fmxSrc cSrc w => (FermixFormal.SourceCrossCheck.crossCheckSourceAndC fmxSrc cSrc w).isOk
+  | .v3NativeRetSlot w => (validateNativeRetSlotWitness w).isOk
+  | .v3ClosureEffectScope w => (validateClosureEffectWitness w).isOk
+  | .v3SubKBce w => (validateSubKBceWitness w).isOk
 
 def selfTestCases : List SelfTestCase :=
   -- fmx-tv-v1 programs
@@ -2074,7 +2495,75 @@ def selfTestCases : List SelfTestCase :=
             name := "parse_pkt", flattenAnnotated := true,
             paramModes := some [.inBorrow, .byVal],
             expectedGuardCount := some 1, expectedReturnCount := some 2,
-            topIntervalCount := some 0 }] } }
+            topIntervalCount := some 0 }] } },
+    -- v3 Native ret_slot Positive (fermix#705): caller-allocated ret_slot stays live & disjoint after arg restore
+    { name := "pos_v3_native_ret_slot_chained_calls", expectPass := true,
+      payload := .v3NativeRetSlot {
+        source := "self_test_native_ret_slot_ok.fmx",
+        functions := [{
+          name := "chained_mk24",
+          retSlot := { offset := 0, size := 32 },
+          argSlots := [{ offset := 32, size := 16 }, { offset := 48, size := 16 }],
+          subsequentSlots := [{ offset := 32, size := 32 }],
+          tempBytesAfterRestore := 32,
+          maxTempBytes := 64
+        }]
+      } },
+    -- v3 Native ret_slot Negative (fermix#705): buggy restore reclaims ret_slot and subsequent call overlaps it
+    { name := "neg_v3_native_ret_slot_buggy_restore_overlap", expectPass := false,
+      payload := .v3NativeRetSlot {
+        source := "self_test_native_ret_slot_buggy.fmx",
+        functions := [{
+          name := "chained_mk24_buggy",
+          retSlot := { offset := 0, size := 32 },
+          argSlots := [{ offset := 32, size := 16 }],
+          subsequentSlots := [{ offset := 0, size := 32 }],
+          tempBytesAfterRestore := 0,
+          maxTempBytes := 48
+        }]
+      } },
+    -- v3 Closure Effect Scope Positive (fermix#695/#703): fallible expr-body closure inside infallible fn
+    { name := "pos_v3_closure_effect_scope_isolated_fallible", expectPass := true,
+      payload := .v3ClosureEffectScope {
+        source := "self_test_closure_effect_ok.fmx",
+        functions := [{
+          name := "infallible_outer",
+          enclosingErrTy := none,
+          expr := .closureLit (some 1) .expr (.tryProp 1 (.val 42))
+        }]
+      } },
+    -- v3 Closure Effect Scope Negative (fermix#694 E2003): `?` inside infallible closure inside fallible fn
+    { name := "neg_v3_closure_effect_scope_try_in_infallible_closure", expectPass := false,
+      payload := .v3ClosureEffectScope {
+        source := "self_test_closure_effect_leak.fmx",
+        functions := [{
+          name := "fallible_outer_leaking",
+          enclosingErrTy := some 1,
+          expr := .closureLit none .block (.tryProp 1 (.val 42))
+        }]
+      } },
+    -- v3 sub-K BCE + vsetvlU64 Positive (fermix#701 / #639): guarded window + high-bit UInt64 vsetvl
+    { name := "pos_v3_subk_bce_and_vsetvl_u64", expectPass := true,
+      payload := .v3SubKBce {
+        source := "self_test_subk_ok.fmx",
+        windowChecks := [
+          { name := "le_window_k4", idx := 6, len := 10, k := 4, strict := false, elided := true },
+          { name := "lt_window_k1", idx := 8, len := 10, k := 1, strict := true, elided := true }
+        ],
+        vsetvlChecks := [
+          { name := "high_bit_rem", rem := 9223372036854775813, maxVl := 16, emittedVl := 16 },
+          { name := "tail_rem", rem := 5, maxVl := 16, emittedVl := 5 }
+        ]
+      } },
+    -- v3 sub-K BCE Negative (fermix#701): len < k unsigned underflow elided -> REJECT
+    { name := "neg_v3_subk_bce_underflow_len_lt_k", expectPass := false,
+      payload := .v3SubKBce {
+        source := "self_test_subk_underflow.fmx",
+        windowChecks := [
+          { name := "underflow_len0_k1", idx := 0, len := 0, k := 1, strict := true, elided := true }
+        ],
+        vsetvlChecks := []
+      } }
   ]
 
 def runSelfTest : IO UInt32 := do
@@ -2181,6 +2670,24 @@ def runCheck (path : String) : IO UInt32 := do
   | .ok (.v3SourceCrossCheck _) =>
       IO.eprintln s!"fmx-tv error: kind 'source-cross-check' requires --source <file.fmx> --c-out <file.c>"
       return 2
+  | .ok (.v3NativeRetSlot w) =>
+      let res := validateNativeRetSlotWitness w
+      IO.println (encodeNativeRetSlotVerdict w res).pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
+  | .ok (.v3ClosureEffectScope w) =>
+      let res := validateClosureEffectWitness w
+      IO.println (encodeClosureEffectVerdict w res).pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
+  | .ok (.v3SubKBce w) =>
+      let res := validateSubKBceWitness w
+      IO.println (encodeSubKBceVerdict w res).pretty
+      match res with
+      | .ok => pure 0
+      | .invalid _ => pure 1
 
 def decodePreambleTok (j : Json) : Except String FermixFormal.SourceCrossCheck.Tok := do
   let arr ← j.getArr?
@@ -2457,9 +2964,54 @@ def runEmitAbiVectors : IO UInt32 := do
   IO.println buildAbiVectorsJson.pretty
   pure 0
 
+private def encodeEightbyteClass : FermixFormal.AbiClassifier.EightbyteClass → String
+  | .integer => "integer"
+  | .sse => "sse"
+  | .memory => "memory"
+
+private def encodePayloadEnumVector (spec : FermixFormal.AbiClassifier.PayloadEnumSpec) : Json :=
+  let layout := FermixFormal.AbiClassifier.computePayloadEnumLayout spec
+  let (eb0, eb1) := FermixFormal.AbiClassifier.classifyPayloadEnumEightbytes spec
+  let ty := FermixFormal.AbiClassifier.payloadEnumToTypeLayout spec
+  let classify := FermixFormal.AbiClassifier.classifyCall
+  Json.mkObj [
+    ("name", Json.str spec.name),
+    ("tag_size", Json.num layout.tagSize),
+    ("tag_align", Json.num layout.tagAlign),
+    ("max_payload_size", Json.num layout.maxPayloadSize),
+    ("max_payload_align", Json.num layout.maxPayloadAlign),
+    ("payload_offset", Json.num layout.payloadOffset),
+    ("total_align", Json.num layout.totalAlign),
+    ("total_size", Json.num layout.totalSize),
+    ("sysv_eb0", Json.str (encodeEightbyteClass eb0)),
+    ("sysv_eb1", Json.str (encodeEightbyteClass eb1)),
+    ("plans", Json.arr #[
+      encodeCallPlan s!"sysv_extern_c_{spec.name}_id" (classify .sysvAmd64 .externC false ty [ty]),
+      encodeCallPlan s!"sysv_internal_{spec.name}_id" (classify .sysvAmd64 .internalStatic false ty [ty]),
+      encodeCallPlan s!"win64_extern_c_{spec.name}_id" (classify .win64Msvc .externC false ty [ty])
+    ])
+  ]
+
+def buildPayloadEnumAbiVectorsJson : Json :=
+  let vectors : List Json := [
+    encodePayloadEnumVector FermixFormal.AbiClassifier.enumResultU64Err,
+    encodePayloadEnumVector FermixFormal.AbiClassifier.enumFloatPayload,
+    encodePayloadEnumVector FermixFormal.AbiClassifier.enumLargeShape
+  ]
+  Json.mkObj [
+    ("schema", Json.str "fmx-payload-enum-abi-vectors-v1"),
+    ("source_module", Json.str "FermixFormal.AbiClassifier"),
+    ("vectors", Json.arr vectors.toArray)
+  ]
+
+def runEmitPayloadEnumAbiVectors : IO UInt32 := do
+  IO.println buildPayloadEnumAbiVectorsJson.pretty
+  pure 0
+
 structure CliOptions where
   selfTest : Bool := false
   emitAbiVectors : Bool := false
+  emitPayloadEnumAbiVectors : Bool := false
   showHelp : Bool := false
   sourcePath : Option String := none
   cOutPath : Option String := none
@@ -2470,6 +3022,7 @@ def parseCliArgs (opts : CliOptions) : List String → Except String CliOptions
   | [] => .ok opts
   | "--self-test" :: rest => parseCliArgs { opts with selfTest := true } rest
   | "--emit-abi-vectors" :: rest => parseCliArgs { opts with emitAbiVectors := true } rest
+  | "--emit-payload-enum-abi-vectors" :: rest => parseCliArgs { opts with emitPayloadEnumAbiVectors := true } rest
   | "--help" :: rest => parseCliArgs { opts with showHelp := true } rest
   | "-h" :: rest => parseCliArgs { opts with showHelp := true } rest
   | "--check" :: path :: rest => parseCliArgs { opts with witnessPath := some path } rest
@@ -2499,6 +3052,7 @@ def printUsage : IO Unit := do
   IO.println "  lake exe fmx-tv --source <file.fmx> --c-out <file.c> [--preamble-manifest <manifest.json>] <witness.json>"
   IO.println "                                                                      Validate witness AND cross-check raw .fmx source and emitted .c"
   IO.println "  lake exe fmx-tv --emit-abi-vectors                                  Emit SSOT ABI 1.0 JSON test vectors (SysV AMD64 & Win64/MSVC)"
+  IO.println "  lake exe fmx-tv --emit-payload-enum-abi-vectors                     Emit SSOT payload-enum / tagged-union ABI JSON test vectors"
   IO.println "  lake exe fmx-tv --help                                              Show this help message"
 
 end FermixFormal.TvCli
@@ -2517,6 +3071,8 @@ def main (args : List String) : IO UInt32 :=
         FermixFormal.TvCli.runSelfTest
       else if opts.emitAbiVectors then
         FermixFormal.TvCli.runEmitAbiVectors
+      else if opts.emitPayloadEnumAbiVectors then
+        FermixFormal.TvCli.runEmitPayloadEnumAbiVectors
       else
         match opts.witnessPath, opts.sourcePath, opts.cOutPath with
         | some wPath, none, none =>
