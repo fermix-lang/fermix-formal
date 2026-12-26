@@ -78,6 +78,47 @@ class StripAndMarkerTests(unittest.TestCase):
         self.assertIn("theorem kept : True := trivial", stripped)
         self.assertEqual(stripped.count("\n"), src.count("\n"))
 
+    def test_strip_comments_handles_identifier_primes_and_escaped_chars(self) -> None:
+        src = (
+            "def f (x' foo' y' : Nat) := x' + y'\n"
+            "def g (y' : Char) := '\"'\n"
+            "def c1 := '\\''\n"
+            "def c2 := '\\\\'\n"
+            "def c3 := '\\\"'\n"
+            "def c4 := '\\n'\n"
+            "def c5 := '\\x41'\n"
+            "def c6 := '\\u0022'\n"
+            "def c7 := '\\u{22}'\n"
+            "axiom cheat : False\n"
+        )
+        stripped = verifier.strip_comments(src)
+        self.assertIn("def f (x' foo' y' : Nat) := x' + y'", stripped)
+        self.assertIn("def g (y' : Char) := ''", stripped)
+        for i in range(1, 8):
+            self.assertIn(f"def c{i} := ''", stripped)
+        self.assertIn("axiom cheat : False", stripped)
+        self.assertEqual(stripped.count("\n"), src.count("\n"))
+
+    def test_strip_comments_handles_raw_strings(self) -> None:
+        src = (
+            'def r1 := r#"hello \\" /- -- world"#\n'
+            'def r2 := r##"inner "# still raw\nline2 /- not comment\nline3"##\n'
+            'def foo_r := 1\n'
+            'def s := foo_r#" /- comment -/ "#\n'
+            "axiom cheat : False\n"
+        )
+        stripped = verifier.strip_comments(src)
+        self.assertIn('def r1 := ""', stripped)
+        self.assertIn('def r2 := ""', stripped)
+        self.assertNotIn("inner", stripped)
+        self.assertNotIn("still raw", stripped)
+        self.assertNotIn("not comment", stripped)
+        # foo_r#"..."# is attached to identifier, so raw string must NOT trigger;
+        # the double-quoted string `" /- comment -/ "` is stripped normally.
+        self.assertIn('def s := foo_r#""#', stripped)
+        self.assertIn("axiom cheat : False", stripped)
+        self.assertEqual(stripped.count("\n"), src.count("\n"))
+
 
 class VerifyFileStaticTests(unittest.TestCase):
     def _write(self, directory: Path, name: str, content: str) -> Path:
@@ -148,6 +189,59 @@ class VerifyFileStaticTests(unittest.TestCase):
             code, run_mock = self._run_verify(path)
             self.assertEqual(code, 1)
             run_mock.assert_not_called()
+
+    def test_char_and_raw_string_axiom_bypass_rejected(self) -> None:
+        cases = {
+            "char_bypass": "def q : Char := '\"'\naxiom cheat : False\ndef ok := \"hi\"\n",
+            "raw_bypass": 'def r := r#"hello " world"#\naxiom cheat : False\n',
+        }
+        for name, body in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as td:
+                path = self._write(
+                    Path(td),
+                    f"{name}.lean",
+                    f"{verifier.SCHEMA_MARKER}\n{body}",
+                )
+                code, run_mock = self._run_verify(path)
+                self.assertEqual(code, 1)
+                run_mock.assert_not_called()
+
+    def test_axiom_decl_re_modifiers_and_attributes(self) -> None:
+        rejected = [
+            "unsafe axiom cheat : False\n",
+            "public axiom cheat : False\n",
+            "scoped axiom cheat : False\n",
+            "local axiom cheat : False\n",
+            "private unsafe axiom cheat : False\n",
+            "@[implemented_by foo] axiom bar : False\n",
+            "@[simp] @[implemented_by foo] axiom bar : False\n",
+            "@[implemented_by foo]\naxiom bar : False\n",
+        ]
+        for decl in rejected:
+            with self.subTest(decl=decl):
+                self.assertIsNotNone(verifier.AXIOM_DECL_RE.search(decl))
+            with self.subTest(verify_decl=decl), tempfile.TemporaryDirectory() as td:
+                path = self._write(
+                    Path(td),
+                    "ax_mod.lean",
+                    f"{verifier.SCHEMA_MARKER}\n{decl}",
+                )
+                code, run_mock = self._run_verify(path)
+                self.assertEqual(code, 1)
+                run_mock.assert_not_called()
+
+        self.assertIsNone(verifier.AXIOM_DECL_RE.search("def axiom_count := 1\n"))
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                "axiom_count.lean",
+                f"{verifier.SCHEMA_MARKER}\n"
+                "def axiom_count := 1\n"
+                "theorem obligation_0 : True := trivial\n",
+            )
+            code, run_mock = self._run_verify(path)
+            self.assertEqual(code, 0)
+            run_mock.assert_called_once()
 
     def test_import_statement_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
