@@ -596,4 +596,85 @@ theorem vla_slice_cursor_equiv_witness :
     vlaSliceMap 16 (by decide) f xs 2 5 (by decide) = expected := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> exact vlaSliceMap_eq_scalar _ _ _ _ _ _ _
 
+/-! ## 8. Unsigned 64-bit `vsetvlU64` Range Soundness (`fermix#698`) -/
+
+/-- Exact 64-bit unsigned `vsetvl_u(uint64_t)` active-lane calculation matching
+`__fmx_vsetvl_u` from `fermix#698`: returns `0` if `rem == 0 || maxVl == 0`,
+else `min(rem, maxVl)`. -/
+def vsetvlU64 (rem maxVl : UInt64) : UInt64 :=
+  if rem == 0 || maxVl == 0 then 0
+  else if rem < maxVl then rem else maxVl
+
+/-- `vsetvlU64` matches the pure `Nat` specification `vsetvl maxVl.toNat rem.toNat`. -/
+theorem vsetvlU64_toNat_eq_vsetvl (rem maxVl : UInt64) :
+    (vsetvlU64 rem maxVl).toNat = vsetvl maxVl.toNat rem.toNat := by
+  unfold vsetvlU64 vsetvl
+  by_cases hrem : rem == 0
+  · have hrem0 : rem.toNat = 0 := by
+      have : rem = 0 := by simpa using hrem
+      simp [this]
+    simp [hrem, hrem0]
+  · by_cases hmax : maxVl == 0
+    · have hmax0 : maxVl.toNat = 0 := by
+        have : maxVl = 0 := by simpa using hmax
+        simp [this]
+      simp [hrem, hmax, hmax0]
+    · simp only [hrem, hmax, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+      by_cases hlt : rem < maxVl
+      · have hltN : rem.toNat < maxVl.toNat := by
+          simpa [UInt64.lt_iff_toNat_lt] using hlt
+        simp only [hlt, ↓reduceIte]
+        omega
+      · have hgeN : maxVl.toNat ≤ rem.toNat := by
+          have : ¬ (rem.toNat < maxVl.toNat) := by
+            simpa [UInt64.lt_iff_toNat_lt] using hlt
+          omega
+        simp only [hlt, ↓reduceIte]
+        omega
+
+/-- Active lane count returned by `vsetvlU64` never exceeds `rem`. -/
+theorem vsetvlU64_le_rem (rem maxVl : UInt64) :
+    (vsetvlU64 rem maxVl).toNat ≤ rem.toNat := by
+  rw [vsetvlU64_toNat_eq_vsetvl]
+  exact vsetvl_le_rem maxVl.toNat rem.toNat
+
+/-- Active lane count returned by `vsetvlU64` never exceeds `maxVl`. -/
+theorem vsetvlU64_le_maxVl (rem maxVl : UInt64) :
+    (vsetvlU64 rem maxVl).toNat ≤ maxVl.toNat := by
+  rw [vsetvlU64_toNat_eq_vsetvl]
+  exact vsetvl_le_vlenMax maxVl.toNat rem.toNat
+
+/-- For positive `rem` and positive `maxVl`, `vsetvlU64` yields at least one active lane. -/
+theorem vsetvlU64_pos_of_pos {rem maxVl : UInt64}
+    (hrem : 0 < rem.toNat) (hmax : 0 < maxVl.toNat) :
+    0 < (vsetvlU64 rem maxVl).toNat := by
+  rw [vsetvlU64_toNat_eq_vsetvl]
+  exact vsetvl_pos_of_pos hmax hrem
+
+/-- High-bit preservation (`fermix#698`): when `rem.toNat ≥ 2^63` (i.e. above `Int64.max`)
+and `0 < maxVl.toNat ≤ 64`, unsigned `vsetvlU64` returns `maxVl` rather than wrapping to `0`
+as signed `int64_t <= 0` comparison does. -/
+theorem vsetvlU64_high_bit_preserved {rem maxVl : UInt64}
+    (hhigh : rem.toNat ≥ 2 ^ 63) (hpos : 0 < maxVl.toNat) (hle : maxVl.toNat ≤ 64) :
+    (vsetvlU64 rem maxVl).toNat = maxVl.toNat := by
+  rw [vsetvlU64_toNat_eq_vsetvl]
+  unfold vsetvl
+  omega
+
+/-- Monotonicity of `vsetvlU64` in the remaining length `rem`. -/
+theorem vsetvlU64_mono_rem {rem₁ rem₂ maxVl : UInt64}
+    (hle : rem₁.toNat ≤ rem₂.toNat) :
+    (vsetvlU64 rem₁ maxVl).toNat ≤ (vsetvlU64 rem₂ maxVl).toNat := by
+  rw [vsetvlU64_toNat_eq_vsetvl, vsetvlU64_toNat_eq_vsetvl]
+  unfold vsetvl
+  omega
+
+/-- Kernel-checked concrete witness: at `rem = 2^63` (which signed `int64_t` treats as
+negative) and `maxVl = 16`, `vsetvlU64` returns `16` instead of `0`. -/
+theorem vsetvlU64_high_bit_witness :
+    let rem : UInt64 := UInt64.ofNat (2 ^ 63)
+    let maxVl : UInt64 := 16
+    rem.toNat ≥ 2 ^ 63 ∧ vsetvlU64 rem maxVl = maxVl ∧ (vsetvlU64 rem maxVl).toNat = 16 := by
+  decide
+
 end FermixFormal.VlaSimd
