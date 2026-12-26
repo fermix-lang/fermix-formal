@@ -1133,3 +1133,65 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VlaSimd.vla_zip_width_equiv_witness
 #print axioms FermixFormal.VlaSimd.vla_fold_width_equiv_witness
 #print axioms FermixFormal.VlaSimd.vla_slice_cursor_equiv_witness
+-- FermixFormal.AbiClassifier (payload enum / tagged union layout & SysV/Win64 classification, fermix#631)
+#print axioms FermixFormal.AbiClassifier.alignUp_ge
+#print axioms FermixFormal.AbiClassifier.alignUp_mod
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_comm
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_assoc
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_none_left
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_none_right
+#print axioms FermixFormal.AbiClassifier.payloadEnum_payload_disjoint_from_tag
+#print axioms FermixFormal.AbiClassifier.payloadEnum_variant_fits_total_size
+#print axioms FermixFormal.AbiClassifier.payloadEnum_total_size_aligned
+#print axioms FermixFormal.AbiClassifier.payloadEnum_sysv_tag_eightbyte_never_sse
+#print axioms FermixFormal.AbiClassifier.payloadEnum_sysv_tag_eightbyte_integer
+#print axioms FermixFormal.AbiClassifier.payloadEnum_sysv_eb1_sse_when_all_variants_sse
+#print axioms FermixFormal.AbiClassifier.payloadEnum_large_is_memory
+#print axioms FermixFormal.AbiClassifier.witness_result_u64_err_layout_and_abi
+#print axioms FermixFormal.AbiClassifier.witness_float_payload_enum_layout_and_abi
+#print axioms FermixFormal.AbiClassifier.witness_large_shape_enum_layout_and_abi
+
+-- FermixFormal.Closures (fallible closure effect-boundary isolation & Result trampoline soundness, fermix#561)
+#print axioms FermixFormal.Closures.tryProp_rejected_in_infallible_closure_inside_fallible_fn
+#print axioms FermixFormal.Closures.tryProp_accepted_in_fallible_closure_inside_infallible_fn
+#print axioms FermixFormal.Closures.closure_effect_scope_independent_of_enclosing
+#print axioms FermixFormal.Closures.closure_effect_scope_eq_body_under_clSig
+#print axioms FermixFormal.Closures.lexical_closure_scope_resets_sig
+#print axioms FermixFormal.Closures.catch_scope_isolates_handled_err
+#print axioms FermixFormal.Closures.trampoline_matches_direct
+#print axioms FermixFormal.Closures.exprBody_fallible_closure_result_sound
+
+-- FermixFormal.FCoreBCE (sub-K window bounds equivalence & UInt64 underflow guard, fermix#639)
+#print axioms FermixFormal.FCoreBCE.subK_le_window_iff
+#print axioms FermixFormal.FCoreBCE.subK_le_window_iff_u64
+#print axioms FermixFormal.FCoreBCE.subK_lt_window_iff
+#print axioms FermixFormal.FCoreBCE.subK_lt_window_iff_u64
+#print axioms FermixFormal.FCoreBCE.subK_lt_window_boundary_eq
+#print axioms FermixFormal.FCoreBCE.subK_window_elides_offset
+#print axioms FermixFormal.FCoreBCE.subK_underflow_counterexample_u64
+
+-- FermixFormal.NativeX86Lowering (caller aggregate ret_slot liveness & disjointness invariant, fermix#121/#705)
+#print axioms FermixFormal.NativeX86Lowering.SlotSpan.disjoint_symm
+#print axioms FermixFormal.NativeX86Lowering.alignUp16_pos
+#print axioms FermixFormal.NativeX86Lowering.allocSlot_live
+#print axioms FermixFormal.NativeX86Lowering.allocSlot_disjoint_from_prior
+#print axioms FermixFormal.NativeX86Lowering.allocSlot_tempBytes_mono
+#print axioms FermixFormal.NativeX86Lowering.allocSlot_maxTempBytes_mono
+#print axioms FermixFormal.NativeX86Lowering.allocSlots_tempBytes_mono
+#print axioms FermixFormal.NativeX86Lowering.allocSlots_maxTempBytes_mono
+#print axioms FermixFormal.NativeX86Lowering.allocSlots_offset_ge
+#print axioms FermixFormal.NativeX86Lowering.restoreTemp_preserves_retSlot_live
+#print axioms FermixFormal.NativeX86Lowering.lowerAggregateCall_retSlot_live_after_restore
+#print axioms FermixFormal.NativeX86Lowering.lowerAggregateCall_retSlot_disjoint_from_args
+#print axioms FermixFormal.NativeX86Lowering.lowerAggregateCall_retSlot_disjoint_from_subsequent
+#print axioms FermixFormal.NativeX86Lowering.lowerAggregateCall_retSlot_disjoint_from_chained_call
+#print axioms FermixFormal.NativeX86Lowering.buggy_restore_overlaps_counterexample
+
+-- FermixFormal.VlaSimd (unsigned vsetvlU64 range soundness & high-bit preservation, fermix#639)
+#print axioms FermixFormal.VlaSimd.vsetvlU64_toNat_eq_vsetvl
+#print axioms FermixFormal.VlaSimd.vsetvlU64_le_rem
+#print axioms FermixFormal.VlaSimd.vsetvlU64_le_maxVl
+#print axioms FermixFormal.VlaSimd.vsetvlU64_pos_of_pos
+#print axioms FermixFormal.VlaSimd.vsetvlU64_high_bit_preserved
+#print axioms FermixFormal.VlaSimd.vsetvlU64_mono_rem
+#print axioms FermixFormal.VlaSimd.vsetvlU64_high_bit_witness
