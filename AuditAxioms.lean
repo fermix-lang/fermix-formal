@@ -1224,3 +1224,56 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.BorrowSlice.dynSubslice_reversed_bounds_counterexample
 #print axioms FermixFormal.BorrowSlice.dynSubslice_hi_gt_len_counterexample
 #print axioms FermixFormal.BorrowSlice.dynSubslice_neg_hi_u64_wrap_trap_witness
+
+-- FermixFormal.Types (scalar type granularity: i8..i64, u8..u64, f32, f64)
+#print axioms FermixFormal.Types.scalar_all_complete
+#print axioms FermixFormal.Types.scalar_bitWidth_eq_8_mul_byteSize
+#print axioms FermixFormal.Types.scalar_bitWidth_bounds
+#print axioms FermixFormal.Types.scalar_int_xor_float
+#print axioms FermixFormal.Types.scalar_signed_implies_int
+#print axioms FermixFormal.Types.scalar_isSend
+#print axioms FermixFormal.Types.scalar_no_raw_ptr
+#print axioms FermixFormal.Types.scalar_no_drop
+#print axioms FermixFormal.Types.scalar_int_range_valid
+#print axioms FermixFormal.Types.scalar_signed_extend_in_range
+#print axioms FermixFormal.Types.scalar_unsigned_extend_in_range
+#print axioms FermixFormal.Types.scalar_extend_idempotent
+#print axioms FermixFormal.Types.scalar_i64_extend_id
+#print axioms FermixFormal.Types.scalar_u64_extend_id
+
+-- FermixFormal.CapKernelBridge (4-effect <-> 8-bit kernel rights mask bridge)
+#print axioms FermixFormal.CapKernelBridge.effectToKernelMask_exhaustive
+#print axioms FermixFormal.CapKernelBridge.kRightAllNamed_eq_perm_allNamed
+#print axioms FermixFormal.CapKernelBridge.kRightPrivilegedMask_eq_perm
+#print axioms FermixFormal.CapKernelBridge.effectToKernelMask_within_named
+#print axioms FermixFormal.CapKernelBridge.effectToKernelMask_pairwise_disjoint
+#print axioms FermixFormal.CapKernelBridge.capSetToKernelMask_all_eq_allNamed
+#print axioms FermixFormal.CapKernelBridge.capSetToKernelMask_within_named
+#print axioms FermixFormal.CapKernelBridge.capSetToKernelMask_mono_bitwise
+#print axioms FermixFormal.CapKernelBridge.capSetToKernelMask_mono
+#print axioms FermixFormal.CapKernelBridge.cap_attenuate_effect_subset
+#print axioms FermixFormal.CapKernelBridge.ffi_only_no_privileged_bits
+#print axioms FermixFormal.CapKernelBridge.mem_only_no_ring0_or_bridge
+#print axioms FermixFormal.CapKernelBridge.spawn_only_no_privileged_or_io_bits
+#print axioms FermixFormal.CapKernelBridge.non_asm_no_ring0_or_bridge
+#print axioms FermixFormal.CapKernelBridge.cap_attenuate_ffi_blocks_ring0_bridge
+#print axioms FermixFormal.CapKernelBridge.cap_derive_from_non_asm_blocks_ring0_bridge
+#print axioms FermixFormal.CapKernelBridge.capSet_attenuate_untrusted_blocks_ring0_bridge
+
+-- FermixFormal.AbiClassifier (recursive structural layout AST & eightbyte classifier)
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_idem
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_memory_left
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_memory_right
+#print axioms FermixFormal.AbiClassifier.mergeOptClass_integer_dominates_sse
+#print axioms FermixFormal.AbiClassifier.classifyLayout_gt16_is_memory
+#print axioms FermixFormal.AbiClassifier.zeroSized_class_is_noClass
+#print axioms FermixFormal.AbiClassifier.zeroSized_head_neutral
+#print axioms FermixFormal.AbiClassifier.zeroSized_head_neutral_packed
+#print axioms FermixFormal.AbiClassifier.zeroSized_head_neutral_placed
+#print axioms FermixFormal.AbiClassifier.taggedEnum_eb0_never_sse
+#print axioms FermixFormal.AbiClassifier.taggedEnum_eb0_always_integer
+#print axioms FermixFormal.AbiClassifier.witness_recursive_matches_result_u64_err
+#print axioms FermixFormal.AbiClassifier.witness_recursive_matches_float_payload
+#print axioms FermixFormal.AbiClassifier.witness_recursive_matches_large_shape
+#print axioms FermixFormal.AbiClassifier.witness_recursive_nested_structs_and_cross8b
+#print axioms FermixFormal.AbiClassifier.witness_recursive_zero_sized_neutral
