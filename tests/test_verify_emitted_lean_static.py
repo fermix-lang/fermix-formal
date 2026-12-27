@@ -331,5 +331,28 @@ class VerifyFileStaticTests(unittest.TestCase):
             self.assertEqual(code, 0)
 
 
+class WorkflowAxiomGateTests(unittest.TestCase):
+    WORKFLOWS = (
+        ROOT / ".github" / "workflows" / "lean_build.yml",
+        ROOT / ".github" / "workflows" / "release.yml",
+    )
+
+    def test_core_source_gate_imports_shared_axiom_regex(self) -> None:
+        legacy_regex = r"^\s*(private\s+|protected\s+|noncomputable\s+)*axiom\b"
+        for path in self.WORKFLOWS:
+            with self.subTest(workflow=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(
+                    "from verify_emitted_lean import AXIOM_DECL_RE, strip_comments",
+                    text,
+                )
+                self.assertIn("if AXIOM_DECL_RE.search(text):", text)
+                self.assertNotIn(legacy_regex, text)
+                self.assertNotIn(
+                    "re.search(r\"^\\s*(private\\s+|protected\\s+|noncomputable\\s+)*axiom",
+                    text,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

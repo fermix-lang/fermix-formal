@@ -139,7 +139,7 @@ jobs:
           import pathlib, re, sys
 
           sys.path.insert(0, "scripts")
-          from verify_emitted_lean import strip_comments
+          from verify_emitted_lean import AXIOM_DECL_RE, strip_comments
 
           core = sorted(pathlib.Path("FermixFormal").glob("*.lean")) + [
               pathlib.Path("FermixFormalCore.lean"),
@@ -155,7 +155,7 @@ jobs:
                       line = text[: m.start()].count("\n") + 1
                       print(f"::error file={f},line={line}::forbidden `{kw}` in core module")
                       bad = True
-              if re.search(r"^\s*(private\s+|protected\s+|noncomputable\s+)*axiom\b", text, re.M):
+              if AXIOM_DECL_RE.search(text):
                   print(f"::error file={f}::core modules must not declare axioms")
                   bad = True
           sys.exit(1 if bad else 0)
