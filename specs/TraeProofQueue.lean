@@ -213,14 +213,28 @@ structure FmxStrView where
 def fmxStrValid (addrLimit : Nat) (s : FmxStrView) : Bool :=
   (s.ptr != 0) && decide (s.ptr + s.len ≤ addrLimit)
 
+/-- Construct an `FmxStrView` from a non-null NUL-terminated C string literal of total size
+`totalBytes` (including the trailing NUL byte), yielding payload length `totalBytes - 1`. -/
+def fmxStrFromLiteral (ptr totalBytes : Nat) : Option FmxStrView :=
+  if ptr != 0 && totalBytes ≥ 1 then
+    some { ptr := ptr, len := totalBytes - 1 }
+  else
+    none
+
 /-- P2-1: Any valid `fmx_str_t` view supports in-bounds, non-overflowing byte indexing for every
-`i < s.len`, and constructing from a NUL-terminated literal of total byte size `n ≥ 1` yields
-payload length `n - 1` excluding the trailing NUL byte.
+`i < s.len`, AND constructing from a non-null NUL-terminated literal of total byte size `n ≥ 1`
+(with `ptr + n ≤ addrLimit`) yields a valid view whose payload length is strictly `n - 1`
+(excluding the trailing NUL byte).
 Target module: `FermixFormal.ResilientABI`.
 Required companions: 1 positive literal witness + 1 negative wraparound/NULL witness. -/
 def stmt_fmx_str_view_bounds_sound
     (addrLimit : Nat) (s : FmxStrView) : Prop :=
-  fmxStrValid addrLimit s = true →
-  s.ptr ≠ 0 ∧ (∀ i, i < s.len → s.ptr + i < addrLimit)
+  (fmxStrValid addrLimit s = true →
+    s.ptr ≠ 0 ∧ (∀ i, i < s.len → s.ptr + i < addrLimit)) ∧
+  (∀ litPtr n, litPtr ≠ 0 → 1 ≤ n → litPtr + n ≤ addrLimit →
+    ∃ v, fmxStrFromLiteral litPtr n = some v ∧
+      v.len = n - 1 ∧
+      fmxStrValid addrLimit v = true ∧
+      (∀ i, i < v.len → v.ptr + i < addrLimit))
 
 end FermixFormal.TraeProofQueue
