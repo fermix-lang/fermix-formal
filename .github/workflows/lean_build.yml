@@ -160,6 +160,8 @@ jobs:
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
           python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+          lake env lean --run scripts/check_all_env_axioms.lean
+          python3 scripts/check_formal_rigor.py
 
       - name: SpecCheck (definition, statement and witness lock)
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
