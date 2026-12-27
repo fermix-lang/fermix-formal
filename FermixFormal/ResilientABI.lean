@@ -1225,4 +1225,73 @@ theorem stmt_born_frozen_resilient_chain_immutable_midchain_flip_witness :
   · simp [evolutionChainOk, evolutionCompatible]
   · exact ⟨.resilient, by simp, by simp⟩
 
+/-! ## P1-3: Large-Bitset `valid_mask` Guard -/
+
+/-- Check that every set bit of `bits` is contained in `validMask`. -/
+def bitsetGuardOk (validMask bits : UInt64) : Bool :=
+  (bits &&& (~~~validMask)) == 0
+
+private theorem bitvec_and_not_eq_zero_iff {w : Nat} (x m : BitVec w) :
+    x &&& ~~~m = 0#w ↔ x &&& m = x := by
+  constructor
+  · intro h
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hbit : (x &&& ~~~m).getLsbD i = false := by
+      rw [h]
+      simp
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, hi, decide_true, Bool.true_and] at hbit
+    simp only [BitVec.getLsbD_and]
+    cases hx : x.getLsbD i <;> cases hm : m.getLsbD i <;> simp_all
+  · intro h
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hbit : (x &&& m).getLsbD i = x.getLsbD i := by
+      rw [h]
+    simp only [BitVec.getLsbD_and] at hbit
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true,
+      Bool.true_and]
+    cases hx : x.getLsbD i <;> cases hm : m.getLsbD i <;> simp_all
+
+/-- P1-3: the `(bits &&& ~~~validMask) == 0` guard accepts exactly when `bits` is a submask of
+`validMask`. -/
+theorem stmt_bitset_valid_mask_guard_sound (validMask bits : UInt64) :
+    bitsetGuardOk validMask bits = true ↔ (bits &&& validMask = bits) := by
+  unfold bitsetGuardOk
+  rw [beq_iff_eq]
+  constructor
+  · intro h
+    apply UInt64.eq_of_toBitVec_eq
+    have hb : (bits &&& ~~~validMask).toBitVec = (0 : UInt64).toBitVec := by
+      rw [h]
+    have hb' : bits.toBitVec &&& ~~~validMask.toBitVec = 0#64 := by
+      simpa [UInt64.toBitVec_and, UInt64.toBitVec_not, UInt64.toBitVec_zero] using hb
+    have h2 := (bitvec_and_not_eq_zero_iff bits.toBitVec validMask.toBitVec).mp hb'
+    simpa [UInt64.toBitVec_and] using h2
+  · intro h
+    apply UInt64.eq_of_toBitVec_eq
+    have hb : (bits &&& validMask).toBitVec = bits.toBitVec := by
+      rw [h]
+    have hb' : bits.toBitVec &&& validMask.toBitVec = bits.toBitVec := by
+      simpa [UInt64.toBitVec_and] using hb
+    have h2 := (bitvec_and_not_eq_zero_iff bits.toBitVec validMask.toBitVec).mpr hb'
+    simpa [UInt64.toBitVec_and, UInt64.toBitVec_not, UInt64.toBitVec_zero] using h2
+
+/-- Positive witness: `bits = 0b0010` is a submask of `validMask = 0b1010` and passes the guard. -/
+theorem stmt_bitset_valid_mask_guard_sound_positive_witness :
+    ∃ (validMask bits : UInt64),
+      bitsetGuardOk validMask bits = true ∧ bits &&& validMask = bits := by
+  refine ⟨10, 2, ?_, ?_⟩
+  · decide
+  · decide
+
+/-- Negative witness: `bits = 0b0011` sets an undeclared bit outside `validMask = 0b0001`,
+failing the guard and breaking the submask equality. -/
+theorem stmt_bitset_valid_mask_guard_sound_undeclared_bit_witness :
+    ∃ (validMask bits : UInt64),
+      bitsetGuardOk validMask bits = false ∧ bits &&& validMask ≠ bits := by
+  refine ⟨1, 3, ?_, ?_⟩
+  · decide
+  · decide
+
 end FermixFormal.ResilientABI
