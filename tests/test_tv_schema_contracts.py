@@ -316,6 +316,32 @@ def v3_crosscheck_payload() -> dict[str, Any]:
     }
 
 
+def v3_subk_payload() -> dict[str, Any]:
+    return {
+        "schema": "fmx-tv-v3",
+        "kind": "subk-bce",
+        "source": "examples/subk_ok.fmx",
+        "windowChecks": [
+            {
+                "name": "w1",
+                "idx": 6,
+                "len": 10,
+                "k": 4,
+                "strict": False,
+                "elided": True,
+            }
+        ],
+        "vsetvlChecks": [
+            {
+                "name": "v1",
+                "rem": 9223372036854775813,
+                "maxVl": 16,
+                "emittedVl": 16,
+            }
+        ],
+    }
+
+
 def backend_payload() -> dict[str, Any]:
     return {
         "schema": "fmx-tv-backend-v1",
@@ -359,6 +385,7 @@ class PositiveContractTests(unittest.TestCase):
             "v3_flatten": v3_flatten_payload(),
             "v3_borrow": v3_borrow_payload(),
             "v3_crosscheck": v3_crosscheck_payload(),
+            "v3_subk": v3_subk_payload(),
             "backend": backend_payload(),
         }
         for name, payload in fixtures.items():
@@ -474,6 +501,39 @@ class NegativeContractTests(unittest.TestCase):
         missing_name = v3_crosscheck_payload()
         del missing_name["functions"][0]["name"]
         self.assertTrue(validator.validate_payload(missing_name))
+
+        legacy_key = v3_crosscheck_payload()
+        legacy_key["functions"][0]["params"] = [
+            {"name": "a", "mode": "in", "sizeBytes": 16, "mutated": False}
+        ]
+        self.assertTrue(validator.validate_payload(legacy_key))
+
+        for field, value in (
+            ("flattenAnnotated", "true"),
+            ("guardCount", "1"),
+            ("guardCount", -1),
+            ("deferCount", "0"),
+            ("returnCount", "2"),
+            ("topIntervalCount", "0"),
+        ):
+            with self.subTest(field=field, value=value):
+                mistyped = v3_crosscheck_payload()
+                mistyped["functions"][0][field] = value
+                self.assertTrue(validator.validate_payload(mistyped))
+
+    def test_v3_subk_bce_rejects_vsetvl_u64_overflow(self) -> None:
+        for field in ("rem", "maxVl"):
+            with self.subTest(field=field):
+                overflow = v3_subk_payload()
+                overflow["vsetvlChecks"][0][field] = 2**64
+                errors = validator.validate_payload(overflow)
+                self.assertTrue(errors)
+
+        edge = v3_subk_payload()
+        edge["vsetvlChecks"][0]["rem"] = 2**64 - 1
+        edge["vsetvlChecks"][0]["maxVl"] = 2**64 - 1
+        edge["vsetvlChecks"][0]["emittedVl"] = 2**64 - 1
+        self.assertEqual(validator.validate_payload(edge), [])
 
     def test_backend_rejects_wrong_word_and_misaligned_slot(self) -> None:
         bad_word = backend_payload()

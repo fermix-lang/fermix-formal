@@ -1161,10 +1161,14 @@
           "type": "string"
         },
         "rem": {
-          "$ref": "#/$defs/nat"
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
         },
         "maxVl": {
-          "$ref": "#/$defs/nat"
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
         },
         "emittedVl": {
           "$ref": "#/$defs/nat"
