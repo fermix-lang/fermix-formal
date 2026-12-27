@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,7 @@ class FormalRigorGateTests(unittest.TestCase):
 
 
 class AbiV1HeaderVectorsTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("lake"), "lake not installed in lightweight guards job")
     def test_emit_abi_v1_header_vectors_exact_ssot(self) -> None:
         proc = subprocess.run(
             ["lake", "exe", "fmx-tv", "--emit-abi-v1-header-vectors"],
