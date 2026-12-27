@@ -8,7 +8,7 @@ Two independent guards, both cheap and both deliberately blunt:
    AWS and Slack token prefixes, PEM private keys).
 2. Layout guard.  Scratch files belong outside the repository, so a `.json`
    file at the repository root is refused unless it is one of the allowlisted
-   files (`comparator.json`, `lake-manifest.json`, `.zenodo.json`).  Symlinks
+   files (`lake-manifest.json`, `.zenodo.json`).  Symlinks
    and root `TODO.md` are refused outright.
 
 Usage:
@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 
-ALLOWED_ROOT_JSON = {"comparator.json", "lake-manifest.json", ".zenodo.json"}
+ALLOWED_ROOT_JSON = {"lake-manifest.json", ".zenodo.json"}
 
 FORBIDDEN_NAMES = re.compile(
     r"""^(

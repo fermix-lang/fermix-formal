@@ -22,20 +22,19 @@
 
 ---
 
-## 命题与证明分离（Comparator 架构）与三重内核校验
+## 双层内核校验架构
 
 本仓库遵循严格的科研级形式化治理规范（详见 [AGENTS.md](AGENTS.md)）：
 
-1. **命题与证明严格分离**：
-   - [Challenge.lean](Challenge.lean)：**全仓唯一允许出现 `sorry` 的文件**，仅声明核心定义与对外承诺的 33 条定理签名，供人工或自动工具独立审计命题本身。
+1. **进程内环境卫生审计（Layer 1）**：
    - [Solution.lean](Solution.lean)（经 [FermixFormal/Basic.lean](FermixFormal/Basic.lean)）：正式证明入口，零 `sorry`、零自定义 `axiom`。
    - [SpecCheck.lean](SpecCheck.lean)：只读机械锁，用 `rfl` 锁死核心定义、用 `exact` 锁死定理签名、用 `decide` 锁死具体反例与锚点。
-   - [AuditAxioms.lean](AuditAxioms.lean)：对每个核心定理执行 `#print axioms` 审计，严格限定公理集合为 `{propext, Quot.sound, Classical.choice}`（禁止 `sorryAx` 与 `native_decide`）。
-2. **三重内核验证**：
-   - Lean 4 主内核（`lake build -KwarningAsError=true`）
+   - [AuditEnv.lean](AuditEnv.lean)：全环境反射审计（遍历 `map₁` + `map₂`，按模块归属索引以覆盖 `_private.*` 定理），严格限定公理集合为 `{propext, Quot.sound, Classical.choice}` 并拦截 `unsafe` / `opaque` / `partial def` / `@[implemented_by]` / `@[extern]`。
+2. **进程外独立内核验证（Layer 2）**：
+   - Lean 4 主内核（`lake build --wfail`）
    - 独立工具链内核重放（`leanchecker` 逐模块校验）
-   - 独立 Rust 内核复核（[.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml) 运行 `lean4export` + `nanoda_bin`）
-3. **SSOT 双向强联动**：[scripts/verify_ssot.py](scripts/verify_ssot.py) 与 [scripts/check_no_secrets.py](scripts/check_no_secrets.py) 机械校验工具链版本、模块清单、Comparator 清单、CI 动作 40 位（SHA-1）/ 64 位（SHA-256）SHA 锁与仓库链接。
+   - 独立 Rust 内核复核（[.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml) 运行 `lean4export` + `nanoda_bin`，硬锁公理白名单）
+3. **SSOT 双向强联动**：[scripts/verify_ssot.py](scripts/verify_ssot.py) 与 [scripts/check_no_secrets.py](scripts/check_no_secrets.py) 机械校验工具链版本、模块清单、CI 动作 40 位（SHA-1）/ 64 位（SHA-256）SHA 锁与仓库链接。
 
 ---
 
@@ -90,7 +89,7 @@
 | [FermixFormal/Elf64Wx.lean](FermixFormal/Elf64Wx.lean) | 原生 ELF64 多段 `PT_LOAD`（`R-X` / `R--` / `RW-`）页对齐、严格 `!(W && X)` W^X 与虚拟地址区间无重叠不变量（`fermix#178`） | `mkRx_wx_safe`、`mkRo_wx_safe`、`mkRw_wx_safe`、`mkRwx_violates_wx`、`isCanonicalPerm_wx_safe`、`checkWxAll_sound`、`checkPageAligned_sound`、`checkNonOverlapping_sound`、`NonOverlapping.disjoint_getElem`、`elf64_wx_invariant`、`elf64_segments_disjoint`、`elf64_segments_page_aligned`、`exampleSegments_wx_and_disjoint`、`rwx_segment_rejected`、`overlapping_segments_rejected` |
 | [FermixFormal/WheelInvariants.lean](FermixFormal/WheelInvariants.lean) | X25519 恒定时间无分支 `cswap` 代数与静态节点池区间树 `max_end` 不变量 | `bitMask_false`、`bitMask_true`、`cswap_zero_identity`、`cswap_one_swap`、`cswap_involution`、`subtree_max_end_upper_bound`、`reachable_interval_hi_le_maxEnd`、`pruned_subtree_no_overlap`、`query_sound`、`query_complete`、`query_sound_and_complete`、`interval_pool_concrete_witness` |
 | [FermixFormal/DagArena.lean](FermixFormal/DagArena.lean) | 只追加 DAG Arena 严格拓扑序、无环性与哈希驻留（Hash-Consing）规范句柄唯一性 | `reaches_lt_of_topoOrdered`、`acyclic_of_topoOrdered`、`no_self_loop_of_topoOrdered`、`no_two_cycle_of_topoOrdered`、`reaches_asymm_of_topoOrdered`、`find?_sound`、`find?_complete`、`intern_hit_unchanged`、`intern_preserves_get?`、`intern_idempotent`、`intern_canonical_unique`、`intern_preserves_wellFormed`、`intern_preserves_acyclic`、`dagArena_concrete_witness` |
-| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Comparator 汇总导出层 | 零 `sorry` 导出全部 33 条对齐 [Challenge.lean](Challenge.lean) 的顶层定理 |
+| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | 汇总导出层 | 零 `sorry` 导出 33 条核心 `FermixFormal.*` 顶层定理 |
 
 ---
 
@@ -102,9 +101,9 @@
 git config core.hooksPath .githooks
 python3 scripts/check_no_secrets.py --tree
 python3 scripts/verify_ssot.py
-lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
-lake build Challenge
-python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake env lean -DwarningAsError=true AuditEnv.lean
+python3 scripts/check_formal_rigor.py
 lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```

@@ -93,7 +93,7 @@
 | [FermixFormal/TranslationValidator.lean](../FermixFormal/TranslationValidator.lean) | Executable `fmx-tv-v1`/`v2` (`drop`, `bce`, `cursor-bce`) witness validator used by `TvCli.lean` | Substantive |
 | [FermixFormal/SourceCrossCheck.lean](../FermixFormal/SourceCrossCheck.lean) | Independent `.fmx`/`.c` source cross-checker (`fmx-tv-v3`, kicks `emit_tv.fmx` out of TCB) | Substantive |
 | [FermixFormal/BackendTV.lean](../FermixFormal/BackendTV.lean) | Experimental native backend translation validation (RTL lowering, peepholes, spill slots, leaf FP omission) | Substantive |
-| [FermixFormal/Basic.lean](../FermixFormal/Basic.lean) | Advertised 33-theorem Comparator export surface matching [Challenge.lean](../Challenge.lean) | Comparator lock (unchanged) |
+| [FermixFormal/Basic.lean](../FermixFormal/Basic.lean) | Public 33-theorem export surface | Public export lock (unchanged) |
 
 ---
 

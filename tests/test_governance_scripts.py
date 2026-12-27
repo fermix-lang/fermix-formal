@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import sys
 import tempfile
 import unittest
@@ -56,22 +55,12 @@ def _build_valid_repo(tmp: Path) -> None:
         "theorem helper_thm : True := trivial\n",
     )
     _write(
-        tmp / "Challenge.lean",
-        "theorem sample_thm : True := by sorry\n",
-    )
-    _write(
-        tmp / "AuditAxioms.lean",
-        "import FermixFormal.Basic\n"
-        "import FermixFormal.Extra\n"
-        "#print axioms FermixFormal.sample_thm\n",
+        tmp / "AuditEnv.lean",
+        "import FermixFormalCore\nimport Solution\nimport SpecCheck\n",
     )
     _write(
         tmp / "SpecCheck.lean",
         "import FermixFormal.Basic\nimport FermixFormal.Extra\n",
-    )
-    _write(
-        tmp / "comparator.json",
-        json.dumps({"theorem_names": ["FermixFormal.sample_thm"]}) + "\n",
     )
     _write(
         tmp / "README.md",
@@ -168,10 +157,14 @@ class TestVerifySsotGovernance(unittest.TestCase):
                 self.assertEqual(ssot.failures, [])
 
                 _write(tmp / "FermixFormal" / "Orphan.lean", "def orphan := 1\n")
+                _write(tmp / "AuditEnv.lean", "import FermixFormalCore\n")
                 ssot.check_modules()
                 self.assertTrue(any("not import-reachable" in msg for msg in ssot.failures))
                 self.assertTrue(
-                    any("not audited in AuditAxioms.lean" in msg for msg in ssot.failures)
+                    any("AuditEnv.lean missing `import Solution`" in msg for msg in ssot.failures)
+                )
+                self.assertTrue(
+                    any("AuditEnv.lean missing `import SpecCheck`" in msg for msg in ssot.failures)
                 )
                 self.assertTrue(any("not locked in SpecCheck.lean" in msg for msg in ssot.failures))
                 self.assertTrue(any("not registered in README.md" in msg for msg in ssot.failures))
@@ -187,30 +180,6 @@ class TestVerifySsotGovernance(unittest.TestCase):
                     lean_file.unlink()
                 ssot.check_modules()
                 self.assertTrue(any("no FermixFormal/*.lean" in msg for msg in ssot.failures))
-
-    def test_check_comparator_positive_and_negative(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            _build_valid_repo(tmp)
-            with mock.patch.object(ssot, "ROOT", tmp):
-                ssot.check_comparator()
-                self.assertEqual(ssot.failures, [])
-
-                _write(tmp / "comparator.json", "{not-json")
-                ssot.check_comparator()
-                self.assertTrue(any("invalid comparator.json" in msg for msg in ssot.failures))
-
-                ssot.failures.clear()
-                _write(
-                    tmp / "comparator.json",
-                    json.dumps({"theorem_names": ["FermixFormal.missing_thm"]}),
-                )
-                ssot.check_comparator()
-                self.assertTrue(any("missing in Challenge.lean" in msg for msg in ssot.failures))
-                self.assertTrue(
-                    any("missing in FermixFormal/Basic.lean" in msg for msg in ssot.failures)
-                )
-                self.assertTrue(any("missing `#print axioms`" in msg for msg in ssot.failures))
 
     def test_check_ci_artifacts_and_sha_pinning_positive_and_negative(self) -> None:
         with tempfile.TemporaryDirectory() as td:

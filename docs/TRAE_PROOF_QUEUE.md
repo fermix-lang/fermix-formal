@@ -11,9 +11,8 @@
 >    `partial def`, custom `axiom`, or bare `rfl` headline proofs.
 > 2. Include **1 positive satisfiability witness** AND **1 destructive negative counterexample**.
 > 3. Lock the proved theorem verbatim against `FermixFormal.TraeProofQueue.stmt_*` in `SpecCheck.lean`.
-> 4. Atomically sync `AuditAxioms.lean`, `SpecCheck.lean`, `tools/audit_inventory.py`,
->    `tests/test_audit_inventory.py`, `README.md`, `README.zh-CN.md`, `docs/ROADMAP.md`,
->    `docs/ROADMAP.zh-CN.md`, and `formalization.yaml`.
+> 4. Atomically sync `SpecCheck.lean`, `README.md`, `README.zh-CN.md`, `docs/ROADMAP.md`,
+>    `docs/ROADMAP.zh-CN.md`, and `formalization.yaml` (audited automatically by `AuditEnv.lean`).
 
 | Priority | Locked Statement (`specs/TraeProofQueue.lean`) | Target Module | Status |
 | :--- | :--- | :--- | :--- |
@@ -36,6 +35,6 @@
 > 1. 在对应 `FermixFormal/*.lean` 中零 `sorry` / `admit` / `native_decide` / `unsafe` / `@[implemented_by]` / `@[extern]` / `partial def` / 自定义 `axiom` / 裸 `rfl` 证明；
 > 2. 配齐 **1 条正例证人** + **1 条破坏性负例**；
 > 3. 在 `SpecCheck.lean` 中用 `example` 原样对齐 `FermixFormal.TraeProofQueue.stmt_*`；
-> 4. 原子同步 `AuditAxioms.lean`、`SpecCheck.lean`、`tools/audit_inventory.py`、`tests/test_audit_inventory.py`、`README*.md`、`docs/ROADMAP*.md`、`formalization.yaml`。
+> 4. 原子同步 `SpecCheck.lean`、`README*.md`、`docs/ROADMAP*.md`、`formalization.yaml`（公理与卫生由 `AuditEnv.lean` 自动全环境审计）。
 
 按表格优先级 `P0-1 → P0-2 → P0-3 → P0-4 → P1-1 → P1-2 → P1-3 → P2-1` 逐单开小 PR 推进。

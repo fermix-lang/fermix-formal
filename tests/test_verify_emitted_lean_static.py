@@ -336,22 +336,33 @@ class WorkflowAxiomGateTests(unittest.TestCase):
         ROOT / ".github" / "workflows" / "lean_build.yml",
         ROOT / ".github" / "workflows" / "release.yml",
     )
+    NANODA_WORKFLOWS = (
+        ROOT / ".github" / "workflows" / "independent-kernel.yml",
+        ROOT / ".github" / "workflows" / "release.yml",
+    )
 
-    def test_core_source_gate_imports_shared_axiom_regex(self) -> None:
-        legacy_regex = r"^\s*(private\s+|protected\s+|noncomputable\s+)*axiom\b"
+    def test_workflows_run_audit_env_and_wfail(self) -> None:
         for path in self.WORKFLOWS:
             with self.subTest(workflow=path.name):
                 text = path.read_text(encoding="utf-8")
+                self.assertIn("AuditEnv.lean", text)
+                self.assertIn("lake build --wfail", text)
+                self.assertNotIn("-KwarningAsError=true", text)
+                self.assertNotIn("from verify_emitted_lean import AXIOM_DECL_RE", text)
+                self.assertNotIn("AuditAxioms.lean", text)
+                self.assertNotIn("lake build Challenge", text)
+
+    def test_nanoda_workflows_enforce_strict_axiom_whitelist(self) -> None:
+        for path in self.NANODA_WORKFLOWS:
+            with self.subTest(workflow=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn('"unsafe_permit_all_axioms": false', text)
+                self.assertIn('"unpermitted_axiom_hard_error": true', text)
                 self.assertIn(
-                    "from verify_emitted_lean import AXIOM_DECL_RE, strip_comments",
+                    '"permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]',
                     text,
                 )
-                self.assertIn("if AXIOM_DECL_RE.search(text):", text)
-                self.assertNotIn(legacy_regex, text)
-                self.assertNotIn(
-                    "re.search(r\"^\\s*(private\\s+|protected\\s+|noncomputable\\s+)*axiom",
-                    text,
-                )
+                self.assertNotIn("-KwarningAsError=true", text)
 
 
 if __name__ == "__main__":
