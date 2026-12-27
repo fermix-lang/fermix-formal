@@ -540,4 +540,88 @@ theorem stmt_send_sink_interleaving_non_send_rejected_witness :
     simp [st, singleOwnerState]
   · simp [execSchedTrace, execSchedStep, sinkTransfer, st, singleOwnerState, Ty.isSend]
 
+/-! ## Part 7: Runtime Evaluation Step Has No Raw Pointer / MMIO Without `Mem` -/
+
+/-- Runtime effect event emitted when executing an `ExprOp`. -/
+inductive CapRuntimeEvent where
+  | pureVal
+  | rawPtrOrMmio
+  deriving DecidableEq, Repr
+
+/-- Operational evaluator for a single `ExprOp` guarded by caller capability set `caps`. -/
+def evalCapOp (caps : CapSet) (op : ExprOp) : Option CapRuntimeEvent :=
+  if op.forgesRawPtrOrMMIO then
+    if caps.has .mem then some .rawPtrOrMmio else none
+  else
+    some .pureVal
+
+/-- Runtime Evaluation Pureness Theorem:
+For any well-formed `IntrinsicProgram`, a reachable op in a callee of a function lacking
+`Cap.mem` evaluates under the caller's capability set to `.pureVal` and never to `.rawPtrOrMmio`. -/
+theorem stmt_pure_eval_no_raw_ptr_or_mmio_sound
+    (P : IntrinsicProgram) (f g : FnId) (op : ExprOp) :
+    IntrinsicProgWellFormed P →
+    Cap.mem ∉ (P f).caps →
+    IntrinsicCallsReach P f g →
+    op ∈ (P g).ops →
+    evalCapOp (P f).caps op = some .pureVal ∧
+    evalCapOp (P f).caps op ≠ some .rawPtrOrMmio := by
+  intro hwf hnomem hreach hop
+  have hsafe : op.forgesRawPtrOrMMIO = false :=
+    pure_safe_no_raw_ptr_or_mmio hwf hnomem hreach hop
+  simp [evalCapOp, hsafe]
+
+/-- Positive witness: a pure program with no `Mem` capability evaluating an arithmetic op. -/
+theorem stmt_pure_eval_no_raw_ptr_or_mmio_positive_witness :
+    ∃ (P : IntrinsicProgram) (f g : FnId) (op : ExprOp),
+      IntrinsicProgWellFormed P ∧
+      Cap.mem ∉ (P f).caps ∧
+      IntrinsicCallsReach P f g ∧
+      op ∈ (P g).ops ∧
+      evalCapOp (P f).caps op = some .pureVal ∧
+      evalCapOp (P f).caps op ≠ some .rawPtrOrMmio := by
+  let P : IntrinsicProgram := fun _ => { caps := [], ops := [.safeArith], callees := [] }
+  refine ⟨P, 0, 0, .safeArith, ?_, ?_, .refl 0, ?_, ?_, ?_⟩
+  · intro f'
+    refine ⟨?_, ?_⟩
+    · intro op hop c hc
+      simp [P] at hop
+      rw [hop] at hc
+      simp [ExprOp.requiredCaps] at hc
+    · intro g hg
+      simp [P] at hg
+  · simp [P]
+  · simp [P]
+  · simp [evalCapOp, ExprOp.forgesRawPtrOrMMIO]
+  · simp [evalCapOp, ExprOp.forgesRawPtrOrMMIO]
+
+/-- Negative witness: if the well-formedness guard is dropped, a pure function lacking `Mem`
+calls a callee containing a `Cap.mem` intrinsic; the program is ill-formed and runtime
+evaluation rejects the op (`none`), never classifying it as `.rawPtrOrMmio`. -/
+theorem stmt_pure_eval_no_raw_ptr_or_mmio_unguarded_mem_intrinsic_witness :
+    ∃ (P : IntrinsicProgram) (f g : FnId) (op : ExprOp),
+      Cap.mem ∉ (P f).caps ∧
+      IntrinsicCallsReach P f g ∧
+      op ∈ (P g).ops ∧
+      ¬ IntrinsicProgWellFormed P ∧
+      evalCapOp (P f).caps op = none ∧
+      evalCapOp (P f).caps op ≠ some .rawPtrOrMmio := by
+  let P : IntrinsicProgram := fun n =>
+    if n = 0 then
+      { caps := [], ops := [], callees := [1] }
+    else if n = 1 then
+      { caps := [.mem], ops := [.memIntrinsic .intToPtr], callees := [] }
+    else
+      { caps := [], ops := [], callees := [] }
+  refine ⟨P, 0, 1, .memIntrinsic .intToPtr, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp [P]
+  · exact .step (f := 0) (g := 1) (h := 1) (by simp [P]) (.refl 1)
+  · simp [P]
+  · intro hwf
+    have hmem : Cap.mem ∈ (P 0).caps :=
+      (hwf 0).2 1 (by simp [P]) .mem (by simp [P])
+    simp [P] at hmem
+  · simp [evalCapOp, P, ExprOp.forgesRawPtrOrMMIO, CapSet.has]
+  · simp [evalCapOp, P, ExprOp.forgesRawPtrOrMMIO, CapSet.has]
+
 end FermixFormal.Capabilities
