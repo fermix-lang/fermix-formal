@@ -558,6 +558,29 @@ example :
     totalSize = 24 ∧ totalSize % 4 = 0 ∧ totalSize % 8 = 0 :=
   FermixFormal.ResilientABI.closure_vtable_ilp32_layout
 
+example (ptrSize : Nat) (hdr : VwtHeader) :
+    (hdr.pad0 ≠ 0 ∨ hdr.pad1 ≠ 0) →
+    vwtPhase0HardenedFor ptrSize hdr = false :=
+  @FermixFormal.ResilientABI.stmt_vwt_pad_zero_cold_reject_sound ptrSize hdr
+
+example :
+    ∃ (ptrSize : Nat) (hdr : VwtHeader),
+      hdr.pad0 = 0 ∧ hdr.pad1 = 0 ∧
+      vwtPhase0HardenedFor ptrSize hdr = true :=
+  FermixFormal.ResilientABI.stmt_vwt_pad_zero_cold_reject_positive_witness
+
+example :
+    ∃ (ptrSize : Nat) (hdr : VwtHeader),
+      hdr.pad0 = 1 ∧ hdr.pad1 = 0 ∧
+      vwtPhase0HardenedFor ptrSize hdr = false :=
+  FermixFormal.ResilientABI.stmt_vwt_pad_zero_cold_reject_pad0_witness
+
+example :
+    ∃ (ptrSize : Nat) (hdr : VwtHeader),
+      hdr.pad0 = 0 ∧ hdr.pad1 = 1 ∧
+      vwtPhase0HardenedFor ptrSize hdr = false :=
+  FermixFormal.ResilientABI.stmt_vwt_pad_zero_cold_reject_pad1_witness
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/

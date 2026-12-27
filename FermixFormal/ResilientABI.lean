@@ -1082,4 +1082,100 @@ theorem closure_vtable_compat_flag_mono (ptrSize : Nat) (vt : FmxClosureVTable)
       { vt with header := { vt.header with flags := (flags ||| delta).toNat } } = true :=
   abiHeaderValid_compat_or_mono (closureVTableSizeFor ptrSize) vt.header flags delta hCompat hOk
 
+/-! ## P1-1: VWT `_pad0` / `_pad1` Cold Rejection (`fermix#862`) -/
+
+/-- P1-1: any non-zero `_pad0` or `_pad1` padding word forces `vwtPhase0HardenedFor ptrSize hdr`
+to reject (`false`), for every pointer width. -/
+theorem stmt_vwt_pad_zero_cold_reject_sound (ptrSize : Nat) (hdr : VwtHeader) :
+    (hdr.pad0 ≠ 0 ∨ hdr.pad1 ≠ 0) →
+    vwtPhase0HardenedFor ptrSize hdr = false := by
+  intro h
+  rcases h with h0 | h1
+  · have hp0 : (hdr.pad0 == 0) = false := by simp [h0]
+    simp [vwtPhase0HardenedFor, vwtReservedZero, hp0]
+  · have hp1 : (hdr.pad1 == 0) = false := by simp [h1]
+    simp [vwtPhase0HardenedFor, vwtReservedZero, hp1]
+
+/-- Positive witness: a fully valid LP64 `VwtHeader` with zeroed `_pad0` / `_pad1` passes the
+hardened validator. -/
+theorem stmt_vwt_pad_zero_cold_reject_positive_witness :
+    ∃ (ptrSize : Nat) (hdr : VwtHeader),
+      hdr.pad0 = 0 ∧ hdr.pad1 = 0 ∧
+      vwtPhase0HardenedFor ptrSize hdr = true := by
+  refine ⟨8, {
+    header := {
+      abi_magic := VWT_V1_MAGIC
+      abi_major := ABI_V1_MAJOR
+      abi_minor := 0
+      struct_bytes := minVwtSizeFor 8
+      flags := 0
+    }
+    proof_alg := PROOF_ALG_NONE
+    pad0 := 0
+    pad1 := 0
+    size := 16
+    align := 8
+    stride := 16
+    hasDropFn := false
+    reserved0 := 0
+    reserved1 := 0
+  }, rfl, rfl, ?_⟩
+  simp [vwtPhase0HardenedFor, vwtCompatibleFor, abiHeaderValid, vwtProofAlgValid,
+    vwtReservedZero, minVwtSizeFor, VWT_V1_MAGIC, ABI_V1_MAJOR,
+    PROOF_ALG_NONE, PROOF_ALG_SHA256, PROOF_ALG_BLAKE3, incompatFlags]
+
+/-- Negative witness (`_pad0 = 1`): flipping only the `_pad0` guard on an otherwise valid header
+forces cold rejection. -/
+theorem stmt_vwt_pad_zero_cold_reject_pad0_witness :
+    ∃ (ptrSize : Nat) (hdr : VwtHeader),
+      hdr.pad0 = 1 ∧ hdr.pad1 = 0 ∧
+      vwtPhase0HardenedFor ptrSize hdr = false := by
+  let base : VwtHeader := {
+    header := {
+      abi_magic := VWT_V1_MAGIC
+      abi_major := ABI_V1_MAJOR
+      abi_minor := 0
+      struct_bytes := minVwtSizeFor 8
+      flags := 0
+    }
+    proof_alg := PROOF_ALG_NONE
+    pad0 := 0
+    pad1 := 0
+    size := 16
+    align := 8
+    stride := 16
+    hasDropFn := false
+    reserved0 := 0
+    reserved1 := 0
+  }
+  refine ⟨8, { base with pad0 := 1 }, rfl, rfl, ?_⟩
+  simp [vwtPhase0HardenedFor, vwtReservedZero, base]
+
+/-- Negative witness (`_pad1 = 1`): flipping only the `_pad1` guard on an otherwise valid header
+forces cold rejection. -/
+theorem stmt_vwt_pad_zero_cold_reject_pad1_witness :
+    ∃ (ptrSize : Nat) (hdr : VwtHeader),
+      hdr.pad0 = 0 ∧ hdr.pad1 = 1 ∧
+      vwtPhase0HardenedFor ptrSize hdr = false := by
+  let base : VwtHeader := {
+    header := {
+      abi_magic := VWT_V1_MAGIC
+      abi_major := ABI_V1_MAJOR
+      abi_minor := 0
+      struct_bytes := minVwtSizeFor 8
+      flags := 0
+    }
+    proof_alg := PROOF_ALG_NONE
+    pad0 := 0
+    pad1 := 0
+    size := 16
+    align := 8
+    stride := 16
+    hasDropFn := false
+    reserved0 := 0
+    reserved1 := 0
+  }
+  refine ⟨8, { base with pad1 := 1 }, rfl, rfl, ?_⟩
+  simp [vwtPhase0HardenedFor, vwtReservedZero, base]
+
 end FermixFormal.ResilientABI
