@@ -66,6 +66,29 @@ private def getBoolField (j : Json) (key : String) : Except String Bool := do
   let v ← getField j key
   v.getBool?
 
+private def getOptBoolField (j : Json) (key : String) : Except String (Option Bool) := do
+  match j.getObjVal? key with
+  | .error _ => pure none
+  | .ok v =>
+      match v.getBool? with
+      | .ok b => pure (some b)
+      | .error _ => throw s!"field '{key}' must be a boolean"
+
+private def getOptNatField (j : Json) (key : String) : Except String (Option Nat) := do
+  match j.getObjVal? key with
+  | .error _ => pure none
+  | .ok v =>
+      match v.getNat? with
+      | .ok n => pure (some n)
+      | .error _ => throw s!"field '{key}' must be a natural number"
+
+private def getU64Field (j : Json) (key : String) : Except String Nat := do
+  let n ← getNatField j key
+  if n < UInt64.size then
+    pure n
+  else
+    throw s!"field '{key}' out of u64 range: {n}"
+
 /-! ## 2. JSON Decoding (`fmx-tv-v1`: `SurfStmt` / `CoreStmt`) -/
 
 partial def decodeSurfStmt (j : Json) : Except String SurfStmt := do
@@ -626,12 +649,10 @@ def decodeBorrowSliceWitness (root : Json) : Except String FermixFormal.BorrowSl
 
 def decodeCrossCheckFnSpec (j : Json) : Except String FermixFormal.SourceCrossCheck.WitnessFnSpec := do
   let name ← getStrField j "name"
-  let flattenAnnotated :=
-    match j.getObjVal? "flattenAnnotated" with
-    | .ok v => (v.getBool?).toOption.getD false
-    | .error _ => false
+  let flattenAnnotatedOpt ← getOptBoolField j "flattenAnnotated"
+  let flattenAnnotated := flattenAnnotatedOpt.getD false
   let paramModes ←
-    match j.getObjVal? "params" with
+    match j.getObjVal? "paramModes" with
     | .error _ => pure none
     | .ok pv =>
         let arr ← pv.getArr?
@@ -640,26 +661,14 @@ def decodeCrossCheckFnSpec (j : Json) : Except String FermixFormal.SourceCrossCh
           let modeStr ←
             match item.getStr? with
             | .ok ms => pure ms
-            | .error _ => getStrField item "mode"
+            | .error _ => throw "field 'paramModes' elements must be strings"
           let m ← decodeBorrowParamMode modeStr
           modes := modes ++ [m]
         pure (some modes)
-  let expectedGuardCount :=
-    match j.getObjVal? "guardCount" with
-    | .ok v => (v.getNat?).toOption
-    | .error _ => none
-  let expectedDeferCount :=
-    match j.getObjVal? "deferCount" with
-    | .ok v => (v.getNat?).toOption
-    | .error _ => none
-  let expectedReturnCount :=
-    match j.getObjVal? "returnCount" with
-    | .ok v => (v.getNat?).toOption
-    | .error _ => none
-  let topIntervalCount :=
-    match j.getObjVal? "topIntervalCount" with
-    | .ok v => (v.getNat?).toOption
-    | .error _ => none
+  let expectedGuardCount ← getOptNatField j "guardCount"
+  let expectedDeferCount ← getOptNatField j "deferCount"
+  let expectedReturnCount ← getOptNatField j "returnCount"
+  let topIntervalCount ← getOptNatField j "topIntervalCount"
   pure { name, flattenAnnotated, paramModes, expectedGuardCount, expectedDeferCount, expectedReturnCount, topIntervalCount }
 
 def decodeCrossCheckWitness (root : Json) : Except String FermixFormal.SourceCrossCheck.CrossCheckWitness := do
@@ -966,8 +975,8 @@ def decodeSubKBceWitness (root : Json) : Except String SubKBceWitness := do
         let mut out : List VsetvlU64Spec := []
         for item in arr do
           let name ← getStrField item "name"
-          let rem ← getNatField item "rem"
-          let maxVl ← getNatField item "maxVl"
+          let rem ← getU64Field item "rem"
+          let maxVl ← getU64Field item "maxVl"
           let emittedVl ← getNatField item "emittedVl"
           out := out ++ [{ name := name, rem := rem, maxVl := maxVl, emittedVl := emittedVl }]
         pure out

@@ -1413,21 +1413,13 @@ class FmxTvCliTests(unittest.TestCase):
             )
             clean_witness = {
                 "schema": "fmx-tv-v3",
-                "kind": "borrow-slice",
+                "kind": "source-cross-check",
                 "source": "subslice_ok.fmx",
                 "functions": [
                     {
                         "name": "parse_wire",
                         "flattenAnnotated": True,
-                        "params": [
-                            {"name": "wire", "mode": "in", "sizeBytes": 16, "mutated": False},
-                            {"name": "out", "mode": "inout", "sizeBytes": 16, "mutated": True},
-                            {"name": "ct_end", "mode": "byVal", "sizeBytes": 8, "mutated": False},
-                        ],
-                        "callSites": [],
-                        "slices": [
-                            {"name": "ct", "root": 0, "kind": "readSlice", "escapesScope": False}
-                        ],
+                        "paramModes": ["in", "inout", "byVal"],
                         "guardCount": 1,
                         "deferCount": 0,
                         "returnCount": 2,
@@ -1435,14 +1427,7 @@ class FmxTvCliTests(unittest.TestCase):
                     {
                         "name": "parse_dns_tail",
                         "flattenAnnotated": True,
-                        "params": [
-                            {"name": "pkt", "mode": "in", "sizeBytes": 16, "mutated": False},
-                            {"name": "q_next", "mode": "byVal", "sizeBytes": 8, "mutated": False},
-                        ],
-                        "callSites": [],
-                        "slices": [
-                            {"name": "tail", "root": 0, "kind": "readSlice", "escapesScope": False}
-                        ],
+                        "paramModes": ["in", "byVal"],
                         "guardCount": 1,
                         "deferCount": 0,
                         "returnCount": 2,
@@ -1456,10 +1441,10 @@ class FmxTvCliTests(unittest.TestCase):
             c_p.write_text(clean_c, encoding="utf-8")
             w_p = write_witness(tmp, "ok.json", clean_witness)
 
-            # Backward-compatible positional witness invocation
+            # Backward-compatible positional witness invocation still routes to --check
             proc_pos = run_fmx_tv(str(w_p))
-            self.assertEqual(proc_pos.returncode, 0, msg=proc_pos.stderr)
-            self.assertEqual(json.loads(proc_pos.stdout)["status"], "PASS")
+            self.assertEqual(proc_pos.returncode, 2)
+            self.assertIn("requires --source", proc_pos.stderr)
 
             # Clean --source + --c-out + witness -> PASS
             proc_ok = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(w_p))
@@ -1498,8 +1483,7 @@ class FmxTvCliTests(unittest.TestCase):
 
             # Negative 5: inout downgraded to in in witness -> FAIL
             downgraded = json.loads(json.dumps(clean_witness))
-            downgraded["functions"][0]["params"][1]["mode"] = "in"
-            downgraded["functions"][0]["params"][1]["mutated"] = False
+            downgraded["functions"][0]["paramModes"][1] = "in"
             w_down = write_witness(tmp, "downgraded.json", downgraded)
             proc_down = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(w_down))
             self.assertEqual(proc_down.returncode, 1)
@@ -1663,14 +1647,12 @@ class FmxTvCliTests(unittest.TestCase):
             w_gen.write_text(
                 json.dumps({
                     "schema": "fmx-tv-v3",
-                    "kind": "borrow-slice",
+                    "kind": "source-cross-check",
                     "source": "ok_gen.fmx",
                     "functions": [{
                         "name": "use_mix",
                         "flattenAnnotated": True,
-                        "params": [{"name": "x", "mode": "byVal", "sizeBytes": 8, "mutated": False}],
-                        "callSites": [],
-                        "slices": [],
+                        "paramModes": ["byVal"],
                         "guardCount": 1,
                         "deferCount": 0,
                         "returnCount": 2,
@@ -1705,6 +1687,118 @@ class FmxTvCliTests(unittest.TestCase):
             # Missing --c-out -> exit code 2
             proc_missing = run_fmx_tv("--source", str(fmx_p), str(w_p))
             self.assertEqual(proc_missing.returncode, 2)
+
+    def test_v3_crosscheck_param_modes_and_mistyped_optional_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fmx_p = tmp / "modes.fmx"
+            c_p = tmp / "modes.c"
+            fmx_p.write_text(
+                "@flatten\n"
+                "fn take(in a: Slice<u8>, inout b: Slice<u8>, n: usize) -> i64 {\n"
+                "    if 1 <= n {\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            c_p.write_text(
+                "#include <stdint.h>\n"
+                "int64_t take(const uint8_t * restrict a, uint8_t * restrict b, size_t n) {\n"
+                "    if (1 <= n) {\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            witness = {
+                "schema": "fmx-tv-v3",
+                "kind": "source-cross-check",
+                "source": "modes.fmx",
+                "functions": [
+                    {
+                        "name": "take",
+                        "flattenAnnotated": True,
+                        "paramModes": ["in", "inout", "byVal"],
+                        "guardCount": 1,
+                        "deferCount": 0,
+                        "returnCount": 2,
+                    }
+                ],
+            }
+            w_p = write_witness(tmp, "modes.json", witness)
+            proc_ok = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(w_p))
+            self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stdout + proc_ok.stderr)
+            self.assertEqual(json.loads(proc_ok.stdout)["status"], "PASS")
+
+            # paramModes must actually be decoded (not silently ignored)
+            mismatched = json.loads(json.dumps(witness))
+            mismatched["functions"][0]["paramModes"] = ["in", "in", "byVal"]
+            bad_modes_p = write_witness(tmp, "bad_modes.json", mismatched)
+            proc_bad = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(bad_modes_p))
+            self.assertEqual(proc_bad.returncode, 1)
+            self.assertEqual(json.loads(proc_bad.stdout)["failure"]["reason"], "paramModeMismatch")
+
+            invalid_mode = json.loads(json.dumps(witness))
+            invalid_mode["functions"][0]["paramModes"] = ["in", "bogus", "byVal"]
+            bad_mode_p = write_witness(tmp, "invalid_modes.json", invalid_mode)
+            proc_invalid = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(bad_mode_p))
+            self.assertEqual(proc_invalid.returncode, 2)
+            self.assertIn("invalid borrow-slice param mode", proc_invalid.stderr)
+
+            # Mistyped optional fields must be rejected instead of silently ignored
+            mistyped = [
+                ("flattenAnnotated", "true"),
+                ("guardCount", "1"),
+                ("guardCount", -1),
+                ("deferCount", "0"),
+                ("returnCount", "2"),
+                ("topIntervalCount", "0"),
+            ]
+            for idx, (key, value) in enumerate(mistyped):
+                with self.subTest(key=key, value=value):
+                    bad = json.loads(json.dumps(witness))
+                    bad["functions"][0][key] = value
+                    bad_p = write_witness(tmp, f"mistyped_{idx}.json", bad)
+                    proc = run_fmx_tv("--source", str(fmx_p), "--c-out", str(c_p), str(bad_p))
+                    self.assertEqual(proc.returncode, 2)
+                    self.assertIn(key, proc.stderr)
+
+    def test_v3_subk_bce_vsetvl_u64_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base = {
+                "schema": "fmx-tv-v3",
+                "kind": "subk-bce",
+                "source": "vsetvl_bounds.fmx",
+                "windowChecks": [],
+                "vsetvlChecks": [
+                    {"name": "v", "rem": 16, "maxVl": 8, "emittedVl": 8},
+                ],
+            }
+            ok_p = write_witness(tmp, "vsetvl_ok.json", base)
+            proc_ok = run_fmx_tv("--check", str(ok_p))
+            self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stderr)
+
+            edge = json.loads(json.dumps(base))
+            edge["vsetvlChecks"][0]["rem"] = 2**64 - 1
+            edge["vsetvlChecks"][0]["maxVl"] = 2**64 - 1
+            edge["vsetvlChecks"][0]["emittedVl"] = 2**64 - 1
+            edge_p = write_witness(tmp, "vsetvl_edge.json", edge)
+            proc_edge = run_fmx_tv("--check", str(edge_p))
+            self.assertEqual(proc_edge.returncode, 0, msg=proc_edge.stderr)
+
+            for field in ("rem", "maxVl"):
+                with self.subTest(field=field):
+                    overflow = json.loads(json.dumps(base))
+                    overflow["vsetvlChecks"][0][field] = 2**64
+                    over_p = write_witness(tmp, f"vsetvl_over_{field}.json", overflow)
+                    proc_over = run_fmx_tv("--check", str(over_p))
+                    self.assertEqual(proc_over.returncode, 2)
+                    self.assertIn(field, proc_over.stderr)
+                    self.assertIn("u64", proc_over.stderr)
 
     def test_check_v3_crosscheck_unsigned_sub_lower_bounds_26(self) -> None:
         """Regression tests for fermix-formal#26 (Bug #8): unsigned subtraction lower-bound audit."""
