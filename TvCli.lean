@@ -10,6 +10,9 @@ import FermixFormal.AbiClassifier
 import FermixFormal.NativeX86Lowering
 import FermixFormal.Closures
 import FermixFormal.VlaSimd
+import FermixFormal.ResilientABI
+import FermixFormal.PwtMonotonicPrefix
+import FermixFormal.ResilientGenericStride
 
 /-!
 # `fmx-tv` — Executable Lean 4 Translation Validator CLI (`fmx-tv-v1` & `fmx-tv-v2`)
@@ -3062,10 +3065,63 @@ def runEmitPayloadEnumAbiVectors : IO UInt32 := do
   IO.println buildPayloadEnumAbiVectorsJson.pretty
   pure 0
 
+def buildAbiV1HeaderVectorsJson : Json :=
+  let vwtLp64 : Nat := FermixFormal.ResilientABI.minVwtSizeFor 8
+  let vwtIlp32 : Nat := FermixFormal.ResilientABI.minVwtSizeFor 4
+  let hdrBytes : Nat := FermixFormal.ResilientABI.ABI_HEADER_BYTES
+  Json.mkObj [
+    ("schema", Json.str "fmx-abi-v1-header-vectors-v1"),
+    ("source_modules", Json.arr #[
+      Json.str "FermixFormal.ResilientABI",
+      Json.str "FermixFormal.PwtMonotonicPrefix",
+      Json.str "FermixFormal.ResilientGenericStride"
+    ]),
+    ("abi_header", Json.mkObj [
+      ("magic", Json.num FermixFormal.ResilientABI.VWT_V1_MAGIC),
+      ("major", Json.num FermixFormal.ResilientABI.ABI_V1_MAJOR),
+      ("bytes", Json.num hdrBytes),
+      ("align", Json.num 4),
+      ("compat_mask", Json.num FermixFormal.ResilientABI.COMPAT_MASK.toNat),
+      ("incompat_mask", Json.num FermixFormal.ResilientABI.INCOMPAT_MASK.toNat)
+    ]),
+    ("pwt_header", Json.mkObj [
+      ("bytes", Json.num FermixFormal.PwtMonotonicPrefix.PWT_HEADER_BYTES),
+      ("header_offset", Json.num 0),
+      ("slot_count_offset", Json.num hdrBytes),
+      ("pad_offset", Json.num (hdrBytes + 4 : Nat)),
+      ("interface_hash_offset", Json.num (hdrBytes + 8 : Nat)),
+      ("reserved_offset", Json.num (hdrBytes + 40 : Nat)),
+      ("drop_fn_offset", Json.num FermixFormal.PwtMonotonicPrefix.PWT_DROP_FN_OFFSET)
+    ]),
+    ("closure_vtable_option_b", Json.mkObj [
+      ("drop_offset", Json.num FermixFormal.ResilientABI.closureVTableDropOffset),
+      ("lp64_call_offset", Json.num (FermixFormal.ResilientABI.closureVTableCallOffset 8)),
+      ("lp64_bytes", Json.num (FermixFormal.ResilientABI.closureVTableSizeFor 8)),
+      ("ilp32_call_offset", Json.num (FermixFormal.ResilientABI.closureVTableCallOffset 4)),
+      ("ilp32_bytes", Json.num (FermixFormal.ResilientABI.closureVTableSizeFor 4))
+    ]),
+    ("vwt_table", Json.mkObj [
+      ("lp64_bytes", Json.num vwtLp64),
+      ("ilp32_bytes", Json.num vwtIlp32)
+    ]),
+    ("generic_buf_handle", Json.mkObj [
+      ("bytes", Json.num FermixFormal.ResilientGenericStride.GENERIC_BUF_HANDLE_BYTES),
+      ("ptr_offset", Json.num 0),
+      ("ilp32_pad_offset", Json.num 4),
+      ("len_offset", Json.num 8),
+      ("cap_offset", Json.num 16)
+    ])
+  ]
+
+def runEmitAbiV1HeaderVectors : IO UInt32 := do
+  IO.println buildAbiV1HeaderVectorsJson.pretty
+  pure 0
+
 structure CliOptions where
   selfTest : Bool := false
   emitAbiVectors : Bool := false
   emitPayloadEnumAbiVectors : Bool := false
+  emitAbiV1HeaderVectors : Bool := false
   showHelp : Bool := false
   sourcePath : Option String := none
   cOutPath : Option String := none
@@ -3077,6 +3133,7 @@ def parseCliArgs (opts : CliOptions) : List String → Except String CliOptions
   | "--self-test" :: rest => parseCliArgs { opts with selfTest := true } rest
   | "--emit-abi-vectors" :: rest => parseCliArgs { opts with emitAbiVectors := true } rest
   | "--emit-payload-enum-abi-vectors" :: rest => parseCliArgs { opts with emitPayloadEnumAbiVectors := true } rest
+  | "--emit-abi-v1-header-vectors" :: rest => parseCliArgs { opts with emitAbiV1HeaderVectors := true } rest
   | "--help" :: rest => parseCliArgs { opts with showHelp := true } rest
   | "-h" :: rest => parseCliArgs { opts with showHelp := true } rest
   | "--check" :: path :: rest => parseCliArgs { opts with witnessPath := some path } rest
@@ -3107,6 +3164,7 @@ def printUsage : IO Unit := do
   IO.println "                                                                      Validate witness AND cross-check raw .fmx source and emitted .c"
   IO.println "  lake exe fmx-tv --emit-abi-vectors                                  Emit SSOT ABI 1.0 JSON test vectors (SysV AMD64 & Win64/MSVC)"
   IO.println "  lake exe fmx-tv --emit-payload-enum-abi-vectors                     Emit SSOT payload-enum / tagged-union ABI JSON test vectors"
+  IO.println "  lake exe fmx-tv --emit-abi-v1-header-vectors                        Emit SSOT ABI 1.0 header/PWT/Option(b)-closure layout JSON vectors"
   IO.println "  lake exe fmx-tv --help                                              Show this help message"
 
 end FermixFormal.TvCli
@@ -3127,6 +3185,8 @@ def main (args : List String) : IO UInt32 :=
         FermixFormal.TvCli.runEmitAbiVectors
       else if opts.emitPayloadEnumAbiVectors then
         FermixFormal.TvCli.runEmitPayloadEnumAbiVectors
+      else if opts.emitAbiV1HeaderVectors then
+        FermixFormal.TvCli.runEmitAbiV1HeaderVectors
       else
         match opts.witnessPath, opts.sourcePath, opts.cOutPath with
         | some wPath, none, none =>
