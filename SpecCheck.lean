@@ -1884,7 +1884,7 @@ example (fn : FlattenFn) (lo hi k : Nat) (hlt : lo < k) :
 
 example (hdr : VwtHeader) (hNonZero : hdr.reserved0 ≠ 0 ∨ hdr.reserved1 ≠ 0) :
     vwtPhase0Hardened hdr = false :=
-  vwt_phase0_nonzero_reserved_rejected hdr hNonZero
+  vwt_phase0_nonzero_reserved_rejected hdr (Or.inr (Or.inr hNonZero))
 
 example (fmxSrc cSrc : String) (w : CrossCheckWitness)
     (h : crossCheckSourceAndC fmxSrc cSrc w = .ok) :
