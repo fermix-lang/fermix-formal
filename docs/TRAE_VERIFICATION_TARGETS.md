@@ -28,9 +28,8 @@
 ## Standard Gate Command Sequence（标准一键门禁）
 
 ```bash
-lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv
 lake env lean -DwarningAsError=true AuditEnv.lean
-python3 scripts/check_formal_rigor.py
 python3 scripts/verify_ssot.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```

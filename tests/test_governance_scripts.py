@@ -56,7 +56,7 @@ def _build_valid_repo(tmp: Path) -> None:
     )
     _write(
         tmp / "AuditEnv.lean",
-        "import FermixFormalCore\nimport Solution\nimport SpecCheck\n",
+        "import FermixFormal\nimport FermixFormalCore\nimport Solution\nimport SpecCheck\n",
     )
     _write(
         tmp / "SpecCheck.lean",

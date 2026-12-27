@@ -29,7 +29,7 @@ env:
 
 jobs:
   nanoda-check:
-    name: nanoda check (FermixFormalCore)
+    name: nanoda check (FermixFormal + Core + Solution + SpecCheck)
     if: >-
       github.event_name != 'pull_request' ||
       github.event.label.name == 'run-independent-kernel'
@@ -57,8 +57,8 @@ jobs:
           lean --version
           lake --version
 
-      - name: Lake Build (FermixFormalCore)
-        run: lake build --wfail FermixFormalCore
+      - name: Lake Build (FermixFormal + FermixFormalCore + Solution + SpecCheck)
+        run: lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck
 
       - name: Cache lean4export binary (immutable commit + lean-toolchain key)
         id: cache-lean4export
@@ -103,14 +103,25 @@ jobs:
       - name: Export nanoda binary path
         run: echo "NANODA_BIN=$RUNNER_TEMP/nanoda-bin/nanoda_bin" >> "$GITHUB_ENV"
 
-      - name: Export FermixFormalCore
+      - name: Export audited roots (FermixFormal + FermixFormalCore + Solution + SpecCheck)
         run: |
           set -euo pipefail
-          lake env "$LEAN4EXPORT_BIN" FermixFormalCore > "$RUNNER_TEMP/core.export"
+          lake env lean scripts/list_audited_decls.lean > "$RUNNER_TEMP/core-decls.txt"
+          test -s "$RUNNER_TEMP/core-decls.txt"
+          decl_count="$(wc -l < "$RUNNER_TEMP/core-decls.txt" | tr -d ' ')"
+          decl_bytes="$(wc -c < "$RUNNER_TEMP/core-decls.txt" | tr -d ' ')"
+          arg_max="$(getconf ARG_MAX)"
+          echo "Audited declarations: ${decl_count} (${decl_bytes} bytes; ARG_MAX=${arg_max})"
+          mapfile -t decls < "$RUNNER_TEMP/core-decls.txt"
+          lake env "$LEAN4EXPORT_BIN" FermixFormal FermixFormalCore Solution SpecCheck -- "${decls[@]}" > "$RUNNER_TEMP/core.export"
+          if grep -Fq 'sorryAx' "$RUNNER_TEMP/core.export"; then
+            echo "::error::Found sorryAx axiom in $RUNNER_TEMP/core.export" >&2
+            exit 1
+          fi
           head -c 200 "$RUNNER_TEMP/core.export"; echo
           ls -lh "$RUNNER_TEMP/core.export"
 
-      - name: nanoda check (FermixFormalCore)
+      - name: nanoda check (FermixFormal + FermixFormalCore + Solution + SpecCheck)
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/nanoda-core.json" <<JSON
@@ -135,4 +146,4 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Independent kernel verified
-        run: echo "FermixFormalCore export passed nanoda independent kernel check."
+        run: echo "FermixFormal + FermixFormalCore + Solution + SpecCheck export passed nanoda independent kernel check."

@@ -128,15 +128,14 @@ jobs:
       - name: Lean build (all audited targets)
         run: |
           set -euo pipefail
-          lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+          lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv
 
-      - name: Verify root surface, AuditEnv, rigor gate, SpecCheck & bridge oracle
+      - name: Verify root surface, AuditEnv, SpecCheck & bridge oracle
         run: |
           set -euo pipefail
           lake env lean -D warningAsError=true FermixFormal.lean
           lake env lean -D warningAsError=true AuditEnv.lean \
             | tee "$RUNNER_TEMP/axioms-report.txt"
-          python3 scripts/check_formal_rigor.py
           lake env lean -D warningAsError=true SpecCheck.lean
           python3 bridge/verify_bridge.py | tee "$RUNNER_TEMP/bridge-report.txt"
 
@@ -153,7 +152,7 @@ jobs:
             base="$(basename "$f" .lean)"
             modules+=("FermixFormal.${base}")
           done
-          modules+=(FermixFormalCore Solution SpecCheck)
+          modules+=(FermixFormal FermixFormalCore Solution SpecCheck)
           for m in "${modules[@]}"; do
             echo "::group::leanchecker $m"
             lake env leanchecker "$m"
@@ -183,7 +182,18 @@ jobs:
       - name: Export & independent kernel check (nanoda)
         run: |
           set -euo pipefail
-          lake env "$LEAN4EXPORT_BIN" FermixFormalCore > "$RUNNER_TEMP/core.export"
+          lake env lean scripts/list_audited_decls.lean > "$RUNNER_TEMP/core-decls.txt"
+          test -s "$RUNNER_TEMP/core-decls.txt"
+          decl_count="$(wc -l < "$RUNNER_TEMP/core-decls.txt" | tr -d ' ')"
+          decl_bytes="$(wc -c < "$RUNNER_TEMP/core-decls.txt" | tr -d ' ')"
+          arg_max="$(getconf ARG_MAX)"
+          echo "Audited declarations: ${decl_count} (${decl_bytes} bytes; ARG_MAX=${arg_max})"
+          mapfile -t decls < "$RUNNER_TEMP/core-decls.txt"
+          lake env "$LEAN4EXPORT_BIN" FermixFormal FermixFormalCore Solution SpecCheck -- "${decls[@]}" > "$RUNNER_TEMP/core.export"
+          if grep -Fq 'sorryAx' "$RUNNER_TEMP/core.export"; then
+            echo "::error::Found sorryAx axiom in $RUNNER_TEMP/core.export" >&2
+            exit 1
+          fi
           cat > "$RUNNER_TEMP/nanoda-core.json" <<JSON
           {
             "export_file_path": "$RUNNER_TEMP/core.export",
@@ -256,7 +266,6 @@ jobs:
             echo "- SSOT unit tests (unittest discover -s tests):              PASS"
             echo "- Lean build (--wfail):                                      PASS"
             echo "- Layer 1 environment audit (AuditEnv.lean):                 PASS"
-            echo "- Static rigor gate (scripts/check_formal_rigor.py):         PASS"
             echo "- SpecCheck lock (SpecCheck.lean):                           PASS"
             echo "- Root library surface (FermixFormal.lean):                  PASS"
             echo "- Kernel replay (leanchecker, ${module_count} modules):      PASS"

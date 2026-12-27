@@ -37,10 +37,10 @@ This repository enforces a two-layer verification architecture:
 | [formalization.yaml](formalization.yaml) | Structured formalization registry metadata | Bidirectional SSOT with [lean-toolchain](lean-toolchain) and CI |
 
 Verification layers in CI:
-1. **Lean 4 kernel + Layer 1 hygiene**: `lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv` and `lake env lean -DwarningAsError=true AuditEnv.lean`
+1. **Lean 4 kernel + Layer 1 hygiene**: `lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv` and `lake env lean -DwarningAsError=true AuditEnv.lean`
 2. **Standalone `leanchecker` (Layer 2)**: per-module `.olean` kernel replay
 3. **Independent Rust kernel (`nanoda`, Layer 2)**: `lean4export` + `nanoda_bin` from-scratch type checking with strict axiom whitelist in [.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)
-4. **SSOT, Rigor & Secret gates**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py), [scripts/verify_ssot.py](scripts/verify_ssot.py), [scripts/check_formal_rigor.py](scripts/check_formal_rigor.py)
+4. **SSOT & Secret gates**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py), [scripts/verify_ssot.py](scripts/verify_ssot.py)
 
 ---
 
@@ -113,9 +113,8 @@ python3 scripts/check_no_secrets.py --tree
 python3 scripts/verify_ssot.py
 
 # Full Lean 4 build with warnings-as-errors + Layer 1 AuditEnv + leanchecker
-lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv
 lake env lean -DwarningAsError=true AuditEnv.lean
-python3 scripts/check_formal_rigor.py
 lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```
