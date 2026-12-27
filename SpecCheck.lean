@@ -613,6 +613,33 @@ example :
       bitsetGuardOk validMask bits = false ∧ bits &&& validMask ≠ bits :=
   FermixFormal.ResilientABI.stmt_bitset_valid_mask_guard_sound_undeclared_bit_witness
 
+example (addrLimit : Nat) (s : FmxStrView) :
+    (fmxStrValid addrLimit s = true →
+      s.ptr ≠ 0 ∧ (∀ i, i < s.len → s.ptr + i < addrLimit)) ∧
+    (∀ litPtr n, litPtr ≠ 0 → 1 ≤ n → litPtr + n ≤ addrLimit →
+      ∃ v, fmxStrFromLiteral litPtr n = some v ∧
+        v.len = n - 1 ∧
+        fmxStrValid addrLimit v = true ∧
+        (∀ i, i < v.len → v.ptr + i < addrLimit)) :=
+  @FermixFormal.ResilientABI.stmt_fmx_str_view_bounds_sound addrLimit s
+
+example :
+    ∃ (addrLimit litPtr n : Nat) (v : FmxStrView),
+      litPtr ≠ 0 ∧ 1 ≤ n ∧ litPtr + n ≤ addrLimit ∧
+      fmxStrFromLiteral litPtr n = some v ∧
+      v.len = n - 1 ∧
+      fmxStrValid addrLimit v = true ∧
+      (∀ i, i < v.len → v.ptr + i < addrLimit) :=
+  FermixFormal.ResilientABI.stmt_fmx_str_view_bounds_sound_positive_literal_witness
+
+example :
+    fmxStrFromLiteral 0 8 = none ∧
+    fmxStrFromLiteral 1 0 = none ∧
+    fmxStrValid 8 { ptr := 0, len := 3 } = false ∧
+    (fmxStrValid 4 { ptr := 3, len := 2 } = false ∧
+      ∃ i, i < (2 : Nat) ∧ (4 : Nat) ≤ 3 + i) :=
+  FermixFormal.ResilientABI.stmt_fmx_str_view_bounds_sound_null_wraparound_witness
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/
