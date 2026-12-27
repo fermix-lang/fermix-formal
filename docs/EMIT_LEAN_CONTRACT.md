@@ -179,6 +179,6 @@ python3 bridge/fmx_to_lean.py bridge/cap_kernel.fmx --check FermixFormal/CapKern
 python3 bridge/verify_bridge.py
 
 # 3. Verify theorems under Lean 4's pure kernel and axiom audit
-lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
-python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake env lean -DwarningAsError=true AuditEnv.lean
 ```

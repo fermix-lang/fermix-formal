@@ -161,8 +161,8 @@ automation:
       framework: "Lean 4 (zero external dependencies; agent-driven formalization and CI gating)"
       tool_setup: >-
         Proofs default to `grind`, falling back to `omega`, `simp`, or `decide` where lighter;
-        every change is validated by `lake build -KwarningAsError=true`, `SpecCheck.lean`,
-        `scripts/check_axioms.py`, `leanchecker`, and independent Rust kernel replay (`nanoda`).
+        every change is validated by `lake build --wfail`, `SpecCheck.lean`,
+        `AuditEnv.lean`, `leanchecker`, and independent Rust kernel replay (`nanoda`).
       hardware: "local machine + GitHub Actions"
   notes: >-
     Human maintainer set the language specification and formalization governance baseline;
@@ -190,8 +190,8 @@ review:
   status: "self-assessed"
   reviewers: []
   notes: >-
-    Every core theorem is verified by Lean 4's kernel (`lake build -KwarningAsError=true`
-    plus `leanchecker`) and audited by `nanoda` in `.github/workflows/independent-kernel.yml`.
+    Every core theorem is verified by Lean 4's kernel (`lake build --wfail`
+    plus `leanchecker`), audited by `AuditEnv.lean`, and replayed by `nanoda` in `.github/workflows/independent-kernel.yml`.
     The reproducible gate is wired through `.github/workflows/guards.yml`,
     `.github/workflows/lean_build.yml`, and `.github/workflows/independent-kernel.yml`,
     supported by `scripts/check_no_secrets.py`,

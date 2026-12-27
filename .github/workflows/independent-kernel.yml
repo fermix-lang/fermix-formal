@@ -58,7 +58,7 @@ jobs:
           lake --version
 
       - name: Lake Build (FermixFormalCore)
-        run: lake build -KwarningAsError=true FermixFormalCore
+        run: lake build --wfail FermixFormalCore
 
       - name: Cache lean4export binary (immutable commit + lean-toolchain key)
         id: cache-lean4export

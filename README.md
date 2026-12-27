@@ -24,25 +24,23 @@ concurrency-safety, and static-contract soundness properties of the
 
 ---
 
-## Architecture: Statement / Proof Separation & Triple Verification
+## Architecture: Two-Layer Kernel Verification
 
-This repository follows the strict **Comparator (Challenge–Solution)** formalization standard:
+This repository enforces a two-layer verification architecture:
 
 | Component | Role | Rules |
 | :--- | :--- | :--- |
-| [Challenge.lean](Challenge.lean) | Standalone statement surface (definitions + advertised theorems) | **Only** file allowed to contain `sorry` |
-| [Solution.lean](Solution.lean) | Comparator proof entry point (`import FermixFormal.Basic`) | Zero `sorry`, zero custom axioms |
+| [Solution.lean](Solution.lean) | Proof entry point (`import FermixFormal.Basic`) | Zero `sorry`, zero custom axioms |
 | [FermixFormalCore.lean](FermixFormalCore.lean) | Zero-axiom core aggregator | Must transitively import every `FermixFormal/*.lean` |
-| [SpecCheck.lean](SpecCheck.lean) | Read-only definition (`rfl`), statement (`exact`), and anchor (`decide`) locks | Compiled with `-KwarningAsError=true` |
-| [AuditAxioms.lean](AuditAxioms.lean) | `#print axioms` audit for every core theorem | Strictly within `{propext, Quot.sound, Classical.choice}` |
-| [comparator.json](comparator.json) | Comparator manifest (`enable_nanoda: true`) | Mechanically cross-checked by [scripts/verify_ssot.py](scripts/verify_ssot.py) |
+| [SpecCheck.lean](SpecCheck.lean) | Read-only definition (`rfl`), statement (`exact`), and anchor (`decide`) locks | Compiled with `-DwarningAsError=true` |
+| [AuditEnv.lean](AuditEnv.lean) | Layer 1 in-process environment hygiene audit (`map₁` + `map₂`, module-indexed) | Axioms ⊆ `{propext, Quot.sound, Classical.choice}`; zero `unsafe`/`opaque`/`partial`/`@[implemented_by]`/`@[extern]` |
 | [formalization.yaml](formalization.yaml) | Structured formalization registry metadata | Bidirectional SSOT with [lean-toolchain](lean-toolchain) and CI |
 
 Verification layers in CI:
-1. **Lean 4 kernel**: `lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck`
-2. **Standalone `leanchecker`**: per-module `.olean` kernel replay
-3. **Independent Rust kernel (`nanoda`)**: `lean4export` + `nanoda_bin` from-scratch type checking in [.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)
-4. **SSOT & Secret gates**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py), [scripts/verify_ssot.py](scripts/verify_ssot.py), [scripts/check_axioms.py](scripts/check_axioms.py)
+1. **Lean 4 kernel + Layer 1 hygiene**: `lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv` and `lake env lean -DwarningAsError=true AuditEnv.lean`
+2. **Standalone `leanchecker` (Layer 2)**: per-module `.olean` kernel replay
+3. **Independent Rust kernel (`nanoda`, Layer 2)**: `lean4export` + `nanoda_bin` from-scratch type checking with strict axiom whitelist in [.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)
+4. **SSOT, Rigor & Secret gates**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py), [scripts/verify_ssot.py](scripts/verify_ssot.py), [scripts/check_formal_rigor.py](scripts/check_formal_rigor.py)
 
 ---
 
@@ -97,7 +95,7 @@ Verification layers in CI:
 | [FermixFormal/Elf64Wx.lean](FermixFormal/Elf64Wx.lean) | Native ELF64 Multi-`PT_LOAD` (`R-X` / `R--` / `RW-`) Page Alignment, Strict `!(W && X)` W^X & Non-Overlapping Virtual Address Range Invariants (`fermix#178`) | `mkRx_wx_safe`, `mkRo_wx_safe`, `mkRw_wx_safe`, `mkRwx_violates_wx`, `isCanonicalPerm_wx_safe`, `checkWxAll_sound`, `checkPageAligned_sound`, `checkNonOverlapping_sound`, `NonOverlapping.disjoint_getElem`, `elf64_wx_invariant`, `elf64_segments_disjoint`, `elf64_segments_page_aligned`, `exampleSegments_wx_and_disjoint`, `rwx_segment_rejected`, `overlapping_segments_rejected` |
 | [FermixFormal/WheelInvariants.lean](FermixFormal/WheelInvariants.lean) | X25519 Constant-Time Branch-Free `cswap` Algebra & Static Node-Pool Interval-Tree `max_end` Invariants | `bitMask_false`, `bitMask_true`, `cswap_zero_identity`, `cswap_one_swap`, `cswap_involution`, `subtree_max_end_upper_bound`, `reachable_interval_hi_le_maxEnd`, `pruned_subtree_no_overlap`, `query_sound`, `query_complete`, `query_sound_and_complete`, `interval_pool_concrete_witness` |
 | [FermixFormal/DagArena.lean](FermixFormal/DagArena.lean) | Append-Only DAG Arena Strict Topological Ordering, Acyclicity & Hash-Consing Canonical Handle Uniqueness | `reaches_lt_of_topoOrdered`, `acyclic_of_topoOrdered`, `no_self_loop_of_topoOrdered`, `no_two_cycle_of_topoOrdered`, `reaches_asymm_of_topoOrdered`, `find?_sound`, `find?_complete`, `intern_hit_unchanged`, `intern_preserves_get?`, `intern_idempotent`, `intern_canonical_unique`, `intern_preserves_wellFormed`, `intern_preserves_acyclic`, `dagArena_concrete_witness` |
-| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Advertised Comparator Surface | Re-exports all 33 advertised `FermixFormal.*` theorems matching [Challenge.lean](Challenge.lean) |
+| [FermixFormal/Basic.lean](FermixFormal/Basic.lean) | Public Export Surface | Re-exports 33 core `FermixFormal.*` theorems for downstream consumers |
 
 ---
 
@@ -114,10 +112,10 @@ git config core.hooksPath .githooks
 python3 scripts/check_no_secrets.py --tree
 python3 scripts/verify_ssot.py
 
-# Full Lean 4 build with warnings-as-errors + axiom audit + leanchecker
-lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
-lake build Challenge
-python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+# Full Lean 4 build with warnings-as-errors + Layer 1 AuditEnv + leanchecker
+lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake env lean -DwarningAsError=true AuditEnv.lean
+python3 scripts/check_formal_rigor.py
 lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```

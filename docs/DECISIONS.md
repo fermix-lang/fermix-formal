@@ -14,16 +14,17 @@
      fetching multi-gigabyte `.olean` caches.
   3. Zero external dependencies minimizes the Trusted Computing Base (TCB).
 
-## ADR-F02: Comparator Challenge–Solution Separation & Read-Only `SpecCheck`
+## ADR-F02: Read-Only `SpecCheck` & Two-Layer Environment/Kernel Verification
 
-- **Decision:** Separate the standalone statement surface ([Challenge.lean](../Challenge.lean), the
-  only file permitted to contain `sorry`) from the zero-`sorry` implementation
-  ([Solution.lean](../Solution.lean) → [FermixFormal/Basic.lean](../FermixFormal/Basic.lean)),
-  backed by read-only `rfl`/`exact`/`decide` locks in [SpecCheck.lean](../SpecCheck.lean),
-  axiom auditing in [AuditAxioms.lean](../AuditAxioms.lean), and bidirectional SSOT gating in
-  [scripts/verify_ssot.py](../scripts/verify_ssot.py).
+- **Decision:** Keep the zero-`sorry` implementation ([Solution.lean](../Solution.lean) →
+  [FermixFormal/Basic.lean](../FermixFormal/Basic.lean)) backed by read-only
+  `rfl`/`exact`/`decide` locks in [SpecCheck.lean](../SpecCheck.lean), full-environment Layer 1
+  hygiene auditing in [AuditEnv.lean](../AuditEnv.lean) (replacing the retired `Challenge.lean` /
+  `comparator.json` / `AuditAxioms.lean` files), Layer 2 independent replay (`leanchecker` and
+  `nanoda`), and bidirectional SSOT gating in [scripts/verify_ssot.py](../scripts/verify_ssot.py).
 - **Rationale:** Prevents accidental or agent-induced weakening of theorem statements while
-  discharging proofs, and enables independent auditing via Comparator and `nanoda`.
+  discharging proofs, catches `partial`/`opaque`/`unsafe`/`@[implemented_by]`/`@[extern]` bypasses
+  in-process, and enforces the strict axiom whitelist out-of-process in `nanoda`.
 
 ## ADR-F03: Formalizing Compiler Gaps as Machine-Checked Counterexample Witnesses
 
@@ -40,7 +41,7 @@
   live exclusively in `fermix-lang/fermix-formal`. The compiler repository
   `fermix-lang/fermix` MUST NOT contain hand-authored `.lean` proof files or local proof
   workarounds; any metatheory or backend-translation verification theorem must be admitted here,
-  audited by `AuditAxioms.lean` and `SpecCheck.lean`, and replayed by both `leanchecker` and the
+  audited by `AuditEnv.lean` and `SpecCheck.lean`, and replayed by both `leanchecker` and the
   independent Rust kernel `nanoda`.
 - **Rationale:**
   1. A single proof repository preserves one Trusted Computing Base (TCB), one comparator
@@ -51,5 +52,5 @@
      still allowing compiler-generated `fmx-lean-v1` proof obligations to be discharged and
      checked here (see [EMIT_LEAN_CONTRACT.md](EMIT_LEAN_CONTRACT.md)).
 - **Enforcement:** `scripts/verify_ssot.py` ties every `FermixFormal/*.lean` module to
-  `FermixFormalCore.lean`, `AuditAxioms.lean`, `SpecCheck.lean`, both READMEs, and
+  `FermixFormalCore.lean`, `AuditEnv.lean`, `SpecCheck.lean`, both READMEs, and
   `formalization.yaml`; PR review rejects any proposal to host proofs in `fermix-lang/fermix`.

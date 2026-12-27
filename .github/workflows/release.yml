@@ -125,73 +125,35 @@ jobs:
           lean --version
           lake --version
 
-      - name: Lean build (all audited targets & comparators)
+      - name: Lean build (all audited targets)
         run: |
           set -euo pipefail
-          lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
-          lake env lean -D warningAsError=true AuditAxioms.lean
-          lake build Solution
-          lake build Challenge
+          lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
 
-      - name: Core source gate (no sorry/admit/native_decide/axiom)
-        run: |
-          python3 - <<'PY'
-          import pathlib, re, sys
-
-          sys.path.insert(0, "scripts")
-          from verify_emitted_lean import AXIOM_DECL_RE, strip_comments
-
-          core = sorted(pathlib.Path("FermixFormal").glob("*.lean")) + [
-              pathlib.Path("FermixFormalCore.lean"),
-              pathlib.Path("FermixFormal.lean"),
-              pathlib.Path("Solution.lean"),
-              pathlib.Path("SpecCheck.lean"),
-          ]
-          bad = False
-          for f in core:
-              text = strip_comments(f.read_text(encoding="utf-8"))
-              for kw in ("sorry", "admit", "native_decide"):
-                  for m in re.finditer(r"\b" + kw + r"\b", text):
-                      line = text[: m.start()].count("\n") + 1
-                      print(f"::error file={f},line={line}::forbidden `{kw}` in core module")
-                      bad = True
-              if AXIOM_DECL_RE.search(text):
-                  print(f"::error file={f}::core modules must not declare axioms")
-                  bad = True
-          sys.exit(1 if bad else 0)
-          PY
-
-      - name: Verify root surface, kernel axioms, SpecCheck & bridge oracle
+      - name: Verify root surface, AuditEnv, rigor gate, SpecCheck & bridge oracle
         run: |
           set -euo pipefail
           lake env lean -D warningAsError=true FermixFormal.lean
-          python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice \
+          lake env lean -D warningAsError=true AuditEnv.lean \
             | tee "$RUNNER_TEMP/axioms-report.txt"
+          python3 scripts/check_formal_rigor.py
           lake env lean -D warningAsError=true SpecCheck.lean
           python3 bridge/verify_bridge.py | tee "$RUNNER_TEMP/bridge-report.txt"
 
       - name: Kernel replay (leanchecker)
         run: |
           set -euo pipefail
-          modules=(
-            FermixFormal.Types
-            FermixFormal.MVS
-            FermixFormal.Interval
-            FermixFormal.Capabilities
-            FermixFormal.Projection
-            FermixFormal.Generics
-            FermixFormal.ResilientABI
-            FermixFormal.EmitLean
-            FermixFormal.CapKernelBridge
-            FermixFormal.Atomics
-            FermixFormal.Closures
-            FermixFormal.OsKernel
-            FermixFormal.PackageDeps
-            FermixFormal.Basic
-            FermixFormalCore
-            Solution
-            SpecCheck
-          )
+          mapfile -t core_files < <(LC_ALL=C find FermixFormal -maxdepth 1 -type f -name '*.lean' | LC_ALL=C sort)
+          if [ "${#core_files[@]}" -eq 0 ]; then
+            echo "::error::No FermixFormal/*.lean modules found for leanchecker"
+            exit 1
+          fi
+          modules=()
+          for f in "${core_files[@]}"; do
+            base="$(basename "$f" .lean)"
+            modules+=("FermixFormal.${base}")
+          done
+          modules+=(FermixFormalCore Solution SpecCheck)
           for m in "${modules[@]}"; do
             echo "::group::leanchecker $m"
             lake env leanchecker "$m"
@@ -227,8 +189,9 @@ jobs:
             "export_file_path": "$RUNNER_TEMP/core.export",
             "use_stdin": false,
             "num_threads": 4,
-            "unsafe_permit_all_axioms": true,
-            "unpermitted_axiom_hard_error": false,
+            "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"],
+            "unsafe_permit_all_axioms": false,
+            "unpermitted_axiom_hard_error": true,
             "nat_extension": true,
             "string_extension": true
           }
@@ -291,8 +254,9 @@ jobs:
             echo "- Secret & layout gate (scripts/check_no_secrets.py --tree): PASS"
             echo "- SSOT invariant gate (scripts/verify_ssot.py):              PASS"
             echo "- SSOT unit tests (unittest discover -s tests):              PASS"
-            echo "- Lean build (-KwarningAsError=true):                        PASS"
-            echo "- Core source gate (no sorry/admit/native_decide/axiom):     PASS"
+            echo "- Lean build (--wfail):                                      PASS"
+            echo "- Layer 1 environment audit (AuditEnv.lean):                 PASS"
+            echo "- Static rigor gate (scripts/check_formal_rigor.py):         PASS"
             echo "- SpecCheck lock (SpecCheck.lean):                           PASS"
             echo "- Root library surface (FermixFormal.lean):                  PASS"
             echo "- Kernel replay (leanchecker, ${module_count} modules):      PASS"

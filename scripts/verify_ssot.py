@@ -8,21 +8,17 @@ Zero third-party dependencies.  Exit status is strictly binary:
 Enforces bidirectional mechanical coupling across:
 1. Toolchain: `lean-toolchain` <-> `formalization.yaml` <-> `README.md` & `README.zh-CN.md`.
 2. Module inventory: every `FermixFormal/*.lean` module <-> `FermixFormalCore.lean`
-   (import-reachable) <-> `AuditAxioms.lean` <-> `SpecCheck.lean` <-> `README.md`
-   <-> `formalization.yaml`.
-3. Comparator contract: every theorem in `comparator.json` exists in both `Challenge.lean`
-   and `FermixFormal/Basic.lean` (exported via `Solution.lean`) and is audited in
-   `AuditAxioms.lean`.
-4. CI artifacts: every core workflow and script exists and is named in `formalization.yaml`;
+   (import-reachable) <-> `AuditEnv.lean` (full-env Layer 1 reflection audit) <-> `SpecCheck.lean`
+   <-> `README.md` <-> `formalization.yaml`.
+3. CI artifacts: every core workflow and script exists and is named in `formalization.yaml`;
    all GitHub Actions `uses:` pins are 40-char (SHA-1) or 64-char (SHA-256) commit SHAs.
-5. License & governance files: dual `LICENSE` + `LICENSE-MULAN`, `CITATION.cff`, `.zenodo.json`,
+4. License & governance files: dual `LICENSE` + `LICENSE-MULAN`, `CITATION.cff`, `.zenodo.json`,
    `AGENTS.md`, `SECURITY.md`, no root `TODO.md`.
-6. Repository-internal markdown links and backtick paths in `README*.md`, `AGENTS.md`, `docs/*.md`.
+5. Repository-internal markdown links and backtick paths in `README*.md`, `AGENTS.md`, `docs/*.md`.
 """
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from pathlib import Path
@@ -54,14 +50,12 @@ REQUIRED_FILES = (
     "SECURITY.md",
     "CITATION.cff",
     ".zenodo.json",
-    "comparator.json",
     "formalization.yaml",
     "lean-toolchain",
     "lakefile.lean",
-    "Challenge.lean",
     "Solution.lean",
     "SpecCheck.lean",
-    "AuditAxioms.lean",
+    "AuditEnv.lean",
     "FermixFormalCore.lean",
     "FermixFormal.lean",
     ".githooks/pre-commit",
@@ -158,7 +152,10 @@ def reachable_modules() -> set[str]:
 
 
 def check_modules() -> None:
-    audit = read_text(ROOT / "AuditAxioms.lean")
+    audit_env = read_text(ROOT / "AuditEnv.lean")
+    for req_imp in ("import FermixFormalCore", "import Solution", "import SpecCheck"):
+        if req_imp not in audit_env:
+            fail(f"AuditEnv.lean missing `{req_imp}`")
     spec = read_text(ROOT / "SpecCheck.lean")
     readme = read_text(ROOT / "README.md")
     readme_zh = read_text(ROOT / "README.zh-CN.md")
@@ -175,8 +172,6 @@ def check_modules() -> None:
         rel = f"FermixFormal/{path.name}"
         if name not in reachable:
             fail(f"{rel} is not import-reachable from FermixFormalCore.lean")
-        if name not in audit:
-            fail(f"{rel} is not audited in AuditAxioms.lean (expected `{name}`)")
         if name not in spec:
             fail(f"{rel} is not locked in SpecCheck.lean (expected `{name}`)")
         if rel not in readme:
@@ -185,27 +180,6 @@ def check_modules() -> None:
             fail(f"{rel} is not registered in README.zh-CN.md")
         if rel not in formalization:
             fail(f"{rel} is not listed in formalization.yaml `modules:`")
-
-
-def check_comparator() -> None:
-    try:
-        comp = json.loads(read_text(ROOT / "comparator.json"))
-    except json.JSONDecodeError as exc:
-        fail(f"invalid comparator.json: {exc}")
-        return
-
-    challenge = read_text(ROOT / "Challenge.lean")
-    basic = read_text(ROOT / "FermixFormal" / "Basic.lean")
-    audit = read_text(ROOT / "AuditAxioms.lean")
-
-    for fq_name in comp.get("theorem_names", []):
-        short = fq_name.split(".")[-1]
-        if f"theorem {short}" not in challenge:
-            fail(f"comparator theorem `{fq_name}` missing in Challenge.lean")
-        if f"theorem {short}" not in basic:
-            fail(f"comparator theorem `{fq_name}` missing in FermixFormal/Basic.lean")
-        if f"#print axioms {fq_name}" not in audit:
-            fail(f"comparator theorem `{fq_name}` missing `#print axioms` in AuditAxioms.lean")
 
 
 def check_ci_artifacts() -> None:
@@ -313,7 +287,6 @@ def main() -> int:
     if version is not None:
         check_versions(version)
     check_modules()
-    check_comparator()
     check_ci_artifacts()
     check_doc_governance_invariants()
     check_links()

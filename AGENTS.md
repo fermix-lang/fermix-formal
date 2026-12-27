@@ -12,7 +12,7 @@ on purpose: they are enforced by `scripts/check_no_secrets.py`, `scripts/verify_
 Every commit names its paths explicitly:
 
 ```bash
-git add lakefile.lean FermixFormal/MVS.lean SpecCheck.lean AuditAxioms.lean
+git add lakefile.lean FermixFormal/MVS.lean SpecCheck.lean
 git commit -m "feat(mvs): prove field-level exclusivity"
 ```
 
@@ -30,8 +30,7 @@ repository, not even briefly.
 
 - content matching `access_token`, `pending_secret`, `Bearer <credential>`, GitHub tokens,
   AWS key ids, Slack tokens, or PEM private keys;
-- any `.json` file at the repository root other than `comparator.json`, `lake-manifest.json`,
-  and `.zenodo.json`;
+- any `.json` file at the repository root other than `lake-manifest.json` and `.zenodo.json`;
 - forbidden scratch files and root `TODO.md` (track work in GitHub Issues);
 - symlinks.
 
@@ -48,25 +47,25 @@ Run lightweight gates locally before every PR:
 ```bash
 python3 scripts/check_no_secrets.py --tree
 python3 scripts/verify_ssot.py
-lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck
-python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
+lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake env lean -DwarningAsError=true AuditEnv.lean
+python3 scripts/check_formal_rigor.py
 ```
 
 `git commit --no-verify` is forbidden except when the hook itself is broken (and must be
 explicitly explained in the commit message).
 
-## 5. Statement / Proof Separation (Comparator Architecture)
+## 5. Two-Layer Kernel Verification
 
-- **`Challenge.lean`** is the **ONLY** file in the repository allowed to contain `sorry`.
-  It declares the standalone specification definitions and advertised theorem statements.
 - **`FermixFormal/*.lean`**, **`FermixFormalCore.lean`**, **`FermixFormal.lean`**,
   **`Solution.lean`**, and **`SpecCheck.lean`** MUST build with:
-  - zero `sorry`, zero `admit`, zero `native_decide`, zero custom `axiom`;
-  - `-KwarningAsError=true`;
-  - axioms strictly within `{propext, Quot.sound, Classical.choice}` (`AuditAxioms.lean`);
+  - zero `sorry`, zero `admit`, zero `native_decide`, zero custom `axiom`,
+    zero `unsafe`/`opaque`/`partial def`/`@[implemented_by]`/`@[extern]`;
+  - `--wfail` / `-DwarningAsError=true`;
+  - axioms strictly within `{propext, Quot.sound, Classical.choice}` (`AuditEnv.lean`);
   - standalone kernel replay via `leanchecker` and independent Rust kernel replay via `nanoda`.
 - **`SpecCheck.lean`** locks every core definition (`rfl`) and final theorem type (`exact`).
-  Never weaken a lock in `SpecCheck.lean` or a statement in `Challenge.lean` to make a proof pass.
+  Never weaken a lock in `SpecCheck.lean` to make a proof pass.
 
 ## 6. Bidirectional SSOT Coupling (`scripts/verify_ssot.py`)
 
@@ -74,10 +73,8 @@ explicitly explained in the commit message).
 
 - `lean-toolchain` ⇄ `formalization.yaml` (`toolchain.lean`) ⇄ `README.md` & `README.zh-CN.md`
 - Every `FermixFormal/*.lean` module ⇄ `FermixFormalCore.lean` (import-reachable) ⇄
-  `AuditAxioms.lean` (`#print axioms`) ⇄ `SpecCheck.lean` (`rfl`/`exact` lock) ⇄
+  `AuditEnv.lean` (full-environment Layer 1 audit) ⇄ `SpecCheck.lean` (`rfl`/`exact` lock) ⇄
   `README.md` & `README.zh-CN.md` ⇄ `formalization.yaml` (`modules:`)
-- `comparator.json` (`theorem_names`) ⇄ `Challenge.lean` ⇄ `FermixFormal/Basic.lean` ⇄
-  `AuditAxioms.lean`
 - Core CI workflows & scripts ⇄ `formalization.yaml` (and every GitHub Action `uses:` must
   pin a 40-char (SHA-1) or 64-char (SHA-256) commit SHA)
 

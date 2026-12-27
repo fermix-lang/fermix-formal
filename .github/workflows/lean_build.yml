@@ -103,9 +103,9 @@ jobs:
             ${{ runner.os }}-lake-
 
       - name: Lean build (all audited targets)
-        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true && steps.cache-lake.outputs.cache-hit != 'true'
+        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
-          lake build -KwarningAsError=true FermixFormalCore Solution SpecCheck fmx-tv
+          lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
 
       - name: Translation validator CLI self-test & unit tests
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
@@ -113,54 +113,18 @@ jobs:
           lake exe fmx-tv --self-test
           python3 -m unittest discover -s tests -p 'test_fmx_tv.py' -v
 
-      - name: Lean build (audit module)
+      - name: Layer 1 environment hygiene audit (AuditEnv.lean)
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
-          lake env lean -D warningAsError=true AuditAxioms.lean
-
-      - name: Comparator target (Challenge)
-        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
-        run: |
-          lake build Challenge
-
-      - name: Core source gate (no sorry/admit/native_decide/axiom)
-        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
-        run: |
-          python3 - <<'PY'
-          import pathlib, re, sys
-
-          sys.path.insert(0, "scripts")
-          from verify_emitted_lean import AXIOM_DECL_RE, strip_comments
-
-          core = sorted(pathlib.Path("FermixFormal").glob("*.lean")) + [
-              pathlib.Path("FermixFormalCore.lean"),
-              pathlib.Path("FermixFormal.lean"),
-              pathlib.Path("Solution.lean"),
-              pathlib.Path("SpecCheck.lean"),
-          ]
-          bad = False
-          for f in core:
-              text = strip_comments(f.read_text(encoding="utf-8"))
-              for kw in ("sorry", "admit", "native_decide"):
-                  for m in re.finditer(r"\b" + kw + r"\b", text):
-                      line = text[: m.start()].count("\n") + 1
-                      print(f"::error file={f},line={line}::forbidden `{kw}` in core module")
-                      bad = True
-              if AXIOM_DECL_RE.search(text):
-                  print(f"::error file={f}::core modules must not declare axioms")
-                  bad = True
-          sys.exit(1 if bad else 0)
-          PY
+          lake env lean -DwarningAsError=true AuditEnv.lean
 
       - name: Verify root library surface
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: lake env lean -D warningAsError=true FermixFormal.lean
 
-      - name: Kernel Axioms Verification
+      - name: Static rigor gate
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
-          python3 scripts/check_axioms.py AuditAxioms.lean propext,Quot.sound,Classical.choice
-          lake env lean --run scripts/check_all_env_axioms.lean
           python3 scripts/check_formal_rigor.py
 
       - name: SpecCheck (definition, statement and witness lock)
