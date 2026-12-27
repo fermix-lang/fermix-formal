@@ -581,6 +581,24 @@ example :
       vwtPhase0HardenedFor ptrSize hdr = false :=
   FermixFormal.ResilientABI.stmt_vwt_pad_zero_cold_reject_pad1_witness
 
+example (k0 : TypeEvolutionKind) (steps : List TypeEvolutionKind) :
+    evolutionChainOk k0 steps = true →
+    ∀ k ∈ steps, k = k0 :=
+  @FermixFormal.ResilientABI.stmt_born_frozen_resilient_chain_immutable k0 steps
+
+example :
+    ∃ (k0 : TypeEvolutionKind) (steps : List TypeEvolutionKind),
+      evolutionChainOk k0 steps = true ∧
+      2 ≤ steps.length ∧
+      ∀ k ∈ steps, k = k0 :=
+  FermixFormal.ResilientABI.stmt_born_frozen_resilient_chain_immutable_positive_witness
+
+example :
+    ∃ (k0 : TypeEvolutionKind) (steps : List TypeEvolutionKind),
+      evolutionChainOk k0 steps = false ∧
+      ∃ k ∈ steps, k ≠ k0 :=
+  FermixFormal.ResilientABI.stmt_born_frozen_resilient_chain_immutable_midchain_flip_witness
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/

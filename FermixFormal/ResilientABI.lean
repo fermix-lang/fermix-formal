@@ -1178,4 +1178,51 @@ theorem stmt_vwt_pad_zero_cold_reject_pad1_witness :
   refine ⟨8, { base with pad1 := 1 }, rfl, rfl, ?_⟩
   simp [vwtPhase0HardenedFor, vwtReservedZero, base]
 
+/-! ## P1-2: Multi-Step "Born Frozen" Evolution Chain -/
+
+/-- Check compatibility across an entire multi-version evolution chain. -/
+def evolutionChainOk : TypeEvolutionKind → List TypeEvolutionKind → Bool
+  | _, [] => true
+  | cur, nxt :: rest => evolutionCompatible cur nxt && evolutionChainOk nxt rest
+
+/-- P1-2: every version in a valid multi-step evolution chain preserves the exact initial
+`TypeEvolutionKind`. -/
+theorem stmt_born_frozen_resilient_chain_immutable (k0 : TypeEvolutionKind)
+    (steps : List TypeEvolutionKind) :
+    evolutionChainOk k0 steps = true →
+    ∀ k ∈ steps, k = k0 := by
+  induction steps generalizing k0 with
+  | nil =>
+      intro _ k hk
+      cases hk
+  | cons nxt rest ih =>
+      intro h k hk
+      simp only [evolutionChainOk, Bool.and_eq_true] at h
+      have hEq : k0 = nxt := (born_frozen_immutable k0 nxt).mp h.1
+      rcases List.mem_cons.mp hk with rfl | hmem
+      · exact hEq.symm
+      · exact (ih nxt h.2 k hmem).trans hEq.symm
+
+/-- Positive witness: a multi-step chain of `.frozen` versions is accepted and every version
+equals the initial kind. -/
+theorem stmt_born_frozen_resilient_chain_immutable_positive_witness :
+    ∃ (k0 : TypeEvolutionKind) (steps : List TypeEvolutionKind),
+      evolutionChainOk k0 steps = true ∧
+      2 ≤ steps.length ∧
+      ∀ k ∈ steps, k = k0 := by
+  refine ⟨.frozen, [.frozen, .frozen], ?_, ?_, ?_⟩
+  · simp [evolutionChainOk, evolutionCompatible]
+  · decide
+  · simp
+
+/-- Negative witness: flipping `.frozen → .resilient` mid-chain makes the chain invalid and
+produces a version different from the initial kind. -/
+theorem stmt_born_frozen_resilient_chain_immutable_midchain_flip_witness :
+    ∃ (k0 : TypeEvolutionKind) (steps : List TypeEvolutionKind),
+      evolutionChainOk k0 steps = false ∧
+      ∃ k ∈ steps, k ≠ k0 := by
+  refine ⟨.frozen, [.frozen, .resilient, .frozen], ?_, ?_⟩
+  · simp [evolutionChainOk, evolutionCompatible]
+  · exact ⟨.resilient, by simp, by simp⟩
+
 end FermixFormal.ResilientABI
