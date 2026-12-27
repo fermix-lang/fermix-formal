@@ -1367,3 +1367,19 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.AbiClassifier.win64_i128_arg_and_return_total
 #print axioms FermixFormal.AbiClassifier.i128_u128_layoutEquiv_pairVal
 #print axioms FermixFormal.AbiClassifier.witness_i128_u128_sysv_vs_win64
+
+-- FermixFormal.VerifiedPipeline (connected E2E PipelineUnit soundness & #139 semantic upgrades)
+#print axioms FermixFormal.VerifiedPipeline.fcore_v2_pipeline_e2e_sound
+#print axioms FermixFormal.VerifiedPipeline.pipeline_well_wired_concrete_witness
+#print axioms FermixFormal.VerifiedPipeline.pipeline_missing_wrapv_ub_witness
+#print axioms FermixFormal.VerifiedPipeline.pipeline_missing_bounds_guard_rejected_witness
+#print axioms FermixFormal.VerifiedPipeline.pipeline_unaligned_raw_deref_ub_witness
+#print axioms FermixFormal.VerifiedPipeline.emit_lean_interval_cert_sound
+#print axioms FermixFormal.VerifiedPipeline.emit_lean_missing_hyp_counterexample
+#print axioms FermixFormal.VerifiedPipeline.vwt_evolution_byte_read_safe
+#print axioms FermixFormal.VerifiedPipeline.vwt_evolution_destroy_calls_sym
+#print axioms FermixFormal.VerifiedPipeline.vwt_missing_destructor_fails_closed
+#print axioms FermixFormal.VerifiedPipeline.mvs_exclusive_write_non_interference
+#print axioms FermixFormal.VerifiedPipeline.mvs_overlapping_write_interferes_witness
+#print axioms FermixFormal.VerifiedPipeline.projection_trace_deref_live
+#print axioms FermixFormal.VerifiedPipeline.projection_drop_while_active_fails_witness

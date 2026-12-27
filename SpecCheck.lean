@@ -3940,3 +3940,164 @@ example :
   FermixFormal.VlaSimd.vla_map_width_equiv_witness
 
 end SpecCheck.VlaSimd
+
+-- =============================================================================
+-- FermixFormal.VerifiedPipeline (connected E2E PipelineUnit & #139 upgrades)
+-- =============================================================================
+
+namespace SpecCheck.VerifiedPipeline
+
+open FermixFormal
+open FermixFormal.Interval
+open FermixFormal.EmitLean
+open FermixFormal.ResilientABI
+open FermixFormal.MVS
+open FermixFormal.Projection
+open FermixFormal.FCoreV2
+open FermixFormal.FCoreV2Lowering
+open FermixFormal.C23Refinement
+open FermixFormal.FCoreV2C23Bridge
+open FermixFormal.VerifiedPipeline
+
+example (u : PipelineUnit) (hw : UnitWellWired u) (val : Word) :
+    (∃ ts',
+      evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
+      ts'.lastBytes = u.payload ∧
+      ts'.evalStack = u.stk) ∧
+    (∃ v : Word,
+      evalTargetProg u.proven (liftState u.st u.stk) (lowerExpr u.expr) =
+        some { liftState u.st u.stk with evalStack := v :: u.stk } ∧
+      evalExprC23 true u.st.env u.expr = .ok v ∧
+      evalExprC23 true u.st.env u.expr ≠ .ub) ∧
+    (evalC23MemcpyFixed u.src u.srcOff u.dst u.dstOff u.stOp.width u.ptrAddr
+        (!u.stOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.stOp.proofId u.stOp.flags)
+        u.stOp.flags.overlapSafe ≠ .ub ∧
+      ∀ op ∈ u.c23Fn.ops, C23StepSafe u.c23Fn.stackFrames op) ∧
+    (∀ v2 : ResilientStructDef, v2.vwtMagic = fmx1Magic →
+      lowerResilientToC23 u.resilientDef u.frame = lowerResilientToC23 v2 u.frame ∧
+      evalC23StackRead u.frame true val = .ok val ∧
+      evalC23StackRead u.frame true val ≠ .ub) ∧
+    ("-std=c23" ∈ u.c23Witness.compilerFlags ∧
+      "-fwrapv" ∈ u.c23Witness.compilerFlags ∧
+      c23FunctionValid u.c23Fn) :=
+  FermixFormal.VerifiedPipeline.fcore_v2_pipeline_e2e_sound u hw val
+
+example : ∃ u : PipelineUnit, UnitWellWired u :=
+  FermixFormal.VerifiedPipeline.pipeline_well_wired_concrete_witness
+
+example :
+    let e : Expr := .binop .add (.const 0x7FFFFFFFFFFFFFFF#64) (.const 1#64)
+    let env : ExprEnv := fun _ => 0#64
+    evalExprC23 false env e = .ub ∧
+    evalExprC23 true env e = .ok (evalExpr env e) ∧
+    evalExpr env e = 0x8000000000000000#64 :=
+  FermixFormal.VerifiedPipeline.pipeline_missing_wrapv_ub_witness
+
+example :
+    let flags : MemFlags :=
+      { checked := false, elidedExact := false, volatile := false,
+        unalignedOk := true, overlapSafe := true }
+    let proven : Nat → Bool := fun _ => false
+    v2MemBoundsGuarded proven none flags = false ∧
+    evalC23MemcpyFixed [1, 2, 3, 4] 0 [0, 0, 0, 0] 0 4 0
+      (!flags.unalignedOk) (v2MemBoundsGuarded proven none flags) flags.overlapSafe = .ub :=
+  FermixFormal.VerifiedPipeline.pipeline_missing_bounds_guard_rejected_witness
+
+example :
+    let flags : MemFlags :=
+      { checked := true, elidedExact := false, volatile := false,
+        unalignedOk := false, overlapSafe := true }
+    (!flags.unalignedOk) = true ∧
+    evalC23MemcpyFixed [1, 2, 3, 4] 0 [0, 0, 0, 0] 0 4 3
+      (!flags.unalignedOk) true flags.overlapSafe = .ub :=
+  FermixFormal.VerifiedPipeline.pipeline_unaligned_raw_deref_ub_witness
+
+example {cert : CheckerCert} (hcert : CheckerCertValid cert)
+    {ρ : VarId → I64} (henv : EnvSatisfies cert.ob.hyps ρ) :
+    cert.ob.op.evalConcrete (ρ cert.ob.lhs) (ρ cert.ob.rhs) = true :=
+  FermixFormal.VerifiedPipeline.emit_lean_interval_cert_sound hcert henv
+
+example :
+    let ob : ProofObligation :=
+      { id := 1
+      , schemaVersion := OBLIGATION_SCHEMA_VERSION
+      , hyps := [⟨0, Interval.Interval.range 0 10⟩]
+      , op := .lt
+      , lhs := 0
+      , rhs := 1 }
+    let ρ : VarId → I64 := fun v => if v = 0 then BitVec.ofInt 64 5 else BitVec.ofInt 64 0
+    EnvSatisfies ob.hyps ρ ∧
+    ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = false ∧
+    ¬ ObligationHolds ob :=
+  FermixFormal.VerifiedPipeline.emit_lean_missing_hyp_counterexample
+
+example {v1 v2 : VWT} {clientFields : List FieldId}
+    (hevo : ABICompatibleEvolution v1 v2 clientFields)
+    {fid : FieldId} {off1 sz : Nat} {base : ByteBuf} {bs : List UInt8}
+    (hmem : fid ∈ clientFields)
+    (hoff1 : v1.fieldOffset fid = some off1)
+    (hsz1 : v1.fieldSize fid = some sz)
+    (hbsLen : bs.length = sz)
+    (buf2 : ByteBuf)
+    (hReloc : ∀ off2, v2.fieldOffset fid = some off2 →
+      ∀ k < sz, buf2 (off2 + k) = writeBufBytes base off1 bs (off1 + k)) :
+    let _ := hoff1
+    ∃ off2,
+      v2.fieldOffset fid = some off2 ∧
+      off2 + sz ≤ v2.size ∧
+      execVwtFieldRead v2 buf2 fid = some bs ∧
+      (∀ fid' off2' sz',
+        fid' ≠ fid →
+        v2.fieldOffset fid' = some off2' →
+        v2.fieldSize fid' = some sz' →
+        off2 + sz ≤ off2' ∨ off2' + sz' ≤ off2) :=
+  FermixFormal.VerifiedPipeline.vwt_evolution_byte_read_safe hevo hmem hoff1 hsz1 hbsLen buf2 hReloc
+
+example {v : VWT} (hv : VWTValid v) (hd : v.hasDestructor = true) :
+    ∃ sym,
+      v.destroySymbol = some sym ∧
+      execVwtDestroy v = .called sym ∧
+      execVwtDestroy v ≠ .missingTrap :=
+  FermixFormal.VerifiedPipeline.vwt_evolution_destroy_calls_sym hv hd
+
+example :
+    let badVwt : VWT := { exampleVWTv2 with hasDestructor := true, destroySymbol := none }
+    execVwtDestroy badVwt = .missingTrap ∧ ¬ VWTValid badVwt :=
+  FermixFormal.VerifiedPipeline.vwt_missing_destructor_fails_closed
+
+example {p q : Place} {m : FermixFormal.ParamMode} (hex : CallArgsExclusive [⟨.inoutMode, p⟩, ⟨m, q⟩])
+    (mem : PlaceMem) (val : Int) :
+    Place.overlaps p q = false ∧
+    writePlace mem p val q = mem q ∧
+    writePlace mem p val p = val :=
+  FermixFormal.VerifiedPipeline.mvs_exclusive_write_non_interference hex mem val
+
+example :
+    let x : Place := ⟨0, []⟩
+    let mem : PlaceMem := fun _ => 1
+    (¬ CallArgsExclusive [⟨.inoutMode, x⟩, ⟨.letMode, x⟩]) ∧
+    writePlace mem x 99 x = 99 ∧
+    writePlace mem x 99 x ≠ mem x :=
+  FermixFormal.VerifiedPipeline.mvs_overlapping_write_interferes_witness
+
+example {fs fs' : FullScopeState} {ops : List ScopeOp}
+    (hlive : FullProjectionsLive fs)
+    (htrace : execScopeTrace fs ops = some fs') :
+    FullProjectionsLive fs' ∧
+    ∀ owner ∈ fs'.scope.activeProjections,
+      ∃ val, derefProjection fs' owner = .ok val ∧ derefProjection fs' owner ≠ .dangling :=
+  FermixFormal.VerifiedPipeline.projection_trace_deref_live hlive htrace
+
+example :
+    let fs : FullScopeState :=
+      { scope := { liveOwners := fun v => v == 0, activeProjections := [0] }
+      , ownerMem := fun v => if v = 0 then some 42 else none }
+    let badFs : FullScopeState :=
+      { scope := { liveOwners := fun _ => false, activeProjections := [0] }
+      , ownerMem := fun _ => none }
+    stepFullScope fs (.dropOwner 0) = none ∧
+    0 ∈ badFs.scope.activeProjections ∧
+    derefProjection badFs 0 = .dangling :=
+  FermixFormal.VerifiedPipeline.projection_drop_while_active_fails_witness
+
+end SpecCheck.VerifiedPipeline
