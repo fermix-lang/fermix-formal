@@ -809,4 +809,277 @@ theorem vwt_phase0_invalid_proof_alg_rejected (hdr : VwtHeader)
       simp only [PROOF_ALG_NONE, PROOF_ALG_SHA256, PROOF_ALG_BLAKE3] at hspec hBad
       omega
 
+/-! ### `FmxAbiHeader.flags` Dual-Half Mask Algebra & Option (b) `FmxClosureVTable` -/
+
+/-- Low-16-bit `COMPAT_MASK` (`0x0000FFFF`): unknown bits are safely ignored by v1.0 consumers. -/
+def COMPAT_MASK : UInt32 := 0x0000FFFF
+
+/-- High-16-bit `INCOMPAT_MASK` (`0xFFFF0000`): any unknown set bit fails closed on v1.0 consumers. -/
+def INCOMPAT_MASK : UInt32 := 0xFFFF0000
+
+/-- Theorem (`compat_incompat_disjoint`): `COMPAT_MASK` and `INCOMPAT_MASK` share no bits. -/
+theorem compat_incompat_disjoint : COMPAT_MASK &&& INCOMPAT_MASK = 0 := by
+  decide
+
+/-- Theorem (`compat_incompat_complete`): `COMPAT_MASK` and `INCOMPAT_MASK` partition all 32 bits. -/
+theorem compat_incompat_complete : COMPAT_MASK ||| INCOMPAT_MASK = 0xFFFFFFFF := by
+  decide
+
+/-- Exact correspondence between `compatFlags` (Nat modulo `2^16`) and `COMPAT_MASK`. -/
+theorem compatFlags_eq_mask (flags : UInt32) :
+    compatFlags flags.toNat = (flags &&& COMPAT_MASK).toNat := by
+  unfold compatFlags COMPAT_MASK
+  rw [UInt32.toNat_and]
+  have hmask : (0x0000FFFF : UInt32).toNat = 2 ^ 16 - 1 := by decide
+  rw [hmask, Nat.and_two_pow_sub_one_eq_mod]
+
+private theorem testBit_eq_false_of_lt_pow {n i : Nat} (h : n < 2 ^ i) :
+    n.testBit i = false := by
+  rw [Nat.testBit, Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt h]
+  rfl
+
+private theorem testBit_incompatMask (i : Nat) :
+    (0xFFFF0000 : Nat).testBit i = decide (16 ≤ i ∧ i < 32) := by
+  by_cases hlt : i < 32
+  · have hmem : ∀ k < 32, (0xFFFF0000 : Nat).testBit k = decide (16 ≤ k ∧ k < 32) := by
+      decide
+    exact hmem i hlt
+  · have hge : 2 ^ 32 ≤ 2 ^ i := Nat.pow_le_pow_right (by decide) (by omega)
+    have hfalse : (0xFFFF0000 : Nat).testBit i = false :=
+      testBit_eq_false_of_lt_pow (Nat.lt_of_lt_of_le (by decide : 0xFFFF0000 < 2 ^ 32) hge)
+    have hdec : decide (16 ≤ i ∧ i < 32) = false := by simp [hlt]
+    rw [hfalse, hdec]
+
+private theorem uint32_and_incompat_eq_zero_iff (flags : UInt32) :
+    (flags &&& INCOMPAT_MASK) = 0 ↔ flags.toNat < 65536 := by
+  constructor
+  · intro h
+    have hnat : flags.toNat &&& 0xFFFF0000 = 0 := by
+      have := congrArg UInt32.toNat h
+      simpa [UInt32.toNat_and, INCOMPAT_MASK] using this
+    cases Nat.lt_or_ge flags.toNat 65536 with
+    | inl hlt => exact hlt
+    | inr hge =>
+      exfalso
+      have hdiv_pos : 0 < flags.toNat / 2 ^ 16 := by omega
+      have hdiv_lt : flags.toNat / 2 ^ 16 < 2 ^ 16 := by
+        have hfl : flags.toNat < 2 ^ 32 := flags.toNat_lt
+        omega
+      have hne : flags.toNat / 2 ^ 16 ≠ 0 := by omega
+      have ⟨j, hj⟩ : ∃ j, (flags.toNat / 2 ^ 16).testBit j = true := by
+        cases Classical.em (∃ j, (flags.toNat / 2 ^ 16).testBit j = true) with
+        | inl hex => exact hex
+        | inr hall =>
+          exfalso
+          apply hne
+          apply Nat.eq_of_testBit_eq
+          intro j
+          simp only [Nat.zero_testBit]
+          cases hb : (flags.toNat / 2 ^ 16).testBit j with
+          | false => rfl
+          | true => exact False.elim (hall ⟨j, hb⟩)
+      have hj_lt : j < 16 := by
+        cases Nat.lt_or_ge j 16 with
+        | inl hlt => exact hlt
+        | inr hgej =>
+          have := testBit_eq_false_of_lt_pow
+            (Nat.lt_of_lt_of_le hdiv_lt (Nat.pow_le_pow_right (by decide) hgej))
+          rw [this] at hj
+          cases hj
+      have hbit : flags.toNat.testBit (16 + j) = true := by
+        rw [← Nat.shiftRight_eq_div_pow, Nat.testBit_shiftRight] at hj
+        exact hj
+      have hmask : (0xFFFF0000 : Nat).testBit (16 + j) = true := by
+        rw [testBit_incompatMask]
+        simp; omega
+      have hzero : (flags.toNat &&& 0xFFFF0000).testBit (16 + j) = false := by
+        rw [hnat]; simp
+      rw [Nat.testBit_and, hbit, hmask] at hzero
+      cases hzero
+  · intro hlt
+    apply UInt32.eq_of_toBitVec_eq
+    apply BitVec.eq_of_toNat_eq
+    change flags.toNat &&& 0xFFFF0000 = 0
+    apply Nat.eq_of_testBit_eq
+    intro i
+    rw [Nat.testBit_and, testBit_incompatMask, Nat.zero_testBit]
+    by_cases h16 : 16 ≤ i
+    · have hfl : flags.toNat.testBit i = false :=
+        testBit_eq_false_of_lt_pow
+          (Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by decide : 0 < 2) h16))
+      simp [hfl]
+    · simp [h16]
+
+/-- Exact correspondence between `incompatFlags = 0` and `(flags &&& INCOMPAT_MASK) = 0`. -/
+theorem incompatFlags_eq_zero_iff_mask (flags : UInt32) :
+    incompatFlags flags.toNat = 0 ↔ (flags &&& INCOMPAT_MASK) = 0 := by
+  rw [uint32_and_incompat_eq_zero_iff]
+  unfold incompatFlags
+  omega
+
+/-- Theorem (`abiHeaderValid_incompat_fail_closed`): setting any nonzero bit in `INCOMPAT_MASK`
+forces the ABI 1.0 header validator to reject (`= false`). -/
+theorem abiHeaderValid_incompat_fail_closed (minBytes : Nat) (h : FmxAbiHeader)
+    (flags : UInt32) (hBad : (flags &&& INCOMPAT_MASK) ≠ 0) :
+    abiHeaderValid minBytes { h with flags := flags.toNat } = false := by
+  have hne : incompatFlags flags.toNat ≠ 0 := by
+    intro hz
+    exact hBad ((incompatFlags_eq_zero_iff_mask flags).mp hz)
+  simp [abiHeaderValid, hne]
+
+private theorem uint32_and_xor_incompat_eq_of_zero (flags delta : UInt32)
+    (hCompat : (delta &&& INCOMPAT_MASK) = 0) :
+    ((flags ^^^ delta) &&& INCOMPAT_MASK) = (flags &&& INCOMPAT_MASK) := by
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change ((flags.toNat ^^^ delta.toNat) &&& 0xFFFF0000) = (flags.toNat &&& 0xFFFF0000)
+  have hd : delta.toNat &&& 0xFFFF0000 = 0 := by
+    have := congrArg UInt32.toNat hCompat
+    simpa [UInt32.toNat_and, INCOMPAT_MASK] using this
+  apply Nat.eq_of_testBit_eq
+  intro i
+  have hdi : (delta.toNat &&& 0xFFFF0000).testBit i = false := by
+    rw [hd]; simp
+  simp only [Nat.testBit_and, Nat.testBit_xor] at hdi ⊢
+  cases hfb : flags.toNat.testBit i <;> cases hdb : delta.toNat.testBit i <;>
+    cases hmb : (0xFFFF0000 : Nat).testBit i <;> simp_all
+
+private theorem uint32_and_or_incompat_eq_zero (flags delta : UInt32)
+    (hf : (flags &&& INCOMPAT_MASK) = 0) (hd : (delta &&& INCOMPAT_MASK) = 0) :
+    ((flags ||| delta) &&& INCOMPAT_MASK) = 0 := by
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change ((flags.toNat ||| delta.toNat) &&& 0xFFFF0000) = 0
+  have hfn : flags.toNat &&& 0xFFFF0000 = 0 := by
+    have := congrArg UInt32.toNat hf
+    simpa [UInt32.toNat_and, INCOMPAT_MASK] using this
+  have hdn : delta.toNat &&& 0xFFFF0000 = 0 := by
+    have := congrArg UInt32.toNat hd
+    simpa [UInt32.toNat_and, INCOMPAT_MASK] using this
+  apply Nat.eq_of_testBit_eq
+  intro i
+  have hfi : (flags.toNat &&& 0xFFFF0000).testBit i = false := by rw [hfn]; simp
+  have hdi : (delta.toNat &&& 0xFFFF0000).testBit i = false := by rw [hdn]; simp
+  simp only [Nat.testBit_and, Nat.testBit_or, Nat.zero_testBit] at hfi hdi ⊢
+  cases hfb : flags.toNat.testBit i <;> cases hdb : delta.toNat.testBit i <;>
+    cases hmb : (0xFFFF0000 : Nat).testBit i <;> simp_all
+
+/-- Theorem (`abiHeaderValid_compat_xor_invariant`): flipping any subset of `COMPAT_MASK` bits
+leaves `abiHeaderValid` strictly unchanged. -/
+theorem abiHeaderValid_compat_xor_invariant (minBytes : Nat) (h : FmxAbiHeader)
+    (flags delta : UInt32) (hCompat : (delta &&& INCOMPAT_MASK) = 0) :
+    abiHeaderValid minBytes { h with flags := (flags ^^^ delta).toNat } =
+      abiHeaderValid minBytes { h with flags := flags.toNat } := by
+  have heq := uint32_and_xor_incompat_eq_of_zero flags delta hCompat
+  have hbool : (incompatFlags (flags ^^^ delta).toNat == 0) = (incompatFlags flags.toNat == 0) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq, incompatFlags_eq_zero_iff_mask, heq]
+  unfold abiHeaderValid
+  dsimp only
+  rw [hbool]
+
+/-- Theorem (`abiHeaderValid_compat_or_mono`): setting any subset of `COMPAT_MASK` bits
+monotonically preserves acceptance of a valid ABI 1.0 header. -/
+theorem abiHeaderValid_compat_or_mono (minBytes : Nat) (h : FmxAbiHeader)
+    (flags delta : UInt32) (hCompat : (delta &&& INCOMPAT_MASK) = 0)
+    (hOk : abiHeaderValid minBytes { h with flags := flags.toNat } = true) :
+    abiHeaderValid minBytes { h with flags := (flags ||| delta).toNat } = true := by
+  simp only [abiHeaderValid, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hOk ⊢
+  obtain ⟨⟨⟨⟨hMag, hMaj⟩, hMin⟩, hSz⟩, hInc⟩ := hOk
+  refine ⟨⟨⟨⟨hMag, hMaj⟩, hMin⟩, hSz⟩, ?_⟩
+  rw [incompatFlags_eq_zero_iff_mask] at hInc ⊢
+  exact uint32_and_or_incompat_eq_zero flags delta hInc hCompat
+
+/-- Minimal Option (b) ABI 1.0 `FmxClosureVTable`: 16-byte `FmxAbiHeader` followed strictly
+by 2 function pointer slots (`drop`, `call`). Deliberately excludes `env_size`/`env_align`. -/
+structure FmxClosureVTable where
+  header : FmxAbiHeader
+  drop : Nat
+  call : Nat
+  deriving DecidableEq, Repr
+
+/-- Exact byte offset of `FmxClosureVTable.drop` (always `16`). -/
+def closureVTableDropOffset : Nat := ABI_HEADER_BYTES
+
+/-- Exact byte offset of `FmxClosureVTable.call` (`16 + ptrSize`). -/
+def closureVTableCallOffset (ptrSize : Nat) : Nat := ABI_HEADER_BYTES + ptrSize
+
+/-- Exact total byte size of `FmxClosureVTable` (`16 + 2 * ptrSize`). -/
+def closureVTableSizeFor (ptrSize : Nat) : Nat := ABI_HEADER_BYTES + 2 * ptrSize
+
+/-- ABI 1.0 header validation predicate for `FmxClosureVTable` at pointer width `ptrSize`. -/
+def closureVTableHeaderValid (ptrSize : Nat) (vt : FmxClosureVTable) : Bool :=
+  abiHeaderValid (closureVTableSizeFor ptrSize) vt.header
+
+/-- Theorem (`closure_vtable_lp64_layout`): on LP64/LLP64 (`ptrSize = 8`), Option (b)
+`FmxClosureVTable` places `header@0`, `drop@16`, `call@24` with exact total size `32` bytes,
+natural alignment on every field, and zero implicit internal or tail padding. -/
+theorem closure_vtable_lp64_layout :
+    let offHeader := 0
+    let offDrop := closureVTableDropOffset
+    let offCall := closureVTableCallOffset 8
+    let totalSize := closureVTableSizeFor 8
+    offHeader = 0 ∧ offHeader % 8 = 0 ∧
+    offDrop = 16 ∧ offDrop % 8 = 0 ∧
+    offCall = 24 ∧ offCall % 8 = 0 ∧
+    offDrop + 8 = offCall ∧
+    offCall + 8 = totalSize ∧
+    totalSize = 32 ∧ totalSize % 8 = 0 := by
+  decide
+
+/-- Theorem (`closure_vtable_ilp32_layout`): on ILP32/wasm32 (`ptrSize = 4`), Option (b)
+`FmxClosureVTable` places `header@0`, `drop@16`, `call@20` with exact total size `24` bytes,
+natural alignment on every field, and zero implicit internal or tail padding. -/
+theorem closure_vtable_ilp32_layout :
+    let offHeader := 0
+    let offDrop := closureVTableDropOffset
+    let offCall := closureVTableCallOffset 4
+    let totalSize := closureVTableSizeFor 4
+    offHeader = 0 ∧ offHeader % 4 = 0 ∧
+    offDrop = 16 ∧ offDrop % 4 = 0 ∧
+    offCall = 20 ∧ offCall % 4 = 0 ∧
+    offDrop + 4 = offCall ∧
+    offCall + 4 = totalSize ∧
+    totalSize = 24 ∧ totalSize % 4 = 0 ∧ totalSize % 8 = 0 := by
+  decide
+
+/-- Theorem (`closure_vtable_valid_iff`): exact specification of `closureVTableHeaderValid`. -/
+theorem closure_vtable_valid_iff (ptrSize : Nat) (vt : FmxClosureVTable) :
+    closureVTableHeaderValid ptrSize vt = true ↔
+      vt.header.abi_magic = VWT_V1_MAGIC ∧
+      vt.header.abi_major = ABI_V1_MAJOR ∧
+      vt.header.abi_minor < 65536 ∧
+      vt.header.struct_bytes ≥ closureVTableSizeFor ptrSize ∧
+      incompatFlags vt.header.flags = 0 := by
+  simp [closureVTableHeaderValid, abiHeaderValid, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+/-- Theorem (`closure_vtable_rejects_incompat_flag`): any nonzero `INCOMPAT_MASK` bit
+rejects `FmxClosureVTable` fail-closed. -/
+theorem closure_vtable_rejects_incompat_flag (ptrSize : Nat) (vt : FmxClosureVTable)
+    (flags : UInt32) (hBad : (flags &&& INCOMPAT_MASK) ≠ 0) :
+    closureVTableHeaderValid ptrSize { vt with header := { vt.header with flags := flags.toNat } } =
+      false :=
+  abiHeaderValid_incompat_fail_closed (closureVTableSizeFor ptrSize) vt.header flags hBad
+
+/-- Theorem (`closure_vtable_rejects_truncated`): any `struct_bytes` smaller than `32` (LP64)
+or `24` (ILP32) is rejected. -/
+theorem closure_vtable_rejects_truncated (ptrSize : Nat) (vt : FmxClosureVTable)
+    (hShort : vt.header.struct_bytes < closureVTableSizeFor ptrSize) :
+    closureVTableHeaderValid ptrSize vt = false := by
+  unfold closureVTableHeaderValid abiHeaderValid
+  have hge : (vt.header.struct_bytes >= closureVTableSizeFor ptrSize) = false := by
+    simp; omega
+  simp [hge]
+
+/-- Theorem (`closure_vtable_compat_flag_mono`): setting any `COMPAT_MASK` bit preserves
+acceptance of a valid `FmxClosureVTable`. -/
+theorem closure_vtable_compat_flag_mono (ptrSize : Nat) (vt : FmxClosureVTable)
+    (flags delta : UInt32) (hCompat : (delta &&& INCOMPAT_MASK) = 0)
+    (hOk : closureVTableHeaderValid ptrSize
+      { vt with header := { vt.header with flags := flags.toNat } } = true) :
+    closureVTableHeaderValid ptrSize
+      { vt with header := { vt.header with flags := (flags ||| delta).toNat } } = true :=
+  abiHeaderValid_compat_or_mono (closureVTableSizeFor ptrSize) vt.header flags delta hCompat hOk
+
 end FermixFormal.ResilientABI

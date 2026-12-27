@@ -441,6 +441,48 @@ example :
     fmxiExportCompatible v1 flippedFrozen = false :=
   FermixFormal.ResilientABI.fmxi_export_rejects_born_frozen_flip_and_sig_break
 
+example : COMPAT_MASK &&& INCOMPAT_MASK = 0 :=
+  FermixFormal.ResilientABI.compat_incompat_disjoint
+
+example : COMPAT_MASK ||| INCOMPAT_MASK = 0xFFFFFFFF :=
+  FermixFormal.ResilientABI.compat_incompat_complete
+
+example (minBytes : Nat) (h : FmxAbiHeader) (flags : UInt32) (hBad : (flags &&& INCOMPAT_MASK) ≠ 0) :
+    abiHeaderValid minBytes { h with flags := flags.toNat } = false :=
+  FermixFormal.ResilientABI.abiHeaderValid_incompat_fail_closed minBytes h flags hBad
+
+example (minBytes : Nat) (h : FmxAbiHeader) (flags delta : UInt32)
+    (hCompat : (delta &&& INCOMPAT_MASK) = 0)
+    (hOk : abiHeaderValid minBytes { h with flags := flags.toNat } = true) :
+    abiHeaderValid minBytes { h with flags := (flags ||| delta).toNat } = true :=
+  FermixFormal.ResilientABI.abiHeaderValid_compat_or_mono minBytes h flags delta hCompat hOk
+
+example :
+    let offHeader := 0
+    let offDrop := closureVTableDropOffset
+    let offCall := closureVTableCallOffset 8
+    let totalSize := closureVTableSizeFor 8
+    offHeader = 0 ∧ offHeader % 8 = 0 ∧
+    offDrop = 16 ∧ offDrop % 8 = 0 ∧
+    offCall = 24 ∧ offCall % 8 = 0 ∧
+    offDrop + 8 = offCall ∧
+    offCall + 8 = totalSize ∧
+    totalSize = 32 ∧ totalSize % 8 = 0 :=
+  FermixFormal.ResilientABI.closure_vtable_lp64_layout
+
+example :
+    let offHeader := 0
+    let offDrop := closureVTableDropOffset
+    let offCall := closureVTableCallOffset 4
+    let totalSize := closureVTableSizeFor 4
+    offHeader = 0 ∧ offHeader % 4 = 0 ∧
+    offDrop = 16 ∧ offDrop % 4 = 0 ∧
+    offCall = 20 ∧ offCall % 4 = 0 ∧
+    offDrop + 4 = offCall ∧
+    offCall + 4 = totalSize ∧
+    totalSize = 24 ∧ totalSize % 4 = 0 ∧ totalSize % 8 = 0 :=
+  FermixFormal.ResilientABI.closure_vtable_ilp32_layout
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/
@@ -1947,6 +1989,21 @@ example {ptrSize : Nat} (hPtr : 0 < ptrSize)
     (vProv.header.slot_count ≤ i →
       pwtHotDispatch vProv i sig = .defaultFallback i sig) :=
   pwt_dispatch_sound hPtr hCompat hCallerSlot
+
+example {ptrSize : Nat} (hPtr : 0 < ptrSize) {v1_0 v1_1 : PwtTable}
+    (hSub : PrefixSub ptrSize v1_0 v1_1) :
+    pwtColdValidate ptrSize
+      v1_0.header.interface_hash0
+      v1_0.header.interface_hash1
+      v1_0.header.interface_hash2
+      v1_0.header.interface_hash3
+      v1_1.header = true ∧
+    (∀ i, i < v1_0.header.slot_count →
+      pwtSlotEndOffset i ptrSize ≤ v1_1.header.header.struct_bytes) ∧
+    (∀ i sig, i < v1_0.header.slot_count →
+      v1_0.slots[i]? = some (some sig) →
+      pwtDispatch ptrSize v1_0 v1_1 i = some (.providerSlot i sig)) :=
+  pwt_v1_0_consumer_accepts_v1_1_provider hPtr hSub
 
 end SpecCheck.PwtMonotonicPrefix
 
@@ -3713,7 +3770,61 @@ example :
     (classifyCall .win64Msvc .externC false tyBitSetU32 [tyBitSetU32]).args = [.inReg (.gpr .rcx)] :=
   FermixFormal.AbiClassifier.witness_bitset_u32
 
+example (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    (classifyCall target linkage isVariadic retTy argTys).toX86AbstractCallPlan.allRegsUsed.Nodup :=
+  FermixFormal.AbiClassifier.classifyCall_x86_abstract_plan_nodup target linkage isVariadic retTy argTys
+
+example (linkage : LinkageKind) (isVariadic : Bool)
+    {ret1 ret2 : TypeLayout} {args1 args2 : List TypeLayout}
+    (hret : AbiLayoutEquiv ret1 ret2) (hargs : ListRel AbiLayoutEquiv args1 args2) :
+    classifyCall .sysvAmd64 linkage isVariadic ret1 args1 =
+      classifyCall .sysvAmd64 linkage isVariadic ret2 args2 :=
+  FermixFormal.AbiClassifier.classifyCall_sysv_layoutEquiv linkage isVariadic hret hargs
+
+example (linkage : LinkageKind) (isVariadic : Bool)
+    {ret1 ret2 : TypeLayout} {args1 args2 : List TypeLayout}
+    (hret : AbiLayoutEquiv ret1 ret2) (hargs : ListRel AbiLayoutEquiv args1 args2) :
+    classifyCall .win64Msvc linkage isVariadic ret1 args1 =
+      classifyCall .win64Msvc linkage isVariadic ret2 args2 :=
+  FermixFormal.AbiClassifier.classifyCall_win64_layoutEquiv linkage isVariadic hret hargs
+
+example :
+    AbiLayoutEquiv tyI128 tyPairVal ∧
+    AbiLayoutEquiv tyU128 tyPairVal ∧
+    classifyCall .sysvAmd64 .externC false tyI128 [tyU128] =
+      classifyCall .sysvAmd64 .externC false tyPairVal [tyPairVal] ∧
+    classifyCall .win64Msvc .externC false tyI128 [tyU128] =
+      classifyCall .win64Msvc .externC false tyPairVal [tyPairVal] :=
+  FermixFormal.AbiClassifier.i128_u128_layoutEquiv_pairVal
+
 end SpecCheck.AbiClassifier
+
+/-! ## `FermixFormal.AbiLayoutCore` (ISA-agnostic ABI layout & call-plan core lock) -/
+
+namespace SpecCheck.AbiLayoutCore
+
+open FermixFormal.AbiLayoutCore
+
+example (size align : Nat) (h : 0 < align) :
+    size ≤ alignedStride size align ∧
+    alignedStride size align < size + align ∧
+    align ∣ alignedStride size align :=
+  FermixFormal.AbiLayoutCore.alignedStride_spec size align h
+
+example (a : TypeLayout) : LayoutEquiv a a :=
+  FermixFormal.AbiLayoutCore.layoutEquiv_refl a
+
+example {a b : TypeLayout} (h : LayoutEquiv a b) : LayoutEquiv b a :=
+  FermixFormal.AbiLayoutCore.layoutEquiv_symm h
+
+example {a b c : TypeLayout} (hab : LayoutEquiv a b) (hbc : LayoutEquiv b c) : LayoutEquiv a c :=
+  FermixFormal.AbiLayoutCore.layoutEquiv_trans hab hbc
+
+example {a b : TypeLayout} (h : LayoutEquiv a b) : a.byteSize = b.byteSize :=
+  FermixFormal.AbiLayoutCore.byteSize_eq_of_layoutEquiv h
+
+end SpecCheck.AbiLayoutCore
 
 -- =============================================================================
 -- FermixFormal.X86IsaSubset (fermix#631 Phase 2 minimal x86-64 ISA subset)

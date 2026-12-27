@@ -492,6 +492,19 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.ResilientABI.vwt_phase0_hardened_iff
 #print axioms FermixFormal.ResilientABI.vwt_phase0_nonzero_reserved_rejected
 #print axioms FermixFormal.ResilientABI.vwt_phase0_invalid_proof_alg_rejected
+#print axioms FermixFormal.ResilientABI.compat_incompat_disjoint
+#print axioms FermixFormal.ResilientABI.compat_incompat_complete
+#print axioms FermixFormal.ResilientABI.compatFlags_eq_mask
+#print axioms FermixFormal.ResilientABI.incompatFlags_eq_zero_iff_mask
+#print axioms FermixFormal.ResilientABI.abiHeaderValid_incompat_fail_closed
+#print axioms FermixFormal.ResilientABI.abiHeaderValid_compat_xor_invariant
+#print axioms FermixFormal.ResilientABI.abiHeaderValid_compat_or_mono
+#print axioms FermixFormal.ResilientABI.closure_vtable_lp64_layout
+#print axioms FermixFormal.ResilientABI.closure_vtable_ilp32_layout
+#print axioms FermixFormal.ResilientABI.closure_vtable_valid_iff
+#print axioms FermixFormal.ResilientABI.closure_vtable_rejects_incompat_flag
+#print axioms FermixFormal.ResilientABI.closure_vtable_rejects_truncated
+#print axioms FermixFormal.ResilientABI.closure_vtable_compat_flag_mono
 
 -- FermixFormal.SourceCrossCheck (fermix-formal#26 U2/U3 unsigned subtraction cross-check)
 #print axioms FermixFormal.SourceCrossCheck.source_cross_check_unsigned_sub_sound
@@ -520,6 +533,7 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_nullable_slot_fallback_witness
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_cold_rejects_bad_pad_reserved_or_hash_witness
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_rejects_reordered_or_mutated_slot_witness
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_v1_0_consumer_accepts_v1_1_provider
 
 -- FermixFormal.ResilientGenericStride (fermix#138 Phase 2 G3 resilient generic VWT stride/alignment)
 #print axioms FermixFormal.ResilientGenericStride.alignedStride_dvd
@@ -1299,3 +1313,57 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.AbiClassifier.witness_aapcs64_8_gpr_8_vec_and_spill
 #print axioms FermixFormal.AbiClassifier.witness_externC_array_decay_all_targets
 #print axioms FermixFormal.AbiClassifier.witness_void_and_zst_erased
+
+-- FermixFormal.AbiLayoutCore (ISA-agnostic ABI layout & call-plan core)
+#print axioms FermixFormal.AbiLayoutCore.alignUp_ge
+#print axioms FermixFormal.AbiLayoutCore.alignUp_mod
+#print axioms FermixFormal.AbiLayoutCore.alignUp_dvd
+#print axioms FermixFormal.AbiLayoutCore.alignUp_lt
+#print axioms FermixFormal.AbiLayoutCore.alignUp_zero_left
+#print axioms FermixFormal.AbiLayoutCore.alignUp_idem
+#print axioms FermixFormal.AbiLayoutCore.alignedStride_spec
+#print axioms FermixFormal.AbiLayoutCore.stackSlotSize_pos
+#print axioms FermixFormal.AbiLayoutCore.stackSlotSize_ge
+#print axioms FermixFormal.AbiLayoutCore.stackSlotSize_mod8
+#print axioms FermixFormal.AbiLayoutCore.layoutEquiv_refl
+#print axioms FermixFormal.AbiLayoutCore.layoutEquiv_symm
+#print axioms FermixFormal.AbiLayoutCore.layoutEquiv_trans
+#print axioms FermixFormal.AbiLayoutCore.byteSize_eq_of_layoutEquiv
+#print axioms FermixFormal.AbiLayoutCore.isZst_eq_of_layoutEquiv
+#print axioms FermixFormal.AbiLayoutCore.stackSlotSize_eq_of_layoutEquiv
+
+-- FermixFormal.AbiClassifier (AbiLayoutCore bridge, LayoutEquiv homomorphisms & boundary totality)
+#print axioms FermixFormal.AbiClassifier.toX86PhysLoc_regsUsed
+#print axioms FermixFormal.AbiClassifier.toX86AbstractRetLoc_sretRegs
+#print axioms FermixFormal.AbiClassifier.classifyCall_x86_abstract_plan_nodup
+#print axioms FermixFormal.AbiClassifier.abiLayoutEquiv_refl
+#print axioms FermixFormal.AbiClassifier.abiLayoutEquiv_symm
+#print axioms FermixFormal.AbiClassifier.abiLayoutEquiv_trans
+#print axioms FermixFormal.AbiClassifier.abiLayoutEquiv_toCore
+#print axioms FermixFormal.AbiClassifier.abiLayoutEquiv_toWin64
+#print axioms FermixFormal.AbiClassifier.win64LayoutEquiv_refl
+#print axioms FermixFormal.AbiClassifier.win64LayoutEquiv_symm
+#print axioms FermixFormal.AbiClassifier.win64LayoutEquiv_trans
+#print axioms FermixFormal.AbiClassifier.classifyReturn_sysv_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.classifyArg_sysv_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.classifyReturn_win64_coarse_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.classifyArg_win64_coarse_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.classifyCall_sysv_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.classifyCall_win64_coarse_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.classifyCall_win64_layoutEquiv
+#print axioms FermixFormal.AbiClassifier.sysv_zst_struct_arg_erased
+#print axioms FermixFormal.AbiClassifier.sysv_zst_struct_return_total
+#print axioms FermixFormal.AbiClassifier.win64_zst_struct_arg_total
+#print axioms FermixFormal.AbiClassifier.win64_zst_struct_return_sret
+#print axioms FermixFormal.AbiClassifier.fixedArray_zero_is_zst_and_noClass
+#print axioms FermixFormal.AbiClassifier.sysv_empty_array_arg_total
+#print axioms FermixFormal.AbiClassifier.win64_empty_array_arg_total
+#print axioms FermixFormal.AbiClassifier.empty_array_return_total
+#print axioms FermixFormal.AbiClassifier.prim_cross_8b_both_eightbytes
+#print axioms FermixFormal.AbiClassifier.placed_cross_8b_eightbytes
+#print axioms FermixFormal.AbiClassifier.witness_packed_cross_8b_suite
+#print axioms FermixFormal.AbiClassifier.sysv_i128_arg_total
+#print axioms FermixFormal.AbiClassifier.sysv_i128_return
+#print axioms FermixFormal.AbiClassifier.win64_i128_arg_and_return_total
+#print axioms FermixFormal.AbiClassifier.i128_u128_layoutEquiv_pairVal
+#print axioms FermixFormal.AbiClassifier.witness_i128_u128_sysv_vs_win64
