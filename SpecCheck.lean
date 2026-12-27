@@ -599,6 +599,20 @@ example :
       ∃ k ∈ steps, k ≠ k0 :=
   FermixFormal.ResilientABI.stmt_born_frozen_resilient_chain_immutable_midchain_flip_witness
 
+example (validMask bits : UInt64) :
+    bitsetGuardOk validMask bits = true ↔ (bits &&& validMask = bits) :=
+  @FermixFormal.ResilientABI.stmt_bitset_valid_mask_guard_sound validMask bits
+
+example :
+    ∃ (validMask bits : UInt64),
+      bitsetGuardOk validMask bits = true ∧ bits &&& validMask = bits :=
+  FermixFormal.ResilientABI.stmt_bitset_valid_mask_guard_sound_positive_witness
+
+example :
+    ∃ (validMask bits : UInt64),
+      bitsetGuardOk validMask bits = false ∧ bits &&& validMask ≠ bits :=
+  FermixFormal.ResilientABI.stmt_bitset_valid_mask_guard_sound_undeclared_bit_witness
+
 end SpecCheck.ResilientABI
 
 /-! ## `FermixFormal.EmitLean` -/
