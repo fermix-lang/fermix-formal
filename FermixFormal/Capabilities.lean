@@ -389,4 +389,155 @@ theorem stmt_cap_confinement_indirect_call_unchecked_target_witness :
   · simp [P]
   · simp [P]
 
+/-! ## Part 6: Multi-Step Concurrent Interleaving Disjoint Ownership -/
+
+/-- Single scheduler action across threads: transfer a `Send` local by `sink`, or drop a local. -/
+inductive SchedStep where
+  | sinkXfer (tSrc : ThreadId) (xSrc : VarId) (tDst : ThreadId) (xDst : VarId)
+  | dropLocal (t : ThreadId) (x : VarId)
+  deriving DecidableEq, Repr
+
+/-- Execute one scheduler step (`dropLocal` clears local binding and releases heap ownership). -/
+def execSchedStep (st : ConcState) : SchedStep → Option ConcState
+  | .sinkXfer tSrc xSrc tDst xDst => sinkTransfer st tSrc xSrc tDst xDst
+  | .dropLocal t x =>
+      match st.locals t x with
+      | some (loc, _) =>
+          some {
+            heap := fun l => if l = loc then none else st.heap l
+            locals := fun t' x' => if t' = t ∧ x' = x then none else st.locals t' x'
+          }
+      | none => none
+
+/-- Execute an arbitrary finite concurrent interleaving trace. -/
+def execSchedTrace (st : ConcState) : List SchedStep → Option ConcState
+  | [] => some st
+  | s :: rest =>
+      match execSchedStep st s with
+      | some st' => execSchedTrace st' rest
+      | none => none
+
+/-- `dropLocal` preserves disjoint single-thread heap ownership: the released heap cell is no
+longer referenced by any remaining local binding. -/
+private theorem dropLocal_preserves_disjoint
+    {st : ConcState} {t : ThreadId} {x : VarId} {loc0 : Loc} {ty0 : Ty}
+    (hinv : DisjointOwned st)
+    (hloc : st.locals t x = some (loc0, ty0)) :
+    DisjointOwned
+      { heap := fun l => if l = loc0 then none else st.heap l
+        locals := fun t' x' => if t' = t ∧ x' = x then none else st.locals t' x' } := by
+  refine ⟨?_, ?_⟩
+  · intro t' x' loc ty hloc'
+    by_cases hsame : t' = t ∧ x' = x
+    · simp [hsame] at hloc'
+    · simp only [hsame, ↓reduceIte] at hloc'
+      have hown := hinv.1 t' x' loc ty hloc'
+      have hne : loc ≠ loc0 := by
+        intro heq
+        subst heq
+        have heqpair := hinv.2 t' x' t x loc ty ty0 hloc' hloc
+        exact hsame heqpair
+      simp only [hne, ↓reduceIte]
+      exact hown
+  · intro t1 x1 t2 x2 loc ty1 ty2 h1 h2
+    by_cases hs1 : t1 = t ∧ x1 = x
+    · simp [hs1] at h1
+    · simp only [hs1, ↓reduceIte] at h1
+      by_cases hs2 : t2 = t ∧ x2 = x
+      · simp [hs2] at h2
+      · simp only [hs2, ↓reduceIte] at h2
+        exact hinv.2 t1 x1 t2 x2 loc ty1 ty2 h1 h2
+
+/-- Each single scheduler step preserves `DisjointOwned`. -/
+private theorem execSchedStep_preserves_disjoint
+    (st : ConcState) (s : SchedStep) {st' : ConcState}
+    (hinv : DisjointOwned st) (hstep : execSchedStep st s = some st') :
+    DisjointOwned st' := by
+  cases s with
+  | sinkXfer tSrc xSrc tDst xDst =>
+      exact send_sink_preserves_disjoint_ownership hinv hstep
+  | dropLocal t x =>
+      unfold execSchedStep at hstep
+      cases hloc : st.locals t x with
+      | none => simp [hloc] at hstep
+      | some p =>
+          obtain ⟨loc0, ty0⟩ := p
+          simp only [hloc] at hstep
+          injection hstep with hst
+          subst hst
+          exact dropLocal_preserves_disjoint hinv hloc
+
+/-- Multi-Step Concurrent Interleaving Disjointness Theorem:
+Under any accepted finite concurrent trace of `sink` transfers and `dropLocal` actions,
+single-thread exclusive heap ownership (`DisjointOwned`) is strictly preserved. -/
+theorem stmt_send_sink_interleaving_disjoint_sound
+    (st st' : ConcState) (trace : List SchedStep) :
+    DisjointOwned st →
+    execSchedTrace st trace = some st' →
+    DisjointOwned st' := by
+  intro hinv htrace
+  induction trace generalizing st with
+  | nil =>
+      simp [execSchedTrace] at htrace
+      subst htrace
+      exact hinv
+  | cons s rest ih =>
+      simp only [execSchedTrace] at htrace
+      cases hstep : execSchedStep st s with
+      | none => simp [hstep] at htrace
+      | some st1 =>
+          simp only [hstep] at htrace
+          exact ih st1 (execSchedStep_preserves_disjoint st s hinv hstep) htrace
+
+/-- Concrete single-owner state used by the interleaving witnesses. -/
+private def singleOwnerState (ty : Ty) : ConcState :=
+  { heap := fun l => if l = 10 then some 0 else none
+    locals := fun t x => if t = 0 ∧ x = 0 then some (10, ty) else none }
+
+/-- The single-owner state satisfies `DisjointOwned` for any type. -/
+private theorem singleOwnerState_disjoint (ty : Ty) :
+    DisjointOwned (singleOwnerState ty) := by
+  refine ⟨?_, ?_⟩
+  · intro t x loc ty' hloc
+    by_cases h : t = 0 ∧ x = 0
+    · simp only [singleOwnerState, h] at hloc
+      obtain ⟨rfl, _⟩ := hloc
+      simp [singleOwnerState, h.1]
+    · simp [h, singleOwnerState] at hloc
+  · intro t1 x1 t2 x2 loc ty1 ty2 h1 h2
+    by_cases h1' : t1 = 0 ∧ x1 = 0
+    · by_cases h2' : t2 = 0 ∧ x2 = 0
+      · exact ⟨h1'.1.trans h2'.1.symm, h1'.2.trans h2'.2.symm⟩
+      · simp [h2', singleOwnerState] at h2
+    · simp [h1', singleOwnerState] at h1
+
+/-- Positive witness: a two-thread state where a `Send` binding is moved by `sinkXfer` and then
+released by `dropLocal`; the entire interleaving trace is accepted and preserves `DisjointOwned`. -/
+theorem stmt_send_sink_interleaving_disjoint_positive_witness :
+    ∃ (st st' : ConcState) (trace : List SchedStep),
+      DisjointOwned st ∧
+      execSchedTrace st trace = some st' ∧
+      DisjointOwned st' := by
+  let st := singleOwnerState Ty.i64
+  let trace : List SchedStep := [.sinkXfer 0 0 1 1, .dropLocal 1 1]
+  have hinv : DisjointOwned st := singleOwnerState_disjoint Ty.i64
+  have htrace : ∃ st' : ConcState, execSchedTrace st trace = some st' := by
+    exact ⟨_, rfl⟩
+  obtain ⟨st', htrace'⟩ := htrace
+  refine ⟨st, st', trace, hinv, htrace', ?_⟩
+  exact stmt_send_sink_interleaving_disjoint_sound st st' trace hinv htrace'
+
+/-- Negative counterexample: transferring a non-`Send` value (`Ty.rawPtr`) across threads via
+`sinkXfer` is rejected (`none`), so the unguarded trace cannot execute. -/
+theorem stmt_send_sink_interleaving_non_send_rejected_witness :
+    ∃ (st : ConcState) (trace : List SchedStep),
+      DisjointOwned st ∧
+      (∃ loc ty, st.locals 0 0 = some (loc, ty) ∧ ty.isSend = false) ∧
+      execSchedTrace st trace = none := by
+  let st := singleOwnerState (Ty.rawPtr Ty.i64)
+  refine ⟨st, [.sinkXfer 0 0 1 1], singleOwnerState_disjoint _, ?_, ?_⟩
+  · refine ⟨10, Ty.rawPtr Ty.i64, ?_, rfl⟩
+    simp [st, singleOwnerState]
+  · simp [execSchedTrace, execSchedStep, sinkTransfer, st, singleOwnerState, Ty.isSend]
+
 end FermixFormal.Capabilities

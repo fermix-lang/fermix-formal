@@ -240,6 +240,26 @@ example :
       c ∉ (P f).caps :=
   FermixFormal.Capabilities.stmt_cap_confinement_indirect_call_unchecked_target_witness
 
+example (st st' : ConcState) (trace : List SchedStep) :
+    DisjointOwned st →
+    execSchedTrace st trace = some st' →
+    DisjointOwned st' :=
+  @FermixFormal.Capabilities.stmt_send_sink_interleaving_disjoint_sound st st' trace
+
+example :
+    ∃ (st st' : ConcState) (trace : List SchedStep),
+      DisjointOwned st ∧
+      execSchedTrace st trace = some st' ∧
+      DisjointOwned st' :=
+  FermixFormal.Capabilities.stmt_send_sink_interleaving_disjoint_positive_witness
+
+example :
+    ∃ (st : ConcState) (trace : List SchedStep),
+      DisjointOwned st ∧
+      (∃ loc ty, st.locals 0 0 = some (loc, ty) ∧ ty.isSend = false) ∧
+      execSchedTrace st trace = none :=
+  FermixFormal.Capabilities.stmt_send_sink_interleaving_non_send_rejected_witness
+
 end SpecCheck.Capabilities
 
 /-! ## `FermixFormal.Projection` -/
