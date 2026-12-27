@@ -105,7 +105,7 @@ jobs:
       - name: Lean build (all audited targets)
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: |
-          lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+          lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv
 
       - name: Translation validator CLI self-test & unit tests
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
@@ -121,11 +121,6 @@ jobs:
       - name: Verify root library surface
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
         run: lake env lean -D warningAsError=true FermixFormal.lean
-
-      - name: Static rigor gate
-        if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
-        run: |
-          python3 scripts/check_formal_rigor.py
 
       - name: SpecCheck (definition, statement and witness lock)
         if: fromJSON(needs.route.outputs.lanes_json).lean_build == true
@@ -161,8 +156,8 @@ jobs:
             base="$(basename "$f" .lean)"
             modules+=("FermixFormal.${base}")
           done
-          modules+=(FermixFormalCore Solution SpecCheck)
-          echo "leanchecker: verifying ${#modules[@]} modules (${#core_files[@]} FermixFormal.* + 3 root targets)"
+          modules+=(FermixFormal FermixFormalCore Solution SpecCheck)
+          echo "leanchecker: verifying ${#modules[@]} modules (${#core_files[@]} FermixFormal.* + 4 root targets)"
           for m in "${modules[@]}"; do
             echo "::group::leanchecker $m"
             lake env leanchecker "$m"

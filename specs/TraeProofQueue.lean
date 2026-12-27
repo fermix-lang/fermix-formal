@@ -23,7 +23,7 @@ Because every obligation is written as a pure `Prop` definition (not a `sorry` t
 3. Every proved obligation **MUST** ship alongside:
    - at least **1 positive satisfiability witness** proving the hypotheses are inhabited;
    - at least **1 destructive negative counterexample** proving weakening/breaking 1 guard fails.
-4. `scripts/check_formal_rigor.py` and `scripts/check_axioms.py` remain strictly enforced.
+4. `AuditEnv.lean` (`lake env lean -DwarningAsError=true AuditEnv.lean`) and `scripts/check_axioms.py` remain strictly enforced.
 -/
 
 namespace FermixFormal.TraeProofQueue

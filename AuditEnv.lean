@@ -1,4 +1,5 @@
 import Lean
+import FermixFormal
 import FermixFormalCore
 import Solution
 import SpecCheck
@@ -6,7 +7,8 @@ import SpecCheck
 /-!
 Layer 1 in-process Lean 4 environment hygiene audit (`AuditEnv.lean`).
 
-Covers `FermixFormalCore`, every `FermixFormal.*` module, `Solution`, and `SpecCheck`.
+Covers `FermixFormal`, `FermixFormalCore`, every `FermixFormal.*` module,
+`Solution`, and `SpecCheck`.
 Iterates both `env.constants.map₁` (imported `.olean` constants) and
 `env.constants.map₂` (declarations elaborated in this file), filtering by owning
 module (`env.getModuleIdxFor?`) rather than name prefix so `_private.<mod>.*`
@@ -23,7 +25,8 @@ Checks per target constant:
 
 Only two compiler-generated Lean v4.36.0 helpers are narrowly exempted (and counted):
 - `<Inductive>.ctorIdx` / `<Inductive>.ctorIdx._impl` emitted for every `inductive`.
-- `*.instRepr*.repr[_N]` emitted by `deriving Repr` for recursive inductives.
+- `*.instRepr*.repr[_N]` emitted by `deriving Repr` for recursive inductives,
+  strictly constrained to declarations whose codomain head type is `Std.Format`.
 
 Asserts `seen > 0` so an empty audit can never silently pass.
 
@@ -42,7 +45,7 @@ private def allowedAxioms : Array Name :=
 
 private def isAuditedModule (modName : Name) : Bool :=
   let s := modName.toString
-  s == "FermixFormalCore" || s.startsWith "FermixFormal." ||
+  s == "FermixFormal" || s == "FermixFormalCore" || s.startsWith "FermixFormal." ||
     s == "Solution" || s == "SpecCheck"
 
 private def inAuditedModule (env : Environment) (n : Name) : Bool :=
@@ -65,14 +68,24 @@ private def isAutoCtorIdx (env : Environment) (n : Name) : Bool :=
 private def isAutoCtorIdxImpl (env : Environment) (n : Name) : Bool :=
   n.getString! == "_impl" && isAutoCtorIdx env n.getPrefix
 
-/-- Lean 4.36.0 `deriving Repr` emits `opaque` helpers named `*instRepr*.repr[_N]`. -/
-private def isAutoReprOpaque (n : Name) : Bool :=
+private def codomainHeadName : Expr → Option Name
+  | .forallE _ _ body _ => codomainHeadName body
+  | .mdata _ e => codomainHeadName e
+  | e => e.getAppFn.constName?
+
+/-- Lean 4.36.0 `deriving Repr` emits `opaque` helpers named `*instRepr*.repr[_N]`
+    whose return codomain is strictly `Std.Format`. -/
+private def isAutoReprOpaque (env : Environment) (n : Name) : Bool :=
   match n with
   | .str p s =>
       let parentStr := p.toString
       let isReprParent := (parentStr.splitOn ".instRepr").length > 1 || parentStr.startsWith "instRepr"
       let isReprFn := s == "repr" || (s.startsWith "repr_" && (s.drop 5).all Char.isDigit)
-      isReprParent && isReprFn
+      let hasFormatCodomain :=
+        match env.find? n with
+        | some ci => codomainHeadName ci.type == some ``Std.Format
+        | none => false
+      isReprParent && isReprFn && hasFormatCodomain
   | _ => false
 
 private def isNonTotalUnsafeRec (env : Environment) (n : Name) : Bool :=
@@ -95,13 +108,13 @@ private def checkOne (env : Environment) (n : Name) (ci : ConstantInfo) :
       vs := vs.push s!"{n}: unsafe declaration"
   match ci with
   | .opaqueInfo _ =>
-      if isAutoReprOpaque n then
+      if isAutoReprOpaque env n then
         exempted := true
       else
         vs := vs.push s!"{n}: opaque/partial declaration"
   | _ => pure ()
   if isNonTotalUnsafeRec env n then
-    if isAutoReprOpaque n.getPrefix then
+    if isAutoReprOpaque env n.getPrefix then
       exempted := true
     else
       vs := vs.push s!"{n}: partial/unsafe recursion helper (._unsafe_rec)"

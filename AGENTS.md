@@ -47,9 +47,8 @@ Run lightweight gates locally before every PR:
 ```bash
 python3 scripts/check_no_secrets.py --tree
 python3 scripts/verify_ssot.py
-lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv
 lake env lean -DwarningAsError=true AuditEnv.lean
-python3 scripts/check_formal_rigor.py
 ```
 
 `git commit --no-verify` is forbidden except when the hook itself is broken (and must be

@@ -59,6 +59,7 @@ REQUIRED_FILES = (
     "FermixFormalCore.lean",
     "FermixFormal.lean",
     ".githooks/pre-commit",
+    ".github/CODEOWNERS",
 )
 
 CORE_CI_ARTIFACTS = (
@@ -153,7 +154,7 @@ def reachable_modules() -> set[str]:
 
 def check_modules() -> None:
     audit_env = read_text(ROOT / "AuditEnv.lean")
-    for req_imp in ("import FermixFormalCore", "import Solution", "import SpecCheck"):
+    for req_imp in ("import FermixFormal", "import FermixFormalCore", "import Solution", "import SpecCheck"):
         if req_imp not in audit_env:
             fail(f"AuditEnv.lean missing `{req_imp}`")
     spec = read_text(ROOT / "SpecCheck.lean")

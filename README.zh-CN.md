@@ -101,9 +101,8 @@
 git config core.hooksPath .githooks
 python3 scripts/check_no_secrets.py --tree
 python3 scripts/verify_ssot.py
-lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv
+lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv
 lake env lean -DwarningAsError=true AuditEnv.lean
-python3 scripts/check_formal_rigor.py
 lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```

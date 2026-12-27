@@ -1,0 +1,16 @@
+# TCB anti-tamper ownership locks for fermix-lang/fermix-formal.
+# Any change to the Lean verification TCB, specification locks, build/toolchain
+# config, or CI enforcement gates requires explicit repository owner review.
+
+/AuditEnv.lean                  @3y3y3y-huaiji
+/SpecCheck.lean                 @3y3y3y-huaiji
+/FermixFormal.lean              @3y3y3y-huaiji
+/FermixFormalCore.lean          @3y3y3y-huaiji
+/lakefile.lean                  @3y3y3y-huaiji
+/lean-toolchain                 @3y3y3y-huaiji
+/formalization.yaml             @3y3y3y-huaiji
+/specs/                         @3y3y3y-huaiji
+/scripts/list_audited_decls.lean @3y3y3y-huaiji
+/scripts/verify_ssot.py         @3y3y3y-huaiji
+/.github/workflows/             @3y3y3y-huaiji
+/.github/CODEOWNERS             @3y3y3y-huaiji
