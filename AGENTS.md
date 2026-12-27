@@ -102,17 +102,12 @@ explicitly explained in the commit message).
    when triggering `independent-kernel.yml` (`nanoda`) on a PR.
 5. Squash-merge via PR; `pr-cleanup.yml` automatically deletes the merged branch.
 
-## 9. Org-Wide Doc Tavern Roundtable & 4-Lane Trae Cloud Claiming Protocol
+## 9. Org-Wide Doc Tavern Roundtable & Trae Cloud Entry Point
 
 - **Doc Tavern Roundtable**: Architecture, governance, documentation, and cross-repo policy
   changes follow the org-wide [Doc Tavern Roundtable](https://github.com/fermix-lang/.github/blob/main/governance/doc-tavern/README.md)
   process before landing.
-- **4-Lane Trae Cloud Claiming**: Unattended Trae cloud sessions (guarded by `.trae/hooks.json`
-  and `scripts/trae_hook_guard.py`) operate across four parallel lanes:
-  1. Pick only issues labeled `agent:ready` (respecting `track:no-seed` when present).
-  2. Claim the issue with a free lane label (`lane:agent-1` through `lane:agent-4`) plus
-     `status:in-progress` before creating a branch or editing files.
-  3. Never pick up or modify issues labeled `human:architecture`.
-  4. Never edit protected governance/toolchain paths (root `TODO.md`, `.trae/**`,
-     `.github/workflows/**`, `lakefile.lean`, `lakefile.toml`, `lean-toolchain`, `scripts/**`)
-     during unattended runs; fix proof or code root causes instead.
+- **Trae Cloud sessions**: If running in Trae Cloud, read [`docs/TRAE_CLOUD.md`](docs/TRAE_CLOUD.md)
+  before starting work for the 4-Lane claiming protocol, continuous queueing, and cloud
+  enforcement boundaries (local desktop IDE hooks remain in `scripts/trae_hook_guard.py` and
+  do not run in Trae Cloud).
