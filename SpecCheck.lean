@@ -260,6 +260,35 @@ example :
       execSchedTrace st trace = none :=
   FermixFormal.Capabilities.stmt_send_sink_interleaving_non_send_rejected_witness
 
+example (P : IntrinsicProgram) (f g : FnId) (op : ExprOp) :
+    IntrinsicProgWellFormed P →
+    Cap.mem ∉ (P f).caps →
+    IntrinsicCallsReach P f g →
+    op ∈ (P g).ops →
+    evalCapOp (P f).caps op = some .pureVal ∧
+    evalCapOp (P f).caps op ≠ some .rawPtrOrMmio :=
+  @FermixFormal.Capabilities.stmt_pure_eval_no_raw_ptr_or_mmio_sound P f g op
+
+example :
+    ∃ (P : IntrinsicProgram) (f g : FnId) (op : ExprOp),
+      IntrinsicProgWellFormed P ∧
+      Cap.mem ∉ (P f).caps ∧
+      IntrinsicCallsReach P f g ∧
+      op ∈ (P g).ops ∧
+      evalCapOp (P f).caps op = some .pureVal ∧
+      evalCapOp (P f).caps op ≠ some .rawPtrOrMmio :=
+  FermixFormal.Capabilities.stmt_pure_eval_no_raw_ptr_or_mmio_positive_witness
+
+example :
+    ∃ (P : IntrinsicProgram) (f g : FnId) (op : ExprOp),
+      Cap.mem ∉ (P f).caps ∧
+      IntrinsicCallsReach P f g ∧
+      op ∈ (P g).ops ∧
+      ¬ IntrinsicProgWellFormed P ∧
+      evalCapOp (P f).caps op = none ∧
+      evalCapOp (P f).caps op ≠ some .rawPtrOrMmio :=
+  FermixFormal.Capabilities.stmt_pure_eval_no_raw_ptr_or_mmio_unguarded_mem_intrinsic_witness
+
 end SpecCheck.Capabilities
 
 /-! ## `FermixFormal.Projection` -/
