@@ -304,4 +304,316 @@ theorem exprBody_fallible_closure_result_sound {α β γ ε : Type}
   · intro e hstep
     simp [liftTrampoline, wrapTryExprBody, ResVal.bind, hstep]
 
+/-!
+### Independent Operational Evaluator & Effect-Boundary Soundness
+
+Models direct operational execution of `EffExpr` under an active `FallibleSig`
+and proves that `checkEffectScope` strictly prevents unmatched `?`/`retErr`
+escapes and error leakage across closure and `catch` boundaries.
+-/
+
+/-- Structured runtime outcome of evaluating an `EffExpr`. -/
+inductive EffOutcome where
+  | ok (val : Nat)
+  | propagated (errTy : ErrTy) (val : Nat)
+  | escapedErrMismatch (errTy : ErrTy)
+  | badCall
+  deriving DecidableEq, Repr
+
+/-- Independent operational evaluator for `EffExpr` under `activeSig`.
+
+Key semantic rules:
+- `retErr errTy inner` / `tryProp errTy inner`: evaluate `inner`; if it yields
+  `.ok v`, propagate `.propagated errTy v` iff `activeSig = some errTy`, else
+  report `.escapedErrMismatch errTy`.
+- `catchExpr handledErr body handler`: evaluate `body` strictly under
+  `some handledErr`; intercept matching `.propagated handledErr _` by running
+  `handler` under `activeSig`, and treat any other propagated error as
+  `.escapedErrMismatch`.
+- `closureLit clSig _ body`: evaluate `body` strictly under its own `clSig`
+  (lexical isolation) and box any internal `.propagated _ _` as a `ResVal`
+  value (`.ok 0`) rather than propagating into the enclosing frame. -/
+def evalEffExpr (activeSig : FallibleSig) : EffExpr → EffOutcome
+  | .unit => .ok 0
+  | .val v => .ok v
+  | .retOk inner => evalEffExpr activeSig inner
+  | .retErr errTy inner =>
+      match evalEffExpr activeSig inner with
+      | .ok v =>
+          if activeSig == some errTy then .propagated errTy v
+          else .escapedErrMismatch errTy
+      | other => other
+  | .tryProp errTy inner =>
+      match evalEffExpr activeSig inner with
+      | .ok v =>
+          if activeSig == some errTy then .propagated errTy v
+          else .escapedErrMismatch errTy
+      | other => other
+  | .catchExpr handledErr body handler =>
+      match evalEffExpr (some handledErr) body with
+      | .ok v => .ok v
+      | .propagated errTy _ =>
+          if errTy == handledErr then evalEffExpr activeSig handler
+          else .escapedErrMismatch errTy
+      | .escapedErrMismatch errTy => .escapedErrMismatch errTy
+      | .badCall => .badCall
+  | .closureLit clSig _ body =>
+      match evalEffExpr clSig body with
+      | .ok v => .ok v
+      | .propagated _ _ => .ok 0
+      | .escapedErrMismatch errTy => .escapedErrMismatch errTy
+      | .badCall => .badCall
+  | .callClosure callee arg =>
+      match evalEffExpr activeSig callee with
+      | .ok _ => evalEffExpr activeSig arg
+      | other => other
+  | .seq first rest =>
+      match evalEffExpr activeSig first with
+      | .ok _ => evalEffExpr activeSig rest
+      | other => other
+
+/-- **Main Effect-Scope Soundness Theorem**:
+If `checkEffectScope sig e = true`, then operational evaluation of `e` under `sig`:
+1. never produces `.escapedErrMismatch err` (no unmatched `?`/`retErr` ever escapes),
+2. when `sig = none`, never returns `.propagated err v` (infallible scopes never leak errors),
+3. when `sig = some expected`, any `.propagated err v` strictly satisfies `err = expected`. -/
+theorem checkEffectScope_sound (sig : FallibleSig) (e : EffExpr)
+    (hchk : checkEffectScope sig e = true) :
+    (∀ err, evalEffExpr sig e ≠ .escapedErrMismatch err) ∧
+    (sig = none → ∀ err v, evalEffExpr sig e ≠ .propagated err v) ∧
+    (∀ expected err v, sig = some expected →
+      evalEffExpr sig e = .propagated err v → err = expected) := by
+  induction e generalizing sig with
+  | unit =>
+      simp [evalEffExpr]
+  | val v =>
+      simp [evalEffExpr]
+  | retOk inner ih =>
+      exact ih sig (by simpa [checkEffectScope] using hchk)
+  | retErr errTy inner ih =>
+      have hparts : sig = some errTy ∧ checkEffectScope sig inner = true := by
+        simpa [checkEffectScope] using hchk
+      rcases hparts with ⟨hsig, hinner⟩
+      subst hsig
+      have hih := ih (some errTy) hinner
+      refine ⟨?_, ?_, ?_⟩
+      · intro err heq
+        simp only [evalEffExpr] at heq
+        cases hres : evalEffExpr (some errTy) inner with
+        | ok v => simp [hres] at heq
+        | propagated e' v => simp [hres] at heq
+        | escapedErrMismatch e' => exact hih.1 e' hres
+        | badCall => simp [hres] at heq
+      · intro hnone
+        cases hnone
+      · intro expected err v hexp heq
+        have herr : expected = errTy := (Option.some.inj hexp).symm
+        simp only [evalEffExpr] at heq
+        cases hres : evalEffExpr (some errTy) inner with
+        | ok v' =>
+            simp [hres] at heq
+            exact heq.1.symm.trans herr.symm
+        | propagated e' v' =>
+            simp [hres] at heq
+            exact (hih.2.2 expected e' v' hexp hres).symm.trans heq.1 |>.symm
+        | escapedErrMismatch e' => exact absurd hres (hih.1 e')
+        | badCall => simp [hres] at heq
+  | tryProp errTy inner ih =>
+      have hparts : sig = some errTy ∧ checkEffectScope sig inner = true := by
+        simpa [checkEffectScope] using hchk
+      rcases hparts with ⟨hsig, hinner⟩
+      subst hsig
+      have hih := ih (some errTy) hinner
+      refine ⟨?_, ?_, ?_⟩
+      · intro err heq
+        simp only [evalEffExpr] at heq
+        cases hres : evalEffExpr (some errTy) inner with
+        | ok v => simp [hres] at heq
+        | propagated e' v => simp [hres] at heq
+        | escapedErrMismatch e' => exact hih.1 e' hres
+        | badCall => simp [hres] at heq
+      · intro hnone
+        cases hnone
+      · intro expected err v hexp heq
+        have herr : expected = errTy := (Option.some.inj hexp).symm
+        simp only [evalEffExpr] at heq
+        cases hres : evalEffExpr (some errTy) inner with
+        | ok v' =>
+            simp [hres] at heq
+            exact heq.1.symm.trans herr.symm
+        | propagated e' v' =>
+            simp [hres] at heq
+            exact (hih.2.2 expected e' v' hexp hres).symm.trans heq.1 |>.symm
+        | escapedErrMismatch e' => exact absurd hres (hih.1 e')
+        | badCall => simp [hres] at heq
+  | catchExpr handledErr body handler ihBody ihHandler =>
+      have hparts :
+          checkEffectScope (some handledErr) body = true ∧
+          checkEffectScope sig handler = true := by
+        simpa [checkEffectScope] using hchk
+      have hb := ihBody (some handledErr) hparts.1
+      have hh := ihHandler sig hparts.2
+      cases hres : evalEffExpr (some handledErr) body with
+      | ok v =>
+          simp [evalEffExpr, hres]
+      | propagated errTy v =>
+          have hmatch : errTy = handledErr := hb.2.2 handledErr errTy v rfl hres
+          simpa [evalEffExpr, hres, hmatch] using hh
+      | escapedErrMismatch errTy =>
+          exact absurd hres (hb.1 errTy)
+      | badCall =>
+          simp [evalEffExpr, hres]
+  | closureLit clSig kind body ihBody =>
+      have hbody : checkEffectScope clSig body = true := by
+        simpa [checkEffectScope] using hchk
+      have hb := ihBody clSig hbody
+      cases hres : evalEffExpr clSig body with
+      | ok v => simp [evalEffExpr, hres]
+      | propagated _ _ => simp [evalEffExpr, hres]
+      | escapedErrMismatch errTy => exact absurd hres (hb.1 errTy)
+      | badCall => simp [evalEffExpr, hres]
+  | callClosure callee arg ihCallee ihArg =>
+      have hparts :
+          checkEffectScope sig callee = true ∧
+          checkEffectScope sig arg = true := by
+        simpa [checkEffectScope] using hchk
+      have hc := ihCallee sig hparts.1
+      have ha := ihArg sig hparts.2
+      cases hres : evalEffExpr sig callee with
+      | ok _ => simpa [evalEffExpr, hres] using ha
+      | propagated errTy v =>
+          refine ⟨by simp [evalEffExpr, hres], ?_, ?_⟩
+          · intro hnone err v' heq
+            exact hc.2.1 hnone errTy v hres
+          · intro expected err v' hexp heq
+            simp [evalEffExpr, hres] at heq
+            exact heq.1 ▸ hc.2.2 expected errTy v hexp hres
+      | escapedErrMismatch errTy => exact absurd hres (hc.1 errTy)
+      | badCall => simp [evalEffExpr, hres]
+  | seq first rest ihFirst ihRest =>
+      have hparts :
+          checkEffectScope sig first = true ∧
+          checkEffectScope sig rest = true := by
+        simpa [checkEffectScope] using hchk
+      have hf := ihFirst sig hparts.1
+      have hr := ihRest sig hparts.2
+      cases hres : evalEffExpr sig first with
+      | ok _ => simpa [evalEffExpr, hres] using hr
+      | propagated errTy v =>
+          refine ⟨by simp [evalEffExpr, hres], ?_, ?_⟩
+          · intro hnone err v' heq
+            exact hf.2.1 hnone errTy v hres
+          · intro expected err v' hexp heq
+            simp [evalEffExpr, hres] at heq
+            exact heq.1 ▸ hf.2.2 expected errTy v hexp hres
+      | escapedErrMismatch errTy => exact absurd hres (hf.1 errTy)
+      | badCall => simp [evalEffExpr, hres]
+
+/-- **Closure Isolation Under Any Enclosing Function**:
+A well-checked closure inside any enclosing function (fallible or infallible)
+never propagates its internal errors out to the enclosing frame and never produces
+an escaped error mismatch. -/
+theorem closure_effect_sound_under_enclosing
+    (outerSig clSig : FallibleSig) (kind : ClosureBodyKind) (body : EffExpr)
+    (hchk : checkEffectScope clSig body = true) :
+    (∀ err v, evalEffExpr outerSig (.closureLit clSig kind body) ≠ .propagated err v) ∧
+    (∀ err, evalEffExpr outerSig (.closureLit clSig kind body) ≠ .escapedErrMismatch err) := by
+  have hb := checkEffectScope_sound clSig body hchk
+  cases hres : evalEffExpr clSig body with
+  | ok v => simp [evalEffExpr, hres]
+  | propagated _ _ => simp [evalEffExpr, hres]
+  | escapedErrMismatch err => exact absurd hres (hb.1 err)
+  | badCall => simp [evalEffExpr, hres]
+
+/-- Positive satisfiability witness:
+1. A fallible closure (`some 7`) inside an infallible outer function (`none`),
+   followed by a `catchExpr` handling `tryProp 7`, checks clean and evaluates to `.ok 42`.
+2. A fallible outer function (`some 7`) executing `retErr 7 (.val 5)` checks clean
+   and propagates `.propagated 7 5` with matching error type `7`. -/
+theorem eff_sound_positive_witness :
+    let catchOk : EffExpr :=
+      .catchExpr 7 (.seq (.tryProp 7 (.val 10)) (.val 99)) (.val 42)
+    let innerCl : EffExpr :=
+      .closureLit (some 7) .expr (.tryProp 7 (.val 11))
+    let outerInfallible : EffExpr :=
+      .seq innerCl catchOk
+    let outerFallible : EffExpr :=
+      .retErr 7 (.val 5)
+    checkEffectScope none outerInfallible = true ∧
+    evalEffExpr none outerInfallible = .ok 42 ∧
+    checkEffectScope (some 7) outerFallible = true ∧
+    evalEffExpr (some 7) outerFallible = .propagated 7 5 := by
+  decide
+
+/-- Buggy effect checker that forgets to reset `currentSig` to `clSig` upon entering
+a closure literal (used strictly to witness why isolation is essential). -/
+def checkEffectScopeBuggyUnscoped (currentSig : FallibleSig) : EffExpr → Bool
+  | .unit => true
+  | .val _ => true
+  | .retOk inner => checkEffectScopeBuggyUnscoped currentSig inner
+  | .retErr errTy inner =>
+      (currentSig == some errTy) && checkEffectScopeBuggyUnscoped currentSig inner
+  | .tryProp errTy inner =>
+      (currentSig == some errTy) && checkEffectScopeBuggyUnscoped currentSig inner
+  | .catchExpr handledErr body handler =>
+      checkEffectScopeBuggyUnscoped (some handledErr) body &&
+      checkEffectScopeBuggyUnscoped currentSig handler
+  | .closureLit _ _ body =>
+      checkEffectScopeBuggyUnscoped currentSig body
+  | .callClosure callee arg =>
+      checkEffectScopeBuggyUnscoped currentSig callee &&
+      checkEffectScopeBuggyUnscoped currentSig arg
+  | .seq first rest =>
+      checkEffectScopeBuggyUnscoped currentSig first &&
+      checkEffectScopeBuggyUnscoped currentSig rest
+
+/-- Buggy evaluator that forgets to reset `activeSig` to `clSig` and forgets to trap
+closure errors in a `ResVal` (allowing an infallible closure's `?` to escape). -/
+def evalEffExprBuggyUnscoped (activeSig : FallibleSig) : EffExpr → EffOutcome
+  | .unit => .ok 0
+  | .val v => .ok v
+  | .retOk inner => evalEffExprBuggyUnscoped activeSig inner
+  | .retErr errTy inner =>
+      match evalEffExprBuggyUnscoped activeSig inner with
+      | .ok v =>
+          if activeSig == some errTy then .propagated errTy v
+          else .escapedErrMismatch errTy
+      | other => other
+  | .tryProp errTy inner =>
+      match evalEffExprBuggyUnscoped activeSig inner with
+      | .ok v =>
+          if activeSig == some errTy then .propagated errTy v
+          else .escapedErrMismatch errTy
+      | other => other
+  | .catchExpr handledErr body handler =>
+      match evalEffExprBuggyUnscoped (some handledErr) body with
+      | .ok v => .ok v
+      | .propagated errTy _ =>
+          if errTy == handledErr then evalEffExprBuggyUnscoped activeSig handler
+          else .escapedErrMismatch errTy
+      | .escapedErrMismatch errTy => .escapedErrMismatch errTy
+      | .badCall => .badCall
+  | .closureLit _ _ body =>
+      evalEffExprBuggyUnscoped activeSig body
+  | .callClosure callee arg =>
+      match evalEffExprBuggyUnscoped activeSig callee with
+      | .ok _ => evalEffExprBuggyUnscoped activeSig arg
+      | other => other
+  | .seq first rest =>
+      match evalEffExprBuggyUnscoped activeSig first with
+      | .ok _ => evalEffExprBuggyUnscoped activeSig rest
+      | other => other
+
+/-- **Destructive Negative Counterexample**:
+Forgetting to reset `clSig` lets an infallible closure containing `tryProp 7 (.val 99)`
+pass the buggy checker and leak `.propagated 7 99` out into the enclosing fallible function,
+whereas the real `checkEffectScope` rejects it and `evalEffExpr` flags `.escapedErrMismatch 7`. -/
+theorem buggy_unscoped_closure_leaks_err_witness :
+    let e : EffExpr := .closureLit none .expr (.tryProp 7 (.val 99))
+    checkEffectScope (some 7) e = false ∧
+    evalEffExpr (some 7) e = .escapedErrMismatch 7 ∧
+    checkEffectScopeBuggyUnscoped (some 7) e = true ∧
+    evalEffExprBuggyUnscoped (some 7) e = .propagated 7 99 := by
+  decide
+
 end FermixFormal.Closures

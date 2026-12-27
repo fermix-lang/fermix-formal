@@ -223,4 +223,194 @@ theorem ticket_lock_single_holder (s : TicketLock) (t1 t2 : Nat)
   simp only [TicketLock.holderTicket] at h1 h2
   omega
 
+/-! ## Multi-step SMP Store-Buffer / Happens-Before Message Model
+
+Models a writer core with a local store buffer (`pendingBuf`) separate from
+`sharedMem`, and a reader core with its own local view (`readerMem`).
+- Normal payload writes (`writePayload`) update `writerMem` and stay buffered in
+  `pendingBuf` until flushed.
+- A flag store (`storeFlag order gen`):
+  - if `order.hasRelease = true`: flushes ALL `pendingBuf` payload writes into
+    `sharedMem` atomically together with the epoch publication.
+  - if `order.hasRelease = false` (`Relaxed` / `Acquire`): publishes the epoch
+    flag while leaving `pendingBuf` un-flushed (modeling store-store reordering).
+- A flag load (`loadFlag order`):
+  - if `order.hasAcquire = true` AND the writer flushed with release: refreshes
+    `readerMem` from `sharedMem` at the observed epoch.
+  - otherwise: observes the new epoch while leaving `readerMem` stale. -/
+
+/-- A single buffered store entry emitted by the writer core. -/
+structure StoreEntry where
+  addr : Nat
+  val : UInt32
+  order : MemOrder
+  deriving DecidableEq, Repr
+
+/-- Multi-core SMP bus state with writer store buffer, shared memory, and reader view. -/
+structure SmpBusState where
+  writerMem : Nat → UInt32
+  pendingBuf : List StoreEntry
+  sharedMem : Nat → UInt32
+  readerMem : Nat → UInt32
+  publishedEpoch : Nat
+  publishedWithRelease : Bool
+  observedEpoch : Nat
+
+/-- Functional single-address memory write. -/
+def applyStore (mem : Nat → UInt32) (addr : Nat) (val : UInt32) : Nat → UInt32 :=
+  fun a => if a = addr then val else mem a
+
+/-- Flush a newest-first `pendingBuf` into `mem` (oldest applied first, so the
+latest write to any address wins). -/
+def flushEntries (mem : Nat → UInt32) : List StoreEntry → Nat → UInt32
+  | [] => mem
+  | e :: rest => applyStore (flushEntries mem rest) e.addr e.val
+
+/-- Store-buffer consistency invariant: flushing `pendingBuf` onto `sharedMem`
+reconstructs `writerMem` at every address. -/
+def SmpBusState.writerConsistent (s : SmpBusState) : Prop :=
+  ∀ addr, flushEntries s.sharedMem s.pendingBuf addr = s.writerMem addr
+
+/-- Quiescent initial SMP bus state where writer, shared, and reader agree on `mem`. -/
+def SmpBusState.init (mem : Nat → UInt32) : SmpBusState :=
+  { writerMem := mem
+    pendingBuf := []
+    sharedMem := mem
+    readerMem := mem
+    publishedEpoch := 0
+    publishedWithRelease := false
+    observedEpoch := 0 }
+
+theorem SmpBusState.init_writerConsistent (mem : Nat → UInt32) :
+    (SmpBusState.init mem).writerConsistent := by
+  intro addr
+  rfl
+
+/-- Writer executes a normal (non-atomic / relaxed) payload write into its store buffer. -/
+def SmpBusState.writePayload (s : SmpBusState) (addr : Nat) (val : UInt32) : SmpBusState :=
+  { s with
+    writerMem := applyStore s.writerMem addr val
+    pendingBuf := { addr := addr, val := val, order := .Relaxed } :: s.pendingBuf }
+
+/-- Writer executes a finite sequence of payload writes in list order. -/
+def SmpBusState.writePayloads (s : SmpBusState) : List (Nat × UInt32) → SmpBusState
+  | [] => s
+  | (addr, val) :: rest => (s.writePayload addr val).writePayloads rest
+
+theorem SmpBusState.writePayload_preserves_consistent
+    (s : SmpBusState) (addr : Nat) (val : UInt32)
+    (h : s.writerConsistent) :
+    (s.writePayload addr val).writerConsistent := by
+  intro a
+  simp only [SmpBusState.writePayload, flushEntries, applyStore]
+  split
+  · rfl
+  · exact h a
+
+theorem SmpBusState.writePayloads_preserves_consistent
+    (s : SmpBusState) (writes : List (Nat × UInt32))
+    (h : s.writerConsistent) :
+    (s.writePayloads writes).writerConsistent := by
+  induction writes generalizing s with
+  | nil => exact h
+  | cons w rest ih =>
+      exact ih (s.writePayload w.1 w.2)
+        (SmpBusState.writePayload_preserves_consistent s w.1 w.2 h)
+
+/-- Writer publishes epoch `gen` with memory ordering `order`.
+Release-capable orderings flush the entire store buffer atomically into `sharedMem`. -/
+def SmpBusState.storeFlag (s : SmpBusState) (order : MemOrder) (gen : Nat) : SmpBusState :=
+  if order.hasRelease then
+    { s with
+      sharedMem := flushEntries s.sharedMem s.pendingBuf
+      pendingBuf := []
+      publishedEpoch := gen
+      publishedWithRelease := true }
+  else
+    { s with
+      publishedEpoch := gen
+      publishedWithRelease := false }
+
+/-- Reader loads the epoch flag with memory ordering `order`.
+Acquire-capable orderings synchronize with a Release publication and refresh `readerMem`
+from `sharedMem`. -/
+def SmpBusState.loadFlag (s : SmpBusState) (order : MemOrder) : SmpBusState :=
+  if order.hasAcquire && s.publishedWithRelease then
+    { s with
+      readerMem := s.sharedMem
+      observedEpoch := s.publishedEpoch }
+  else
+    { s with
+      observedEpoch := s.publishedEpoch }
+
+/-- **Multi-Payload Release-Acquire Soundness**:
+For ANY consistent initial state `s0`, ANY finite list of prior payload writes `writes`
+(including overwrites to the same address), ANY release-capable `ws` (`Release`/`AcqRel`/`SeqCst`),
+and ANY acquire-capable `rl` (`Acquire`/`AcqRel`/`SeqCst`), after `storeFlag ws gen` followed
+by `loadFlag rl`, the reader observes epoch `gen`, the store buffer is completely drained,
+and `readerMem addr = writerMem addr` holds for EVERY address `addr`. -/
+theorem release_acquire_publishes_all_payloads
+    (s0 : SmpBusState) (writes : List (Nat × UInt32))
+    (ws rl : MemOrder) (gen : Nat)
+    (hinit : s0.writerConsistent)
+    (hws : ws.hasRelease = true)
+    (hrl : rl.hasAcquire = true) :
+    let s1 := s0.writePayloads writes
+    let s2 := s1.storeFlag ws gen
+    let s3 := s2.loadFlag rl
+    s3.observedEpoch = gen ∧
+    s3.pendingBuf = [] ∧
+    ∀ addr, s3.readerMem addr = s1.writerMem addr := by
+  dsimp only
+  have hcons := SmpBusState.writePayloads_preserves_consistent s0 writes hinit
+  simp only [SmpBusState.storeFlag, hws, ↓reduceIte, SmpBusState.loadFlag, hrl, Bool.and_self,
+    true_and]
+  exact fun addr => hcons addr
+
+/-- **Positive Satisfiability Witness**:
+Two payload addresses (with an overwrite to address `10`) followed by a `Release` flag
+store and `Acquire` flag load synchronize cleanly: the reader sees epoch `1`, the latest
+value `0xDEAD` at address `10`, `0xBABE` at address `20`, and untouched `0` at address `99`. -/
+theorem ra_multi_payload_sync_witness :
+    let s0 := SmpBusState.init (fun _ => 0)
+    let s1 := s0.writePayloads [(10, 0xCAFE), (20, 0xBABE), (10, 0xDEAD)]
+    let s2 := s1.storeFlag .Release 1
+    let s3 := s2.loadFlag .Acquire
+    s3.observedEpoch = 1 ∧
+    s3.readerMem 10 = 0xDEAD ∧
+    s3.readerMem 20 = 0xBABE ∧
+    s3.readerMem 99 = 0 := by
+  have h := release_acquire_publishes_all_payloads
+    (SmpBusState.init (fun _ => 0))
+    [(10, 0xCAFE), (20, 0xBABE), (10, 0xDEAD)]
+    .Release .Acquire 1
+    (SmpBusState.init_writerConsistent _) rfl rfl
+  dsimp only at h
+  refine ⟨h.1, ?_, ?_, ?_⟩
+  · rw [h.2.2 10]
+    decide
+  · rw [h.2.2 20]
+    decide
+  · rw [h.2.2 99]
+    decide
+
+/-- **Destructive Negative Counterexample**:
+Changing `Release` to `Relaxed` on the flag store leaves the payload writes un-flushed
+in `pendingBuf`; the reader observes the new epoch `1` while still reading stale `0`
+instead of `0xCAFE` at payload address `10`. -/
+theorem relaxed_flag_loses_payload_witness :
+    let s0 := SmpBusState.init (fun _ => 0)
+    let s1 := s0.writePayloads [(10, 0xCAFE), (20, 0xBABE)]
+    let s2 := s1.storeFlag .Relaxed 1
+    let s3 := s2.loadFlag .Acquire
+    s3.observedEpoch = 1 ∧
+    s3.readerMem 10 = 0 ∧
+    s1.writerMem 10 = 0xCAFE ∧
+    s3.readerMem 10 ≠ s1.writerMem 10 := by
+  refine ⟨rfl, rfl, ?_, ?_⟩
+  · decide
+  · simp [SmpBusState.init, SmpBusState.writePayloads, SmpBusState.writePayload,
+      SmpBusState.storeFlag, SmpBusState.loadFlag, MemOrder.hasRelease, MemOrder.hasAcquire,
+      applyStore]
+
 end FermixFormal.Atomics
