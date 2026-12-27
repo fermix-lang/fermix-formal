@@ -60,7 +60,15 @@ jobs:
       - name: Lake Build (FermixFormalCore)
         run: lake build -KwarningAsError=true FermixFormalCore
 
+      - name: Cache lean4export binary (immutable commit + lean-toolchain key)
+        id: cache-lean4export
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean4export-bin
+          key: ${{ runner.os }}-lean4export-${{ env.LEAN4EXPORT_REV }}-${{ hashFiles('lean-toolchain') }}
+
       - name: Build lean4export
+        if: steps.cache-lean4export.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           git clone https://github.com/leanprover/lean4export.git "$RUNNER_TEMP/lean4export"
@@ -68,16 +76,32 @@ jobs:
           git checkout "$LEAN4EXPORT_REV"
           cp "$GITHUB_WORKSPACE/lean-toolchain" lean-toolchain
           lake build
-          echo "LEAN4EXPORT_BIN=$RUNNER_TEMP/lean4export/.lake/build/bin/lean4export" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/lean4export-bin"
+          cp "$RUNNER_TEMP/lean4export/.lake/build/bin/lean4export" "$RUNNER_TEMP/lean4export-bin/lean4export"
+
+      - name: Export lean4export binary path
+        run: echo "LEAN4EXPORT_BIN=$RUNNER_TEMP/lean4export-bin/lean4export" >> "$GITHUB_ENV"
+
+      - name: Cache nanoda_bin (immutable commit key)
+        id: cache-nanoda
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nanoda-bin
+          key: ${{ runner.os }}-nanoda-${{ env.NANODA_REV }}
 
       - name: Build nanoda_lib
+        if: steps.cache-nanoda.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           git clone https://github.com/ammkrn/nanoda_lib.git "$RUNNER_TEMP/nanoda_lib"
           cd "$RUNNER_TEMP/nanoda_lib"
           git checkout "$NANODA_REV"
           cargo build --release
-          echo "NANODA_BIN=$RUNNER_TEMP/nanoda_lib/target/release/nanoda_bin" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/nanoda-bin"
+          cp "$RUNNER_TEMP/nanoda_lib/target/release/nanoda_bin" "$RUNNER_TEMP/nanoda-bin/nanoda_bin"
+
+      - name: Export nanoda binary path
+        run: echo "NANODA_BIN=$RUNNER_TEMP/nanoda-bin/nanoda_bin" >> "$GITHUB_ENV"
 
       - name: Export FermixFormalCore
         run: |
