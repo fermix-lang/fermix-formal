@@ -300,6 +300,13 @@ theorem simd_v2_c23_refines_ub_free {w n : Nat} (feat : C23TargetFeatures)
 /-! ## 4. End-to-End Composition (`fcore_v2_to_c23_e2e_sound`) -/
 
 /-- **End-to-End F-Core v2 → Restricted C23 Refinement & UB-Freedom Soundness**:
+
+> **Deprecated**: This theorem is a disconnected 6-way conjunction over independent inputs
+> (module, statement, expression, resilient defs, SIMD vector, and C23 witness are not wired
+> together). Prefer `FermixFormal.VerifiedPipeline.fcore_v2_pipeline_e2e_sound`, which threads
+> a single connected `PipelineUnit` through every stage. Retained with its original signature
+> to preserve `SpecCheck.lean` backwards compatibility.
+
 Composes all four Wave 2.3 pillars into a single machine-checked bridge:
 1. F-Core v2 four-table `ModuleValid mod` holds.
 2. Any F-Core v2 `V2Stmt` lowers faithfully to target machine instructions (`lowerV2Stmt_sound`),

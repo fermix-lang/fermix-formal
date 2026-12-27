@@ -32,6 +32,7 @@ import FermixFormal.FCoreV2
 import FermixFormal.SimdVec
 import FermixFormal.FCoreV2Lowering
 import FermixFormal.FCoreV2C23Bridge
+import FermixFormal.VerifiedPipeline
 import FermixFormal.FCoreV2PureExprAnf
 import FermixFormal.FCoreV2ControlExprAndCast
 import FermixFormal.FCoreV2TrappingAndShortCircuit
