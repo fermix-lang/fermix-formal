@@ -293,4 +293,100 @@ theorem pure_safe_no_raw_ptr_or_mmio {P : IntrinsicProgram} (hwf : IntrinsicProg
         intrinsic_cap_reach hwf hreach hop (by simp [ExprOp.requiredCaps])
       exact absurd hmem hnomem
 
+/-! ## Part 5: Indirect Call Capability Confinement (Closures / Fn-Ptr / `dyn Interface`) -/
+
+/-- Function declaration extended with indirect call targets (closures, fn pointers, `dyn`). -/
+structure IndirectFnDecl where
+  caps : CapSet
+  rawEffects : List Cap
+  directCallees : List FnId
+  indirectTargets : List FnId
+  deriving Repr
+
+/-- Indirect-call program graph from `FnId` to `IndirectFnDecl`. -/
+abbrev IndirectProgram := FnId → IndirectFnDecl
+
+/-- Well-formedness: raw effects, direct callees, and indirect targets all stay confined
+within the caller's declared capability set. -/
+def IndirectCapsWellFormed (P : IndirectProgram) : Prop :=
+  ∀ f : FnId,
+    (∀ c ∈ (P f).rawEffects, c ∈ (P f).caps) ∧
+    (∀ g ∈ (P f).directCallees, ∀ c ∈ (P g).caps, c ∈ (P f).caps) ∧
+    (∀ g ∈ (P f).indirectTargets, ∀ c ∈ (P g).caps, c ∈ (P f).caps)
+
+/-- Reflexive-transitive reachability through both direct and indirect call edges. -/
+inductive IndirectReach (P : IndirectProgram) : FnId → FnId → Prop where
+  | refl (f : FnId) : IndirectReach P f f
+  | direct {f g h : FnId} : g ∈ (P f).directCallees → IndirectReach P g h → IndirectReach P f h
+  | indirect {f g h : FnId} : g ∈ (P f).indirectTargets → IndirectReach P g h → IndirectReach P f h
+
+/-- Indirect Call Capability Confinement Theorem:
+Any `raw(c)` effect reachable from `f` through mixed direct and indirect calls is declared in
+`(P f).caps`. -/
+theorem stmt_cap_confinement_indirect_call_sound
+    (P : IndirectProgram) (f g : FnId) (c : Cap) :
+    IndirectCapsWellFormed P →
+    IndirectReach P f g →
+    c ∈ (P g).rawEffects →
+    c ∈ (P f).caps := by
+  intro hwf hreach heff
+  induction hreach with
+  | refl f => exact (hwf f).1 c heff
+  | direct hg _ ih => exact (hwf _).2.1 _ hg c (ih heff)
+  | indirect hg _ ih => exact (hwf _).2.2 _ hg c (ih heff)
+
+/-- Positive witness: a concrete mixed direct → indirect call chain where the reachable raw
+effect is properly confined within the caller's capability set. -/
+theorem stmt_cap_confinement_indirect_call_positive_witness :
+    ∃ (P : IndirectProgram) (f g : FnId) (c : Cap),
+      IndirectCapsWellFormed P ∧
+      IndirectReach P f g ∧
+      c ∈ (P g).rawEffects ∧
+      c ∈ (P f).caps := by
+  let P : IndirectProgram := fun _ =>
+    { caps := [.mem], rawEffects := [.mem], directCallees := [1], indirectTargets := [2] }
+  refine ⟨P, 0, 2, .mem, ?_, ?_, ?_, ?_⟩
+  · intro f'
+    refine ⟨?_, ?_, ?_⟩ <;> simp [P]
+  · refine .direct (f := 0) (g := 1) (h := 2) (by simp [P]) ?_
+    exact .indirect (f := 1) (g := 2) (h := 2) (by simp [P]) (.refl 2)
+  · simp [P]
+  · simp [P]
+
+/-- Negative counterexample: if the indirect-target confinement guard is dropped (only raw
+effects and direct callees remain confined), an unchecked indirect target escalates `Cap.mem`
+into a caller that does not declare it. -/
+theorem stmt_cap_confinement_indirect_call_unchecked_target_witness :
+    ∃ (P : IndirectProgram) (f g : FnId) (c : Cap),
+      (∀ f : FnId,
+        (∀ c ∈ (P f).rawEffects, c ∈ (P f).caps) ∧
+        (∀ g ∈ (P f).directCallees, ∀ c ∈ (P g).caps, c ∈ (P f).caps)) ∧
+      ¬ IndirectCapsWellFormed P ∧
+      IndirectReach P f g ∧
+      c ∈ (P g).rawEffects ∧
+      c ∉ (P f).caps := by
+  let P : IndirectProgram := fun n =>
+    if n = 0 then
+      { caps := [], rawEffects := [], directCallees := [], indirectTargets := [1] }
+    else if n = 1 then
+      { caps := [.mem], rawEffects := [.mem], directCallees := [], indirectTargets := [] }
+    else
+      { caps := [], rawEffects := [], directCallees := [], indirectTargets := [] }
+  refine ⟨P, 0, 1, .mem, ?_, ?_, ?_, ?_, ?_⟩
+  · intro f'
+    by_cases h0 : f' = 0
+    · subst h0
+      simp [P]
+    · by_cases h1 : f' = 1
+      · subst h1
+        simp [P]
+      · simp [P, h0, h1]
+  · intro hwf
+    have hmem : Cap.mem ∈ (P 0).caps :=
+      (hwf 0).2.2 1 (by simp [P]) .mem (by simp [P])
+    exact absurd hmem (by simp [P])
+  · exact .indirect (f := 0) (g := 1) (h := 1) (by simp [P]) (.refl 1)
+  · simp [P]
+  · simp [P]
+
 end FermixFormal.Capabilities
