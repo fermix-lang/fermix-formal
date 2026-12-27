@@ -2824,6 +2824,32 @@ def runCrossCheck (witnessPath sourcePath cOutPath : String)
 private def encodeTargetAbi : FermixFormal.AbiClassifier.TargetAbi → String
   | .sysvAmd64 => "sysv_amd64"
   | .win64Msvc => "win64_msvc"
+  | .aapcs64 => "aapcs64"
+
+private def encodeAapcsGpr : FermixFormal.AbiClassifier.AapcsGpr → String
+  | .x0 => "x0"
+  | .x1 => "x1"
+  | .x2 => "x2"
+  | .x3 => "x3"
+  | .x4 => "x4"
+  | .x5 => "x5"
+  | .x6 => "x6"
+  | .x7 => "x7"
+  | .x8 => "x8"
+
+private def encodeAapcsVec : FermixFormal.AbiClassifier.AapcsVec → String
+  | .v0 => "v0"
+  | .v1 => "v1"
+  | .v2 => "v2"
+  | .v3 => "v3"
+  | .v4 => "v4"
+  | .v5 => "v5"
+  | .v6 => "v6"
+  | .v7 => "v7"
+
+private def encodeAapcsRegSlot : FermixFormal.AbiClassifier.AapcsRegSlot → String
+  | .x g => encodeAapcsGpr g
+  | .v v => encodeAapcsVec v
 
 private def encodeLinkageKind : FermixFormal.AbiClassifier.LinkageKind → String
   | .externC => "extern_c"
@@ -2863,14 +2889,31 @@ private def encodeRetPassing : FermixFormal.AbiClassifier.RetPassing → Json
       ]
   | .retSret g =>
       Json.mkObj [("mode", Json.str "sret"), ("reg", Json.str (encodeGprReg g))]
+  | .retAapcsReg r =>
+      Json.mkObj [("mode", Json.str "reg"), ("reg", Json.str (encodeAapcsRegSlot r))]
+  | .retAapcsRegs rs =>
+      Json.mkObj [
+        ("mode", Json.str "regs"),
+        ("regs", Json.arr (rs.map (fun r => Json.str (encodeAapcsRegSlot r))).toArray)
+      ]
+  | .retAapcsSret g =>
+      Json.mkObj [("mode", Json.str "sret"), ("reg", Json.str (encodeAapcsGpr g))]
 
 private def encodeArgPassing : FermixFormal.AbiClassifier.ArgPassing → Json
+  | .erased => Json.mkObj [("mode", Json.str "erased")]
   | .inReg r => Json.mkObj [("mode", Json.str "reg"), ("reg", Json.str (encodeRegSlot r))]
   | .inTwoRegs r0 r1 =>
       Json.mkObj [
         ("mode", Json.str "two_regs"),
         ("reg0", Json.str (encodeRegSlot r0)),
         ("reg1", Json.str (encodeRegSlot r1))
+      ]
+  | .inAapcsReg r =>
+      Json.mkObj [("mode", Json.str "reg"), ("reg", Json.str (encodeAapcsRegSlot r))]
+  | .inAapcsRegs rs =>
+      Json.mkObj [
+        ("mode", Json.str "regs"),
+        ("regs", Json.arr (rs.map (fun r => Json.str (encodeAapcsRegSlot r))).toArray)
       ]
   | .byValStack off sz =>
       Json.mkObj [
@@ -2880,6 +2923,8 @@ private def encodeArgPassing : FermixFormal.AbiClassifier.ArgPassing → Json
       ]
   | .byPtrInReg g =>
       Json.mkObj [("mode", Json.str "by_ptr_reg"), ("reg", Json.str (encodeGprReg g))]
+  | .byPtrInAapcsReg g =>
+      Json.mkObj [("mode", Json.str "by_ptr_reg"), ("reg", Json.str (encodeAapcsGpr g))]
   | .byPtrOnStack off =>
       Json.mkObj [("mode", Json.str "by_ptr_stack"), ("offset", Json.num off)]
   | .inRegAndMirrorGpr x g =>

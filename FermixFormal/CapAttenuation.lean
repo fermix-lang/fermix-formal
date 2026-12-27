@@ -470,11 +470,13 @@ structure TrustEvidence where
   hashAlg : HashAlg := .sha256
   deriving DecidableEq, Repr, BEq
 
-/-- Fail-closed `(alg_id, hash_id, hashAlg)` binding check: the classified `hashAlg` must be
-accepted, must match `hash_id`, and `(alg_id, hash_id)` must be an allowed registry pair. -/
+/-- Fail-closed `(sigAlg, alg_id, hash_id, hashAlg)` binding check: the classified `hashAlg` must be
+accepted, must match `hash_id`, `sigAlg` must match `classifySigAlg ev.algId` (preventing
+algorithm-confusion privilege escalation), and `(alg_id, hash_id)` must be an allowed registry pair. -/
 def TrustEvidence.algHashBound (ev : TrustEvidence) : Bool :=
   ev.hashAlg.isAccepted &&
   decide (ev.hashAlg = classifyHashAlg ev.hashId) &&
+  decide (ev.sigAlg = classifySigAlg ev.algId) &&
   algHashCompatible ev.algId ev.hashId
 
 /-- A hop is core-signed iff its signature verified and uses a kernel-eligible PQ/hybrid algorithm. -/
@@ -793,6 +795,35 @@ theorem ceiling_hash_alg_mismatch_bot (ev : TrustEvidence)
     simp [TrustEvidence.algHashBound, hdec]
   simp [hb]
 
+/-- Evidence whose declared `sigAlg` disagrees with `classifySigAlg ev.algId` fails closed
+to `Cap.bot`, preventing algorithm-confusion privilege escalation. -/
+theorem ceiling_sig_alg_mismatch_bot (ev : TrustEvidence)
+    (h : classifySigAlg ev.algId ≠ ev.sigAlg) :
+    ceiling ev = Cap.bot := by
+  apply ceiling_fail_closed_bot
+  have hb : ev.algHashBound = false := by
+    have hdec : decide (ev.sigAlg = classifySigAlg ev.algId) = false :=
+      decide_eq_false_iff_not.mpr (fun heq => h heq.symm)
+    simp [TrustEvidence.algHashBound, hdec]
+  simp [hb]
+
+/-- Attenuation with mismatched `(sigAlg, algId)` always collapses to `Cap.bot` and can never
+gain `RING0_EXEC` or `BRIDGE_CTL`. -/
+theorem attenuate_sig_alg_mismatch_eq_bot (p : Cap) (ev : TrustEvidence) (r : Cap)
+    (h : classifySigAlg ev.algId ≠ ev.sigAlg) :
+    attenuate p ev r = Cap.bot ∧
+    ((attenuate p ev r).perm &&& Perm.RING0_EXEC) = 0#64 ∧
+    ((attenuate p ev r).perm &&& Perm.BRIDGE_CTL) = 0#64 := by
+  have hbot : attenuate p ev r = Cap.bot := by
+    apply attenuate_fail_closed_eq_bot
+    have hb : ev.algHashBound = false := by
+      have hdec : decide (ev.sigAlg = classifySigAlg ev.algId) = false :=
+        decide_eq_false_iff_not.mpr (fun heq => h heq.symm)
+      simp [TrustEvidence.algHashBound, hdec]
+    simp [hb]
+  rw [hbot]
+  exact ⟨rfl, by decide, by decide⟩
+
 /-- A rejected hash ID is never accepted by the core registry. -/
 theorem HashAlg.rejected_not_accepted :
     HashAlg.rejectedOrUnsigned.isAccepted = false := rfl
@@ -1030,29 +1061,34 @@ theorem coreHybrid_kernel_eligible_witness :
     out.scope = .global := by
   decide
 
-/-- Negative witness: a valid `legacyClassical` (`0x0101` `ECDSA-P256-Raw`,
-`0x0102` `RSA-PSS-3072`, `0x0103` `SM2-SM3-Raw`) artifact cannot retain `RING0_EXEC` or
-`BRIDGE_CTL` even from `Cap.top` (capped at Ring 3). -/
+/-- Negative witness: a valid `legacyClassical` (`0x0102` `RSA-PSS-3072` with SHA-256)
+artifact cannot retain `RING0_EXEC` or `BRIDGE_CTL` even from `Cap.top` (capped at Ring 3). -/
 theorem legacyClassical_rejected_for_ring0_witness :
     let ev : TrustEvidence :=
       { sigAlg := .legacyClassical
       , sigValid := true
       , hasUntrustedAsm := false
-      , declaredCaps := Cap.top }
+      , declaredCaps := Cap.top
+      , algId := 0x0102
+      , hashId := 0x01
+      , hashAlg := .sha256 }
     let out := attenuate Cap.top ev Cap.top
     Perm.lacks out.perm Perm.RING0_EXEC = true ∧
     Perm.lacks out.perm Perm.BRIDGE_CTL = true ∧
     Perm.has out.perm Perm.COMPUTE = true := by
   decide
 
-/-- Numeric-ID witness: `0x0103` (`SM2-SM3-Raw`) classifies as legacy classical, remains
-strictly capped below Ring 0 / Bridge, and cannot retain reserved upper bits `8..63`. -/
+/-- Numeric-ID witness: `0x0103` (`SM2-SM3-Raw` with SM3 `0x02`) classifies as legacy classical,
+remains strictly capped below Ring 0 / Bridge, and cannot retain reserved upper bits `8..63`. -/
 theorem sm2Sm3Raw_0103_rejected_for_ring0_witness :
     let ev : TrustEvidence :=
       { sigAlg := classifySigAlg 0x0103
       , sigValid := true
       , hasUntrustedAsm := false
-      , declaredCaps := Cap.top }
+      , declaredCaps := Cap.top
+      , algId := 0x0103
+      , hashId := 0x02
+      , hashAlg := .sm3 }
     let out := attenuate Cap.top ev Cap.top
     Perm.lacks out.perm Perm.RING0_EXEC = true ∧
     Perm.lacks out.perm Perm.BRIDGE_CTL = true ∧
@@ -1080,22 +1116,24 @@ theorem rejected_or_unsigned_fail_closed_witness :
     ceiling ev = Cap.bot ∧ attenuate Cap.top ev Cap.top = Cap.bot := by
   decide
 
-/-- Negative witness: a valid `extensionNonCore` (`0x8000–0xFFFF`) org plugin cannot retain
+/-- Negative witness: a valid `extensionNonCore` (`0x8001` in `0x8000–0xFFFF`) org plugin
+fails closed to `Cap.bot` (no allowed `algHashCompatible` entry) and cannot retain
 `RING0_EXEC` or `BRIDGE_CTL` even when requesting `Cap.top` from a `Cap.top` parent. -/
 theorem extensionNonCore_rejected_for_ring0_witness :
     let ev : TrustEvidence :=
       { sigAlg := .extensionNonCore
       , sigValid := true
       , hasUntrustedAsm := false
-      , declaredCaps := Cap.top }
+      , declaredCaps := Cap.top
+      , algId := 0x8001 }
     let out := attenuate Cap.top ev Cap.top
+    out = Cap.bot ∧
     Perm.lacks out.perm Perm.RING0_EXEC = true ∧
-    Perm.lacks out.perm Perm.BRIDGE_CTL = true ∧
-    Perm.has out.perm Perm.COMPUTE = true := by
+    Perm.lacks out.perm Perm.BRIDGE_CTL = true := by
   decide
 
 /-- Negative witness: multi-hop chain tainted by `raw(Asm)` in hop 1 cannot recover
-`RING0_EXEC`, `GUEST_MEM`, or `Scope.global` in hop 2 even with a valid `corePq` signature. -/
+`RING0_EXEC`, `GUEST_MEM`, or `Scope.global` in hop 2 even with a valid `corePq` (`0x0002`) signature. -/
 theorem multihop_raw_asm_taint_witness :
     let evTainted : TrustEvidence :=
       { sigAlg := .coreHybrid
@@ -1106,9 +1144,40 @@ theorem multihop_raw_asm_taint_witness :
       { sigAlg := .corePq
       , sigValid := true
       , hasUntrustedAsm := false
-      , declaredCaps := Cap.top }
+      , declaredCaps := Cap.top
+      , algId := 0x0002 }
     let out := attenuateChain Cap.top [(evTainted, Cap.top), (evClean, Cap.top)]
     out = untrustedAsmCeiling := by
+  decide
+
+/-- Negative witness: algorithm-confusion attack claiming `sigAlg := .coreHybrid` with a
+non-core `algId` (`0x0103` `SM2-SM3-Raw` or `0x8001` org extension) fails closed to `Cap.bot`
+and cannot gain `RING0_EXEC` or `BRIDGE_CTL` even from `Cap.top`. -/
+theorem sigAlg_confusion_0103_and_8001_fail_closed_witness :
+    let spoofLegacy : TrustEvidence :=
+      { sigAlg := .coreHybrid
+      , sigValid := true
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top
+      , algId := 0x0103
+      , hashId := 0x02
+      , hashAlg := .sm3 }
+    let spoofExt : TrustEvidence :=
+      { sigAlg := .coreHybrid
+      , sigValid := true
+      , hasUntrustedAsm := false
+      , declaredCaps := Cap.top
+      , algId := 0x8001
+      , hashId := 0x01
+      , hashAlg := .sha256 }
+    ceiling spoofLegacy = Cap.bot ∧
+    attenuate Cap.top spoofLegacy Cap.top = Cap.bot ∧
+    Perm.lacks (attenuate Cap.top spoofLegacy Cap.top).perm Perm.RING0_EXEC = true ∧
+    Perm.lacks (attenuate Cap.top spoofLegacy Cap.top).perm Perm.BRIDGE_CTL = true ∧
+    ceiling spoofExt = Cap.bot ∧
+    attenuate Cap.top spoofExt Cap.top = Cap.bot ∧
+    Perm.lacks (attenuate Cap.top spoofExt Cap.top).perm Perm.RING0_EXEC = true ∧
+    Perm.lacks (attenuate Cap.top spoofExt Cap.top).perm Perm.BRIDGE_CTL = true := by
   decide
 
 /-- Negative witness: `0x0005` (`SM2(SM3)+ML-DSA-65`) bound to `hash_id = 0x01` (SHA-256)
@@ -1153,7 +1222,8 @@ theorem cross_guest_isolation_witness :
       { sigAlg := .coreRootHash
       , sigValid := true
       , hasUntrustedAsm := false
-      , declaredCaps := ⟨Perm.GUEST_MEM ||| Perm.COMPUTE, .global⟩ }
+      , declaredCaps := ⟨Perm.GUEST_MEM ||| Perm.COMPUTE, .global⟩
+      , algId := 0x0004 }
     let r : Cap := ⟨Perm.GUEST_MEM ||| Perm.COMPUTE, .guest 2⟩
     (attenuate p ev r).scope = .none := by
   decide

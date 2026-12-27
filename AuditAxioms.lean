@@ -486,6 +486,8 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.FlattenAudit.validateFlattenFn_rejects_unguarded_unsigned_sub
 
 -- FermixFormal.ResilientABI (fermix#138 Phase 0 VWT hardening)
+#print axioms FermixFormal.ResilientABI.abi_header_zero_padding_layout
+#print axioms FermixFormal.ResilientABI.vwt_compat_load_safe_for
 #print axioms FermixFormal.ResilientABI.vwt_phase0_zero_padding_layout
 #print axioms FermixFormal.ResilientABI.vwt_phase0_hardened_iff
 #print axioms FermixFormal.ResilientABI.vwt_phase0_nonzero_reserved_rejected
@@ -507,12 +509,16 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 -- FermixFormal.PwtMonotonicPrefix (fermix#138 Phase 1 P4 monotonic-prefix PWT)
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_header_zero_padding_layout
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_slot_in_bounds_iff
+#print axioms FermixFormal.PwtMonotonicPrefix.pwtColdValidate_iff
 #print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_refl
 #print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_trans
 #print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_preserves_slot
 #print axioms FermixFormal.PwtMonotonicPrefix.prefixSub_append_valid
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_nullable_slot_fallback_sound
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_dispatch_sound
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_hot_upgrade_v1_0_to_v1_1_witness
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_nullable_slot_fallback_witness
+#print axioms FermixFormal.PwtMonotonicPrefix.pwt_cold_rejects_bad_pad_reserved_or_hash_witness
 #print axioms FermixFormal.PwtMonotonicPrefix.pwt_rejects_reordered_or_mutated_slot_witness
 
 -- FermixFormal.ResilientGenericStride (fermix#138 Phase 2 G3 resilient generic VWT stride/alignment)
@@ -525,7 +531,10 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.ResilientGenericStride.elem_slots_no_shared_byte
 #print axioms FermixFormal.ResilientGenericStride.capacity_bounded_index_safe
 #print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_lp64_zero_padding
+#print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_ilp32_zero_padding
 #print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_layout_invariant
+#print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_view_only_no_free_realloc
+#print axioms FermixFormal.ResilientGenericStride.generic_buf_handle_ilp32_nonzero_pad_rejected
 #print axioms FermixFormal.ResilientGenericStride.resilient_t_v1_0_to_v1_1_witness
 #print axioms FermixFormal.ResilientGenericStride.naive_raw_size_stride_misaligned_witness
 
@@ -923,6 +932,9 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.CapAttenuation.ceiling_incompatible_alg_hash_bot
 #print axioms FermixFormal.CapAttenuation.attenuate_incompatible_alg_hash_eq_bot
 #print axioms FermixFormal.CapAttenuation.ceiling_hash_alg_mismatch_bot
+#print axioms FermixFormal.CapAttenuation.ceiling_sig_alg_mismatch_bot
+#print axioms FermixFormal.CapAttenuation.attenuate_sig_alg_mismatch_eq_bot
+#print axioms FermixFormal.CapAttenuation.sigAlg_confusion_0103_and_8001_fail_closed_witness
 #print axioms FermixFormal.CapAttenuation.algHash_0005_01_fail_closed_witness
 #print axioms FermixFormal.CapAttenuation.algHash_0004_02_fail_closed_witness
 #print axioms FermixFormal.CapAttenuation.algHash_compatible_witness
@@ -1277,3 +1289,13 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.AbiClassifier.witness_recursive_matches_large_shape
 #print axioms FermixFormal.AbiClassifier.witness_recursive_nested_structs_and_cross8b
 #print axioms FermixFormal.AbiClassifier.witness_recursive_zero_sized_neutral
+#print axioms FermixFormal.AbiClassifier.aapcsGpr_injective
+#print axioms FermixFormal.AbiClassifier.aapcsVec_injective
+#print axioms FermixFormal.AbiClassifier.aapcs64_sret_uses_x8_no_arg_shift
+#print axioms FermixFormal.AbiClassifier.aapcs64_hfa_in_vec_regs
+#print axioms FermixFormal.AbiClassifier.void_param_erased_all_targets
+#print axioms FermixFormal.AbiClassifier.externC_array_decays_to_ptr
+#print axioms FermixFormal.AbiClassifier.witness_aapcs64_hfa4_and_sret_x8
+#print axioms FermixFormal.AbiClassifier.witness_aapcs64_8_gpr_8_vec_and_spill
+#print axioms FermixFormal.AbiClassifier.witness_externC_array_decay_all_targets
+#print axioms FermixFormal.AbiClassifier.witness_void_and_zst_erased

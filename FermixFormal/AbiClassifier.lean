@@ -45,10 +45,27 @@ export FermixFormal.NativeX86Lowering (EightbyteClass GprReg XmmReg RegSlot)
 
 /-! ## 1. Targets, Linkage, and Type Layout Model -/
 
-/-- Supported x86-64 ABI targets. -/
+/-- Supported ABI targets: SysV AMD64, Win64/MSVC x64, and ARM AAPCS64. -/
 inductive TargetAbi where
   | sysvAmd64
   | win64Msvc
+  | aapcs64
+  deriving DecidableEq, Repr, BEq
+
+/-- AAPCS64 general-purpose registers (`x0..x7` args, `x8` indirect result / `sret`). -/
+inductive AapcsGpr where
+  | x0 | x1 | x2 | x3 | x4 | x5 | x6 | x7 | x8
+  deriving DecidableEq, Repr, BEq
+
+/-- AAPCS64 FP/SIMD argument/return registers (`v0..v7`). -/
+inductive AapcsVec where
+  | v0 | v1 | v2 | v3 | v4 | v5 | v6 | v7
+  deriving DecidableEq, Repr, BEq
+
+/-- AAPCS64 physical register slot. -/
+inductive AapcsRegSlot where
+  | x (r : AapcsGpr)
+  | v (r : AapcsVec)
   deriving DecidableEq, Repr, BEq
 
 /-- Calling boundary linkage: internal static Fermix function vs C ABI (`extern "C"` / `export "C"`). -/
@@ -98,20 +115,30 @@ inductive TypeLayout where
   | arrayAgg (size align : Nat)
   /-- Fat slice `{ ptr, len }` (16 bytes, two integer eightbytes). -/
   | sliceAgg
-  /-- Void return type. -/
+  /-- Homogeneous Floating-point Aggregate (AAPCS64 HFA when `elemSize ∈ {4, 8}` and `1 ≤ count ≤ 4`). -/
+  | hfaAgg (elemSize count : Nat)
+  /-- Void / zero-sized parameter or return type. -/
   | voidTy
   deriving DecidableEq, Repr, BEq
 
 /-- Parameter passing decision for a single argument. -/
 inductive ArgPassing where
+  /-- Zero-sized / `void` parameter erased from the ABI (consumes no register or stack slot). -/
+  | erased
   /-- Passed directly in one register (GPR or XMM). -/
   | inReg (r : RegSlot)
   /-- Passed directly in two registers (SysV 9..16B aggregate or slice). -/
   | inTwoRegs (r0 r1 : RegSlot)
+  /-- Passed directly in one AAPCS64 register (`x0..x7` or `v0..v7`). -/
+  | inAapcsReg (r : AapcsRegSlot)
+  /-- Passed directly in consecutive AAPCS64 registers (9..16B GPR pair or HFA `v` registers). -/
+  | inAapcsRegs (rs : List AapcsRegSlot)
   /-- Passed by value on the outgoing stack at `offset` occupying `slotBytes` (multiple of 8). -/
   | byValStack (offset slotBytes : Nat)
-  /-- Passed by hidden pointer in a GPR (Win64 non-{1,2,4,8}B agg or SysV internal >16B struct). -/
+  /-- Passed by hidden pointer in a GPR (Win64 non-{1,2,4,8}B agg, C array decay, or SysV internal >16B struct). -/
   | byPtrInReg (r : GprReg)
+  /-- Passed by hidden pointer in an AAPCS64 GPR (`x0..x7`). -/
+  | byPtrInAapcsReg (r : AapcsGpr)
   /-- Passed by hidden pointer spilled to the outgoing stack at `offset`. -/
   | byPtrOnStack (offset : Nat)
   /-- Win64 variadic float in positional slot `0..3`: passed in `XMMi` and mirrored in `GPRi`. -/
@@ -124,6 +151,9 @@ inductive RetPassing where
   | retInReg (r : RegSlot)
   | retInTwoRegs (r0 r1 : RegSlot)
   | retSret (ptrReg : GprReg)
+  | retAapcsReg (r : AapcsRegSlot)
+  | retAapcsRegs (rs : List AapcsRegSlot)
+  | retAapcsSret (ptrReg : AapcsGpr)
   deriving DecidableEq, Repr, BEq
 
 /-- Complete calling-convention plan for a call signature. -/
@@ -210,6 +240,64 @@ def xmmByIdx (idx : Nat) : XmmReg :=
   | 6 => .xmm6
   | _ => .xmm7
 
+/-- AAPCS64 integer parameter register by 0-based index (`0..7` → `x0..x7`). -/
+def aapcsGpr (idx : Nat) : AapcsGpr :=
+  match idx with
+  | 0 => .x0
+  | 1 => .x1
+  | 2 => .x2
+  | 3 => .x3
+  | 4 => .x4
+  | 5 => .x5
+  | 6 => .x6
+  | _ => .x7
+
+/-- AAPCS64 FP/SIMD parameter register by 0-based index (`0..7` → `v0..v7`). -/
+def aapcsVec (idx : Nat) : AapcsVec :=
+  match idx with
+  | 0 => .v0
+  | 1 => .v1
+  | 2 => .v2
+  | 3 => .v3
+  | 4 => .v4
+  | 5 => .v5
+  | 6 => .v6
+  | _ => .v7
+
+/-- Predicate identifying an AAPCS64 Homogeneous Floating-point Aggregate (1..4 `f32`/`f64`). -/
+def isHfa (elemSize count : Nat) : Bool :=
+  (elemSize == 4 || elemSize == 8) && (1 ≤ count) && (count ≤ 4)
+
+theorem aapcsGpr_injective {i j : Nat} (hi : i < 8) (hj : j < 8)
+    (heq : aapcsGpr i = aapcsGpr j) : i = j := by
+  match i, j with
+  | 0, 0 | 1, 1 | 2, 2 | 3, 3 | 4, 4 | 5, 5 | 6, 6 | 7, 7 => rfl
+  | 0, 1 | 0, 2 | 0, 3 | 0, 4 | 0, 5 | 0, 6 | 0, 7
+  | 1, 0 | 1, 2 | 1, 3 | 1, 4 | 1, 5 | 1, 6 | 1, 7
+  | 2, 0 | 2, 1 | 2, 3 | 2, 4 | 2, 5 | 2, 6 | 2, 7
+  | 3, 0 | 3, 1 | 3, 2 | 3, 4 | 3, 5 | 3, 6 | 3, 7
+  | 4, 0 | 4, 1 | 4, 2 | 4, 3 | 4, 5 | 4, 6 | 4, 7
+  | 5, 0 | 5, 1 | 5, 2 | 5, 3 | 5, 4 | 5, 6 | 5, 7
+  | 6, 0 | 6, 1 | 6, 2 | 6, 3 | 6, 4 | 6, 5 | 6, 7
+  | 7, 0 | 7, 1 | 7, 2 | 7, 3 | 7, 4 | 7, 5 | 7, 6 => cases heq
+  | i + 8, _ => omega
+  | _, j + 8 => omega
+
+theorem aapcsVec_injective {i j : Nat} (hi : i < 8) (hj : j < 8)
+    (heq : aapcsVec i = aapcsVec j) : i = j := by
+  match i, j with
+  | 0, 0 | 1, 1 | 2, 2 | 3, 3 | 4, 4 | 5, 5 | 6, 6 | 7, 7 => rfl
+  | 0, 1 | 0, 2 | 0, 3 | 0, 4 | 0, 5 | 0, 6 | 0, 7
+  | 1, 0 | 1, 2 | 1, 3 | 1, 4 | 1, 5 | 1, 6 | 1, 7
+  | 2, 0 | 2, 1 | 2, 3 | 2, 4 | 2, 5 | 2, 6 | 2, 7
+  | 3, 0 | 3, 1 | 3, 2 | 3, 4 | 3, 5 | 3, 6 | 3, 7
+  | 4, 0 | 4, 1 | 4, 2 | 4, 3 | 4, 5 | 4, 6 | 4, 7
+  | 5, 0 | 5, 1 | 5, 2 | 5, 3 | 5, 4 | 5, 6 | 5, 7
+  | 6, 0 | 6, 1 | 6, 2 | 6, 3 | 6, 4 | 6, 5 | 6, 7
+  | 7, 0 | 7, 1 | 7, 2 | 7, 3 | 7, 4 | 7, 5 | 7, 6 => cases heq
+  | i + 8, _ => omega
+  | _, j + 8 => omega
+
 theorem sysvGpr_injective {i j : Nat} (hi : i < 6) (hj : j < 6)
     (heq : sysvGpr i = sysvGpr j) : i = j := by
   match i, j with
@@ -255,6 +343,41 @@ theorem xmmByIdx_injective {i j : Nat} (hi : i < 8) (hj : j < 8)
 def classifyReturn (target : TargetAbi) (retTy : TypeLayout) : RetPassing :=
   match target, retTy with
   | _, .voidTy => .retVoid
+  | .aapcs64, .intScalar sz =>
+      if sz == 0 then .retVoid else .retAapcsReg (.x .x0)
+  | .aapcs64, .floatScalar sz =>
+      if sz == 0 then .retVoid else .retAapcsReg (.v .v0)
+  | .aapcs64, .sliceAgg => .retAapcsRegs [.x .x0, .x .x1]
+  | .aapcs64, .hfaAgg esz cnt =>
+      if cnt == 0 || esz == 0 then .retVoid
+      else if isHfa esz cnt then
+        .retAapcsRegs ((List.range cnt).map (fun k => .v (aapcsVec k)))
+      else
+        let sz := esz * cnt
+        if sz > 16 then .retAapcsSret .x8
+        else if sz ≤ 8 then .retAapcsReg (.x .x0)
+        else .retAapcsRegs [.x .x0, .x .x1]
+  | .aapcs64, .arrayAgg sz _ =>
+      if sz == 0 then .retVoid
+      else if sz > 16 then .retAapcsSret .x8
+      else if sz ≤ 8 then .retAapcsReg (.x .x0)
+      else .retAapcsRegs [.x .x0, .x .x1]
+  | .aapcs64, .structAgg sz _ _ _ =>
+      if sz == 0 then .retVoid
+      else if sz > 16 then .retAapcsSret .x8
+      else if sz ≤ 8 then .retAapcsReg (.x .x0)
+      else .retAapcsRegs [.x .x0, .x .x1]
+  | .sysvAmd64, .hfaAgg esz cnt =>
+      if cnt == 0 || esz == 0 then .retVoid
+      else
+        let sz := esz * cnt
+        if sz > 16 then .retSret .rdi
+        else if sz ≤ 8 then .retInReg (.xmm .xmm0)
+        else .retInTwoRegs (.xmm .xmm0) (.xmm .xmm1)
+  | .win64Msvc, .hfaAgg esz cnt =>
+      if cnt == 0 || esz == 0 then .retVoid
+      else if win64AggByValueSize (esz * cnt) then .retInReg (.gpr .rax)
+      else .retSret .rcx
   | _, .intScalar _ => .retInReg (.gpr .rax)
   | _, .floatScalar _ => .retInReg (.xmm .xmm0)
   | .sysvAmd64, .sliceAgg => .retInTwoRegs (.gpr .rax) (.gpr .rdx)
@@ -281,7 +404,8 @@ def classifyReturn (target : TargetAbi) (retTy : TypeLayout) : RetPassing :=
         | .integer, .sse => .retInTwoRegs (.gpr .rax) (.xmm .xmm0)
         | _, _ => .retInTwoRegs (.gpr .rax) (.gpr .rdx)
 
-/-- Whether a return passing mode requires a hidden `sret` pointer parameter. -/
+/-- Whether a return passing mode consumes slot 0 for a hidden `sret` pointer (SysV/Win64 only;
+AAPCS64 uses dedicated `x8` and does NOT shift `x0..x7`). -/
 def RetPassing.isSret : RetPassing → Bool
   | .retSret _ => true
   | _ => false
@@ -301,8 +425,8 @@ def initState (target : TargetAbi) (ret : RetPassing) : AbiState :=
     nextSse := 0
     nextSlot := sretShift
     outStackBytes := match target with
-      | .sysvAmd64 => 0
-      | .win64Msvc => 32 }
+      | .win64Msvc => 32
+      | .sysvAmd64 | .aapcs64 => 0 }
 
 /-- SysV 9..16B non-MEMORY aggregate atomic two-register (or whole-stack spill) classifier. -/
 def classifySysvTwoEightbytes (eb0 eb1 : EightbyteClass) (st : AbiState) (sz : Nat) :
@@ -337,12 +461,79 @@ def classifySysvTwoEightbytes (eb0 eb1 : EightbyteClass) (st : AbiState) (sz : N
         let slotSz := stackSlotSize sz
         (.byValStack st.outStackBytes slotSz, { st with outStackBytes := st.outStackBytes + slotSz })
 
+/-- Helper classifying an AAPCS64 composite aggregate of byte size `sz`. -/
+private def classifyAapcsComposite (st : AbiState) (sz : Nat) : ArgPassing × AbiState :=
+  if sz == 0 then
+    (.erased, st)
+  else if sz > 16 then
+    if st.nextInt < 8 then
+      (.byPtrInAapcsReg (aapcsGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+    else
+      (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+  else if sz ≤ 8 then
+    if st.nextInt < 8 then
+      (.inAapcsReg (.x (aapcsGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
+    else
+      (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+  else
+    if st.nextInt + 2 ≤ 8 then
+      (.inAapcsRegs [.x (aapcsGpr st.nextInt), .x (aapcsGpr (st.nextInt + 1))],
+        { st with nextInt := st.nextInt + 2 })
+    else
+      let slotSz := stackSlotSize sz
+      (.byValStack st.outStackBytes slotSz, { st with outStackBytes := st.outStackBytes + slotSz })
+
 /-- Classify a single argument and advance `AbiState`. -/
 def classifyArg (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
     (st : AbiState) (ty : TypeLayout) : ArgPassing × AbiState :=
   match target with
+  | .aapcs64 =>
+      match ty with
+      | .voidTy => (.erased, st)
+      | .floatScalar sz =>
+          if sz == 0 then (.erased, st)
+          else if st.nextSse < 8 then
+            (.inAapcsReg (.v (aapcsVec st.nextSse)), { st with nextSse := st.nextSse + 1 })
+          else
+            (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+      | .intScalar sz =>
+          if sz == 0 then (.erased, st)
+          else if st.nextInt < 8 then
+            (.inAapcsReg (.x (aapcsGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
+          else
+            (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+      | .hfaAgg esz cnt =>
+          if cnt == 0 || esz == 0 then (.erased, st)
+          else if isHfa esz cnt then
+            if st.nextSse + cnt ≤ 8 then
+              (.inAapcsRegs ((List.range cnt).map (fun k => .v (aapcsVec (st.nextSse + k)))),
+                { st with nextSse := st.nextSse + cnt })
+            else
+              let slotSz := stackSlotSize (esz * cnt)
+              (.byValStack st.outStackBytes slotSz,
+                { st with outStackBytes := st.outStackBytes + slotSz })
+          else
+            classifyAapcsComposite st (esz * cnt)
+      | .arrayAgg sz _ =>
+          match linkage with
+          | .externC =>
+              if st.nextInt < 8 then
+                (.byPtrInAapcsReg (aapcsGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+              else
+                (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+          | .internalStatic =>
+              classifyAapcsComposite st sz
+      | .structAgg sz _ _ _ =>
+          classifyAapcsComposite st sz
+      | .sliceAgg =>
+          if st.nextInt + 2 ≤ 8 then
+            (.inAapcsRegs [.x (aapcsGpr st.nextInt), .x (aapcsGpr (st.nextInt + 1))],
+              { st with nextInt := st.nextInt + 2 })
+          else
+            (.byValStack st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
   | .win64Msvc =>
       match ty with
+      | .voidTy => (.erased, st)
       | .floatScalar _ =>
           if st.nextSlot < 4 then
             let x := xmmByIdx st.nextSlot
@@ -352,6 +543,20 @@ def classifyArg (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
           else
             (.byValStack st.outStackBytes 8,
               { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+      | .hfaAgg esz cnt =>
+          if cnt == 0 || esz == 0 then (.erased, st)
+          else if win64AggByValueSize (esz * cnt) then
+            if st.nextSlot < 4 then
+              (.inReg (.gpr (win64Gpr st.nextSlot)), { st with nextSlot := st.nextSlot + 1 })
+            else
+              (.byValStack st.outStackBytes 8,
+                { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+          else
+            if st.nextSlot < 4 then
+              (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })
+            else
+              (.byPtrOnStack st.outStackBytes,
+                { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
       | .structAgg sz _ _ _ =>
           if win64AggByValueSize sz then
             if st.nextSlot < 4 then
@@ -365,27 +570,68 @@ def classifyArg (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
             else
               (.byPtrOnStack st.outStackBytes,
                 { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
-      | .arrayAgg _ _ | .sliceAgg =>
+      | .arrayAgg sz _ =>
+          match linkage with
+          | .externC =>
+              if st.nextSlot < 4 then
+                (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })
+              else
+                (.byPtrOnStack st.outStackBytes,
+                  { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+          | .internalStatic =>
+              if sz == 0 then (.erased, st)
+              else if st.nextSlot < 4 then
+                (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })
+              else
+                (.byPtrOnStack st.outStackBytes,
+                  { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
+      | .sliceAgg =>
           if st.nextSlot < 4 then
             (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })
           else
             (.byPtrOnStack st.outStackBytes,
               { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
-      | .intScalar _ | .voidTy =>
-          if st.nextSlot < 4 then
+      | .intScalar sz =>
+          if sz == 0 then (.erased, st)
+          else if st.nextSlot < 4 then
             (.inReg (.gpr (win64Gpr st.nextSlot)), { st with nextSlot := st.nextSlot + 1 })
           else
             (.byValStack st.outStackBytes 8,
               { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })
   | .sysvAmd64 =>
       match ty with
-      | .floatScalar _ =>
-          if st.nextSse < 8 then
+      | .voidTy => (.erased, st)
+      | .floatScalar sz =>
+          if sz == 0 then (.erased, st)
+          else if st.nextSse < 8 then
             (.inReg (.xmm (xmmByIdx st.nextSse)), { st with nextSse := st.nextSse + 1 })
           else
             (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+      | .hfaAgg esz cnt =>
+          if cnt == 0 || esz == 0 then (.erased, st)
+          else
+            let sz := esz * cnt
+            if sz > 16 then
+              match linkage with
+              | .externC =>
+                  let slotSz := stackSlotSize sz
+                  (.byValStack st.outStackBytes slotSz,
+                    { st with outStackBytes := st.outStackBytes + slotSz })
+              | .internalStatic =>
+                  if st.nextInt < 6 then
+                    (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+                  else
+                    (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+            else if sz ≤ 8 then
+              if st.nextSse < 8 then
+                (.inReg (.xmm (xmmByIdx st.nextSse)), { st with nextSse := st.nextSse + 1 })
+              else
+                (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+            else
+              classifySysvTwoEightbytes .sse .sse st sz
       | .structAgg sz _ eb0 eb1 =>
-          if sz > 16 || eb0 == .memory || (sz > 8 && eb1 == .memory) then
+          if sz == 0 then (.erased, st)
+          else if sz > 16 || eb0 == .memory || (sz > 8 && eb1 == .memory) then
             match linkage with
             | .externC =>
                 -- SysV AMD64 MEMORY class: pass >16B extern/export "C" structs by value on stack.
@@ -412,32 +658,42 @@ def classifyArg (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
           else
             classifySysvTwoEightbytes eb0 eb1 st sz
       | .arrayAgg sz _ =>
-          if sz > 16 then
-            if st.nextInt < 6 then
-              (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
-            else
-              (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
-          else if sz ≤ 8 then
-            if st.nextInt < 6 then
-              (.inReg (.gpr (sysvGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
-            else
-              (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
-          else
-            if st.nextInt + 2 ≤ 6 then
-              (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
-                { st with nextInt := st.nextInt + 2 })
-            else
-              let slotSz := stackSlotSize sz
-              (.byValStack st.outStackBytes slotSz,
-                { st with outStackBytes := st.outStackBytes + slotSz })
+          match linkage with
+          | .externC =>
+              -- C ABI array-to-pointer decay across `extern "C"` / `export "C"` boundary.
+              if st.nextInt < 6 then
+                (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+              else
+                (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+          | .internalStatic =>
+              if sz == 0 then (.erased, st)
+              else if sz > 16 then
+                if st.nextInt < 6 then
+                  (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })
+                else
+                  (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })
+              else if sz ≤ 8 then
+                if st.nextInt < 6 then
+                  (.inReg (.gpr (sysvGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
+                else
+                  (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
+              else
+                if st.nextInt + 2 ≤ 6 then
+                  (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
+                    { st with nextInt := st.nextInt + 2 })
+                else
+                  let slotSz := stackSlotSize sz
+                  (.byValStack st.outStackBytes slotSz,
+                    { st with outStackBytes := st.outStackBytes + slotSz })
       | .sliceAgg =>
           if st.nextInt + 2 ≤ 6 then
             (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
               { st with nextInt := st.nextInt + 2 })
           else
             (.byValStack st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })
-      | .intScalar _ | .voidTy =>
-          if st.nextInt < 6 then
+      | .intScalar sz =>
+          if sz == 0 then (.erased, st)
+          else if st.nextInt < 6 then
             (.inReg (.gpr (sysvGpr st.nextInt)), { st with nextInt := st.nextInt + 1 })
           else
             (.byValStack st.outStackBytes 8, { st with outStackBytes := st.outStackBytes + 8 })
@@ -458,8 +714,8 @@ def classifyCall (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool
   let st0 := initState target ret
   let (args, stEnd) := classifyArgs target linkage isVariadic st0 argTys
   let shadow := match target with
-    | .sysvAmd64 => 0
     | .win64Msvc => 32
+    | .sysvAmd64 | .aapcs64 => 0
   let alCount :=
     match target, isVariadic with
     | .sysvAmd64, true => some stEnd.nextSse
@@ -480,17 +736,30 @@ def callSiteFrameBytes (plan : CallPlan) : Nat :=
 
 /-! ## 4. Soundness Theorems -/
 
-/-- Extract the physical registers occupied by a single `ArgPassing`. -/
+/-- Extract the physical x86-64 registers occupied by a single `ArgPassing`. -/
 def argRegs : ArgPassing → List RegSlot
   | .inReg r => [r]
   | .inTwoRegs r0 r1 => [r0, r1]
   | .byPtrInReg g => [.gpr g]
   | .inRegAndMirrorGpr x g => [.xmm x, .gpr g]
+  | .erased | .inAapcsReg _ | .inAapcsRegs _ | .byPtrInAapcsReg _
   | .byValStack _ _ | .byPtrOnStack _ => []
 
-/-- Extract the hidden `sret` register (if any) from a `RetPassing`. -/
+/-- Extract the physical AAPCS64 registers occupied by a single `ArgPassing`. -/
+def argAapcsRegs : ArgPassing → List AapcsRegSlot
+  | .inAapcsReg r => [r]
+  | .inAapcsRegs rs => rs
+  | .byPtrInAapcsReg g => [.x g]
+  | _ => []
+
+/-- Extract the hidden `sret` register (if any) from a `RetPassing` (x86-64). -/
 def retSretRegs : RetPassing → List RegSlot
   | .retSret g => [.gpr g]
+  | _ => []
+
+/-- Extract the hidden `sret` register (if any) from a `RetPassing` (AAPCS64). -/
+def retAapcsSretRegs : RetPassing → List AapcsRegSlot
+  | .retAapcsSret g => [.x g]
   | _ => []
 
 /-- Extract the stack `(offset, size)` interval (if any) of a single `ArgPassing`. -/
@@ -524,9 +793,13 @@ theorem sysv_externC_large_struct_is_memory
       (.byValStack st.outStackBytes (stackSlotSize sz),
         { st with outStackBytes := st.outStackBytes + stackSlotSize sz }) := by
   unfold classifyArg
+  have hne0 : (sz == 0) = false := by
+    cases sz with
+    | zero => omega
+    | succ _ => rfl
   have hcond : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true := by
     simp [hsz]
-  simp [hcond]
+  simp [hne0, hcond]
 
 /-- On SysV AMD64 with `internalStatic` linkage, a `>16B` struct is passed by hidden pointer
 (`byPtrInReg` while GPR slots `< 6`, else `byPtrOnStack`), matching Stage-1 Route A C23 lowering. -/
@@ -540,13 +813,17 @@ theorem sysv_internal_large_struct_by_ptr
       (classifyArg .sysvAmd64 .internalStatic isVariadic st (.structAgg sz align eb0 eb1)).1 =
         .byPtrOnStack st.outStackBytes) := by
   unfold classifyArg
+  have hne0 : (sz == 0) = false := by
+    cases sz with
+    | zero => omega
+    | succ _ => rfl
   have hcond : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true := by
     simp [hsz]
   constructor
   · intro hlt
-    simp [hcond, hlt]
+    simp [hne0, hcond, hlt]
   · intro hge
-    simp [hcond, hge]
+    simp [hne0, hcond, hge]
 
 /-! ### 4.2 Win64 Aggregate Value-Size Law -/
 
@@ -602,7 +879,7 @@ theorem sret_reserves_first_slot (target : TargetAbi) (g : GprReg) :
 
 /-- Well-formedness invariant maintained across `classifyArg` steps. -/
 structure StateInv (target : TargetAbi) (st : AbiState) : Prop where
-  intLe6 : st.nextInt ≤ 6
+  intLe : st.nextInt ≤ if target = .aapcs64 then 8 else 6
   sseLe8 : st.nextSse ≤ 8
   stackMod8 : st.outStackBytes % 8 = 0
   win64Shadow : target = .win64Msvc → 32 ≤ st.outStackBytes
@@ -624,7 +901,7 @@ def StepInv (target : TargetAbi) (st : AbiState) (res : ArgPassing × AbiState) 
 private theorem stepInv_noStack {target : TargetAbi} {st : AbiState} {a : ArgPassing}
     {ni ns nl no : Nat}
     (hnone : argStackSpan a = none)
-    (hi : ni ≤ 6) (hs : ns ≤ 8) (hmod : no % 8 = 0)
+    (hi : ni ≤ if target = .aapcs64 then 8 else 6) (hs : ns ≤ 8) (hmod : no % 8 = 0)
     (hsh : target = .win64Msvc → 32 ≤ no)
     (hmi : st.nextInt ≤ ni) (hms : st.nextSse ≤ ns)
     (hml : st.nextSlot ≤ nl) (hmo : st.outStackBytes ≤ no) :
@@ -639,7 +916,7 @@ private theorem stepInv_withStack {target : TargetAbi} {st : AbiState} {a : ArgP
     (hsome : argStackSpan a = some (st.outStackBytes, sz))
     (hpos : 0 < sz) (hszMod : sz % 8 = 0)
     (hinv : StateInv target st)
-    (hi : ni ≤ 6) (hs : ns ≤ 8)
+    (hi : ni ≤ if target = .aapcs64 then 8 else 6) (hs : ns ≤ 8)
     (hmi : st.nextInt ≤ ni) (hms : st.nextSse ≤ ns)
     (hml : st.nextSlot ≤ nl)
     (hout : no = st.outStackBytes + sz) :
@@ -655,29 +932,116 @@ private theorem stepInv_withStack {target : TargetAbi} {st : AbiState} {a : ArgP
   subst hoff; subst hsz'
   exact ⟨rfl, hmod, hpos, by omega⟩
 
+private theorem classifyAapcsComposite_step_inv (st : AbiState) (sz : Nat)
+    (hinv : StateInv .aapcs64 st) :
+    StepInv .aapcs64 st (classifyAapcsComposite st sz) := by
+  obtain ⟨hi, hs, hmod, hsh⟩ := hinv
+  dsimp only [classifyAapcsComposite]
+  by_cases h0 : sz == 0
+  · simp only [h0, ↓reduceIte]
+    exact stepInv_noStack rfl hi hs hmod hsh (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+  · by_cases hgt : sz > 16
+    · by_cases hlt : st.nextInt < 8
+      · simp only [h0, hgt, hlt, Bool.false_eq_true, ↓reduceIte]
+        exact stepInv_noStack rfl (by simp only [↓reduceIte]; omega) hs hmod hsh (by omega) (by omega) (by omega) (by omega)
+      · simp only [h0, hgt, hlt, Bool.false_eq_true, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    · by_cases hle8 : sz ≤ 8
+      · by_cases hlt : st.nextInt < 8
+        · simp only [h0, hgt, hle8, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl (by simp only [↓reduceIte]; omega) hs hmod hsh (by omega) (by omega) (by omega) (by omega)
+        · simp only [h0, hgt, hle8, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      · by_cases hfit : st.nextInt + 2 ≤ 8
+        · simp only [h0, hgt, hle8, hfit, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl (by simp only [↓reduceIte]; omega) hs hmod hsh (by omega) (by omega) (by omega) (by omega)
+        · simp only [h0, hgt, hle8, hfit, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_withStack rfl (stackSlotSize_pos sz) (stackSlotSize_mod8 sz)
+            ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+
 private theorem classifySysvTwoEightbytes_step_inv (eb0 eb1 : EightbyteClass)
     (st : AbiState) (sz : Nat) (hinv : StateInv .sysvAmd64 st) :
     StepInv .sysvAmd64 st (classifySysvTwoEightbytes eb0 eb1 st sz) := by
   obtain ⟨hi, hs, hmod, _⟩ := hinv
+  have hi6 : st.nextInt ≤ 6 := by simpa using hi
   have hpos := stackSlotSize_pos sz
   have hsm := stackSlotSize_mod8 sz
   cases eb0 <;> cases eb1 <;> dsimp only [classifySysvTwoEightbytes] <;> split
   all_goals
     try simp only [Bool.and_eq_true, decide_eq_true_eq] at *
     first
-    | exact stepInv_noStack rfl (by omega) (by omega) hmod (fun h => by cases h)
-        (by omega) (by omega) (by omega) (by omega)
     | exact stepInv_withStack rfl hpos hsm ⟨hi, hs, hmod, fun h => by cases h⟩
         hi hs (by omega) (by omega) (by omega) rfl
+    | exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) (by omega) hmod
+        (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
 
 theorem classifyArg_step_inv (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
     (st : AbiState) (ty : TypeLayout) (hinv : StateInv target st) :
     StepInv target st (classifyArg target linkage isVariadic st ty) := by
   obtain ⟨hi, hs, hmod, hsh⟩ := hinv
   cases target with
+  | aapcs64 =>
+    cases ty with
+    | voidTy =>
+      dsimp only [classifyArg]
+      exact stepInv_noStack rfl hi hs hmod hsh (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+    | floatScalar sz =>
+      by_cases h0 : sz == 0
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod hsh (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hlt : st.nextSse < 8
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl hi (by omega) hmod hsh (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | intScalar sz =>
+      by_cases h0 : sz == 0
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod hsh (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hlt : st.nextInt < 8
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl (by simp only [↓reduceIte]; omega) hs hmod hsh (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | hfaAgg esz cnt =>
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod hsh (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hhfa : isHfa esz cnt = true
+        · by_cases hfit : st.nextSse + cnt ≤ 8
+          · dsimp only [classifyArg]; simp only [h0, hhfa, hfit, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_noStack rfl hi (by omega) hmod hsh (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [h0, hhfa, hfit, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_withStack rfl (stackSlotSize_pos (esz * cnt)) (stackSlotSize_mod8 (esz * cnt))
+              ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        · dsimp only [classifyArg]; simp only [h0, hhfa, Bool.false_eq_true, ↓reduceIte]
+          exact classifyAapcsComposite_step_inv st (esz * cnt) ⟨hi, hs, hmod, hsh⟩
+    | arrayAgg sz _ =>
+      cases linkage with
+      | externC =>
+        by_cases hlt : st.nextInt < 8
+        · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+          exact stepInv_noStack rfl (by simp only [↓reduceIte]; omega) hs hmod hsh (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      | internalStatic =>
+        dsimp only [classifyArg]
+        exact classifyAapcsComposite_step_inv st sz ⟨hi, hs, hmod, hsh⟩
+    | structAgg sz _ _ _ =>
+      dsimp only [classifyArg]
+      exact classifyAapcsComposite_step_inv st sz ⟨hi, hs, hmod, hsh⟩
+    | sliceAgg =>
+      by_cases hfit : st.nextInt + 2 ≤ 8
+      · dsimp only [classifyArg]; simp only [hfit, ↓reduceIte]
+        exact stepInv_noStack rfl (by simp only [↓reduceIte]; omega) hs hmod hsh (by omega) (by omega) (by omega) (by omega)
+      · dsimp only [classifyArg]; simp only [hfit, ↓reduceIte]
+        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
   | win64Msvc =>
     have hsh32 : 32 ≤ st.outStackBytes := hsh rfl
     cases ty with
+    | voidTy =>
+      dsimp only [classifyArg]
+      exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
     | floatScalar _ =>
       by_cases hlt : st.nextSlot < 4
       · cases isVariadic <;> dsimp only [classifyArg] <;> simp only [hlt, ↓reduceIte]
@@ -685,6 +1049,21 @@ theorem classifyArg_step_inv (target : TargetAbi) (linkage : LinkageKind) (isVar
         · exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
       · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
         exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | hfaAgg esz cnt =>
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hbv : win64AggByValueSize (esz * cnt) = true
+        · by_cases hlt : st.nextSlot < 4
+          · dsimp only [classifyArg]; simp only [h0, hbv, hlt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [h0, hbv, hlt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        · by_cases hlt : st.nextSlot < 4
+          · dsimp only [classifyArg]; simp only [h0, hbv, hlt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [h0, hbv, hlt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
     | structAgg sz align eb0 eb1 =>
       by_cases hbv : win64AggByValueSize sz = true
       · by_cases hlt : st.nextSlot < 4
@@ -697,78 +1076,151 @@ theorem classifyArg_step_inv (target : TargetAbi) (linkage : LinkageKind) (isVar
           exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
         · dsimp only [classifyArg]; simp only [hbv, hlt, ↓reduceIte]
           exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-    | arrayAgg _ _ | sliceAgg | intScalar _ | voidTy =>
+    | arrayAgg sz _ =>
+      cases linkage with
+      | externC =>
+        by_cases hlt : st.nextSlot < 4
+        · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+          exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      | internalStatic =>
+        by_cases h0 : sz == 0
+        · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+          exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+        · by_cases hlt : st.nextSlot < 4
+          · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+          · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | sliceAgg =>
       by_cases hlt : st.nextSlot < 4
       · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
         exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
       · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
         exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | intScalar sz =>
+      by_cases h0 : sz == 0
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hlt : st.nextSlot < 4
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl hi hs hmod (fun _ => hsh32) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
   | sysvAmd64 =>
     cases ty with
-    | floatScalar _ =>
-      by_cases hlt : st.nextSse < 8
-      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
-        exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
-        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-    | structAgg sz align eb0 eb1 =>
-      by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
-      · cases linkage with
-        | externC =>
-          dsimp only [classifyArg]; simp only [hmem, ↓reduceIte]
-          exact stepInv_withStack rfl (stackSlotSize_pos sz) (stackSlotSize_mod8 sz)
-            ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-        | internalStatic =>
-          by_cases hlt : st.nextInt < 6
-          · dsimp only [classifyArg]; simp only [hmem, hlt, ↓reduceIte]
-            exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-          · dsimp only [classifyArg]; simp only [hmem, hlt, ↓reduceIte]
-            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-      · by_cases hle8 : sz ≤ 8
-        · by_cases he0 : eb0 == .sse
-          · by_cases hlt : st.nextSse < 8
-            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
-              exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
-              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-          · by_cases hlt : st.nextInt < 6
-            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
-              exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-            · dsimp only [classifyArg]; simp only [hmem, hle8, he0, hlt, ↓reduceIte]
-              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-        · dsimp only [classifyArg]; simp only [hmem, hle8, ↓reduceIte]
-          exact classifySysvTwoEightbytes_step_inv eb0 eb1 st sz ⟨hi, hs, hmod, hsh⟩
-    | arrayAgg sz align =>
-      by_cases hgt : sz > 16
-      · by_cases hlt : st.nextInt < 6
-        · dsimp only [classifyArg]; simp only [hgt, hlt, ↓reduceIte]
-          exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-        · dsimp only [classifyArg]; simp only [hgt, hlt, ↓reduceIte]
+    | voidTy =>
+      dsimp only [classifyArg]
+      exact stepInv_noStack rfl hi hs hmod (fun h => by cases h) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+    | floatScalar sz =>
+      by_cases h0 : sz == 0
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun h => by cases h) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hlt : st.nextSse < 8
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
           exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-      · by_cases hle8 : sz ≤ 8
-        · by_cases hlt : st.nextInt < 6
-          · dsimp only [classifyArg]; simp only [hgt, hle8, hlt, ↓reduceIte]
-            exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-          · dsimp only [classifyArg]; simp only [hgt, hle8, hlt, ↓reduceIte]
-            exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-        · by_cases hfit : st.nextInt + 2 ≤ 6
-          · dsimp only [classifyArg]; simp only [hgt, hle8, hfit, ↓reduceIte]
-            exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-          · dsimp only [classifyArg]; simp only [hgt, hle8, hfit, ↓reduceIte]
+    | hfaAgg esz cnt =>
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun h => by cases h) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hgt : esz * cnt > 16
+        · cases linkage with
+          | externC =>
+            dsimp only [classifyArg]; simp only [h0, hgt, Bool.false_eq_true, ↓reduceIte]
+            exact stepInv_withStack rfl (stackSlotSize_pos (esz * cnt)) (stackSlotSize_mod8 (esz * cnt))
+              ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+          | internalStatic =>
+            by_cases hlt : st.nextInt < 6
+            · dsimp only [classifyArg]; simp only [h0, hgt, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+            · dsimp only [classifyArg]; simp only [h0, hgt, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        · by_cases hle8 : esz * cnt ≤ 8
+          · by_cases hlt : st.nextSse < 8
+            · dsimp only [classifyArg]; simp only [h0, hgt, hle8, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+            · dsimp only [classifyArg]; simp only [h0, hgt, hle8, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+          · dsimp only [classifyArg]; simp only [h0, hgt, hle8, Bool.false_eq_true, ↓reduceIte]
+            exact classifySysvTwoEightbytes_step_inv .sse .sse st (esz * cnt) ⟨hi, hs, hmod, hsh⟩
+    | structAgg sz align eb0 eb1 =>
+      by_cases h0 : sz == 0
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun h => by cases h) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+        · cases linkage with
+          | externC =>
+            dsimp only [classifyArg]; simp only [h0, hmem, Bool.false_eq_true, ↓reduceIte]
             exact stepInv_withStack rfl (stackSlotSize_pos sz) (stackSlotSize_mod8 sz)
               ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+          | internalStatic =>
+            by_cases hlt : st.nextInt < 6
+            · dsimp only [classifyArg]; simp only [h0, hmem, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+            · dsimp only [classifyArg]; simp only [h0, hmem, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+        · by_cases hle8 : sz ≤ 8
+          · by_cases he0 : eb0 == .sse
+            · by_cases hlt : st.nextSse < 8
+              · dsimp only [classifyArg]; simp only [h0, hmem, hle8, he0, hlt, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_noStack rfl hi (by omega) hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+              · dsimp only [classifyArg]; simp only [h0, hmem, hle8, he0, hlt, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+            · by_cases hlt : st.nextInt < 6
+              · dsimp only [classifyArg]; simp only [h0, hmem, hle8, he0, hlt, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+              · dsimp only [classifyArg]; simp only [h0, hmem, hle8, he0, hlt, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+          · dsimp only [classifyArg]; simp only [h0, hmem, hle8, Bool.false_eq_true, ↓reduceIte]
+            exact classifySysvTwoEightbytes_step_inv eb0 eb1 st sz ⟨hi, hs, hmod, hsh⟩
+    | arrayAgg sz align =>
+      cases linkage with
+      | externC =>
+        by_cases hlt : st.nextInt < 6
+        · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+          exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+      | internalStatic =>
+        by_cases h0 : sz == 0
+        · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+          exact stepInv_noStack rfl hi hs hmod (fun h => by cases h) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+        · by_cases hgt : sz > 16
+          · by_cases hlt : st.nextInt < 6
+            · dsimp only [classifyArg]; simp only [h0, hgt, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+            · dsimp only [classifyArg]; simp only [h0, hgt, hlt, Bool.false_eq_true, ↓reduceIte]
+              exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+          · by_cases hle8 : sz ≤ 8
+            · by_cases hlt : st.nextInt < 6
+              · dsimp only [classifyArg]; simp only [h0, hgt, hle8, hlt, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+              · dsimp only [classifyArg]; simp only [h0, hgt, hle8, hlt, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+            · by_cases hfit : st.nextInt + 2 ≤ 6
+              · dsimp only [classifyArg]; simp only [h0, hgt, hle8, hfit, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+              · dsimp only [classifyArg]; simp only [h0, hgt, hle8, hfit, Bool.false_eq_true, ↓reduceIte]
+                exact stepInv_withStack rfl (stackSlotSize_pos sz) (stackSlotSize_mod8 sz)
+                  ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
     | sliceAgg =>
       by_cases hfit : st.nextInt + 2 ≤ 6
       · dsimp only [classifyArg]; simp only [hfit, ↓reduceIte]
-        exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+        exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
       · dsimp only [classifyArg]; simp only [hfit, ↓reduceIte]
         exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
-    | intScalar _ | voidTy =>
-      by_cases hlt : st.nextInt < 6
-      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
-        exact stepInv_noStack rfl (by omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
-      · dsimp only [classifyArg]; simp only [hlt, ↓reduceIte]
-        exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
+    | intScalar sz =>
+      by_cases h0 : sz == 0
+      · dsimp only [classifyArg]; simp only [h0, ↓reduceIte]
+        exact stepInv_noStack rfl hi hs hmod (fun h => by cases h) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)
+      · by_cases hlt : st.nextInt < 6
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_noStack rfl (by simp only [reduceCtorEq, ↓reduceIte]; omega) hs hmod (fun h => by cases h) (by omega) (by omega) (by omega) (by omega)
+        · dsimp only [classifyArg]; simp only [h0, hlt, Bool.false_eq_true, ↓reduceIte]
+          exact stepInv_withStack rfl (by decide) (by decide) ⟨hi, hs, hmod, hsh⟩ hi hs (by omega) (by omega) (by omega) rfl
 
 theorem classifyArgs_inv (target : TargetAbi) (linkage : LinkageKind) (isVariadic : Bool)
     (st : AbiState) (tys : List TypeLayout) (hinv : StateInv target st) :
@@ -857,30 +1309,55 @@ theorem sysv_classifyArg_xmm_delta (linkage : LinkageKind) (isVariadic : Bool)
     let (a, st') := classifyArg .sysvAmd64 linkage isVariadic st ty
     st'.nextSse = st.nextSse + argXmmCount a := by
   cases ty with
-  | floatScalar _ =>
-    by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, hlt, argXmmCount]
+  | voidTy => simp [classifyArg, argXmmCount]
+  | floatScalar sz =>
+    by_cases h0 : sz == 0
+    · simp [classifyArg, h0, argXmmCount]
+    · by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, h0, hlt, argXmmCount]
+  | hfaAgg esz cnt =>
+    by_cases h0 : (cnt == 0 || esz == 0) = true
+    · simp [classifyArg, h0, argXmmCount]
+    · by_cases hgt : esz * cnt > 16
+      · cases linkage with
+        | externC => simp [classifyArg, h0, hgt, argXmmCount]
+        | internalStatic =>
+          by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, h0, hgt, hlt, argXmmCount]
+      · by_cases hle8 : esz * cnt ≤ 8
+        · by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, h0, hgt, hle8, hlt, argXmmCount]
+        · simp only [classifyArg, h0, hgt, hle8, ↓reduceIte, Bool.false_eq_true]
+          exact classifySysvTwoEightbytes_xmm_delta .sse .sse st (esz * cnt)
   | structAgg sz align eb0 eb1 =>
-    by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
-    · cases linkage with
-      | externC => simp [classifyArg, hmem, argXmmCount]
-      | internalStatic =>
-        by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hmem, hlt, argXmmCount]
-    · by_cases hle8 : sz ≤ 8
-      · by_cases he0 : eb0 == .sse
-        · by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, hmem, hle8, he0, hlt, argXmmCount]
-        · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hmem, hle8, he0, hlt, argXmmCount]
-      · simp only [classifyArg, hmem, hle8, ↓reduceIte, Bool.false_eq_true]
-        exact classifySysvTwoEightbytes_xmm_delta eb0 eb1 st sz
+    by_cases h0 : sz == 0
+    · simp [classifyArg, h0, argXmmCount]
+    · by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+      · cases linkage with
+        | externC => simp [classifyArg, h0, hmem, argXmmCount]
+        | internalStatic =>
+          by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, h0, hmem, hlt, argXmmCount]
+      · by_cases hle8 : sz ≤ 8
+        · by_cases he0 : eb0 == .sse
+          · by_cases hlt : st.nextSse < 8 <;> simp [classifyArg, h0, hmem, hle8, he0, hlt, argXmmCount]
+          · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, h0, hmem, hle8, he0, hlt, argXmmCount]
+        · simp only [classifyArg, h0, hmem, hle8, ↓reduceIte, Bool.false_eq_true]
+          exact classifySysvTwoEightbytes_xmm_delta eb0 eb1 st sz
   | arrayAgg sz align =>
-    by_cases hgt : sz > 16
-    · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hgt, hlt, argXmmCount]
-    · by_cases hle8 : sz ≤ 8
-      · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hgt, hle8, hlt, argXmmCount]
-      · by_cases hfit : st.nextInt + 2 ≤ 6 <;> simp [classifyArg, hgt, hle8, hfit, argXmmCount]
+    cases linkage with
+    | externC =>
+      by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hlt, argXmmCount]
+    | internalStatic =>
+      by_cases h0 : sz == 0
+      · simp [classifyArg, h0, argXmmCount]
+      · by_cases hgt : sz > 16
+        · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, h0, hgt, hlt, argXmmCount]
+        · by_cases hle8 : sz ≤ 8
+          · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, h0, hgt, hle8, hlt, argXmmCount]
+          · by_cases hfit : st.nextInt + 2 ≤ 6 <;> simp [classifyArg, h0, hgt, hle8, hfit, argXmmCount]
   | sliceAgg =>
     by_cases hfit : st.nextInt + 2 ≤ 6 <;> simp [classifyArg, hfit, argXmmCount]
-  | intScalar _ | voidTy =>
-    by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, hlt, argXmmCount]
+  | intScalar sz =>
+    by_cases h0 : sz == 0
+    · simp [classifyArg, h0, argXmmCount]
+    · by_cases hlt : st.nextInt < 6 <;> simp [classifyArg, h0, hlt, argXmmCount]
 
 theorem sysv_classifyArgs_xmm_total (linkage : LinkageKind) (isVariadic : Bool)
     (st : AbiState) (tys : List TypeLayout) :
@@ -952,10 +1429,12 @@ def RegInRange (target : TargetAbi) (stLo stHi : AbiState) : RegSlot → Prop
       match target with
       | .sysvAmd64 => ∃ i, stLo.nextInt ≤ i ∧ i < stHi.nextInt ∧ i < 6 ∧ g = sysvGpr i
       | .win64Msvc => ∃ s, stLo.nextSlot ≤ s ∧ s < stHi.nextSlot ∧ s < 4 ∧ g = win64Gpr s
+      | .aapcs64 => False
   | .xmm x =>
       match target with
       | .sysvAmd64 => ∃ i, stLo.nextSse ≤ i ∧ i < stHi.nextSse ∧ i < 8 ∧ x = xmmByIdx i
       | .win64Msvc => ∃ s, stLo.nextSlot ≤ s ∧ s < stHi.nextSlot ∧ s < 4 ∧ x = xmmByIdx s
+      | .aapcs64 => False
 
 theorem regInRange_disjoint (target : TargetAbi) (st0 st1 st2 : AbiState) (r : RegSlot)
     (h1 : RegInRange target st0 st1 r) (h2 : RegInRange target st1 st2 r) : False := by
@@ -972,6 +1451,7 @@ theorem regInRange_disjoint (target : TargetAbi) (st0 st1 st2 : AbiState) (r : R
       rcases h2 with ⟨j, hj1, _, hj4, hgj⟩
       have hij := win64Gpr_injective hi4 hj4 (hgi.symm.trans hgj)
       omega
+    | aapcs64 => exact h1
   | xmm x =>
     cases target with
     | sysvAmd64 =>
@@ -984,6 +1464,7 @@ theorem regInRange_disjoint (target : TargetAbi) (st0 st1 st2 : AbiState) (r : R
       rcases h2 with ⟨j, hj1, _, hj4, hxj⟩
       have hij := xmmByIdx_injective (by omega) (by omega) (hxi.symm.trans hxj)
       omega
+    | aapcs64 => exact h1
 
 theorem regInRange_mono (target : TargetAbi) (stA stB stC stD : AbiState) (r : RegSlot)
     (hAB_i : stA.nextInt ≤ stB.nextInt) (hAB_s : stA.nextSse ≤ stB.nextSse)
@@ -1000,6 +1481,7 @@ theorem regInRange_mono (target : TargetAbi) (stA stB stC stD : AbiState) (r : R
     | win64Msvc =>
       rcases h with ⟨s, h1, h2, h3, h4⟩
       exact ⟨s, Nat.le_trans hAB_l h1, Nat.lt_of_lt_of_le h2 hCD_l, h3, h4⟩
+    | aapcs64 => exact h
   | xmm x =>
     cases target with
     | sysvAmd64 =>
@@ -1008,6 +1490,7 @@ theorem regInRange_mono (target : TargetAbi) (stA stB stC stD : AbiState) (r : R
     | win64Msvc =>
       rcases h with ⟨s, h1, h2, h3, h4⟩
       exact ⟨s, Nat.le_trans hAB_l h1, Nat.lt_of_lt_of_le h2 hCD_l, h3, h4⟩
+    | aapcs64 => exact h
 
 private theorem classifySysvTwoEightbytes_regs_nodup (eb0 eb1 : EightbyteClass)
     (st : AbiState) (sz : Nat) :
@@ -1034,13 +1517,71 @@ private theorem classifySysvTwoEightbytes_regs_nodup (eb0 eb1 : EightbyteClass)
     try exact ⟨⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
       ⟨st.nextSse, Nat.le_refl _, by omega, by omega, rfl⟩⟩
 
+private theorem classifyArg_aapcs_argRegs_empty (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (ty : TypeLayout) :
+    argRegs (classifyArg .aapcs64 linkage isVariadic st ty).1 = [] := by
+  have hcomp : ∀ s sz, argRegs (classifyAapcsComposite s sz).1 = [] := by
+    intro s sz
+    unfold classifyAapcsComposite
+    by_cases h0 : (sz == 0) = true <;> simp only [h0, ↓reduceIte, Bool.false_eq_true]
+    · rfl
+    · by_cases hgt : sz > 16 <;> simp only [hgt, ↓reduceIte]
+      · by_cases hlt : s.nextInt < 8 <;> simp [hlt, argRegs]
+      · by_cases hle8 : sz ≤ 8 <;> simp only [hle8, ↓reduceIte]
+        · by_cases hlt : s.nextInt < 8 <;> simp [hlt, argRegs]
+        · by_cases hfit : s.nextInt + 2 ≤ 8 <;> simp [hfit, argRegs]
+  cases ty with
+  | voidTy => rfl
+  | floatScalar sz =>
+    unfold classifyArg
+    dsimp only
+    by_cases h0 : (sz == 0) = true <;> simp only [h0, ↓reduceIte, Bool.false_eq_true]
+    · rfl
+    · by_cases hlt : st.nextSse < 8 <;> simp [hlt, argRegs]
+  | intScalar sz =>
+    unfold classifyArg
+    dsimp only
+    by_cases h0 : (sz == 0) = true <;> simp only [h0, ↓reduceIte, Bool.false_eq_true]
+    · rfl
+    · by_cases hlt : st.nextInt < 8 <;> simp [hlt, argRegs]
+  | sliceAgg =>
+    unfold classifyArg
+    dsimp only
+    by_cases hfit : st.nextInt + 2 ≤ 8 <;> simp [hfit, argRegs]
+  | hfaAgg esz cnt =>
+    unfold classifyArg
+    dsimp only
+    by_cases h0 : (cnt == 0 || esz == 0) = true <;> simp only [h0, ↓reduceIte, Bool.false_eq_true]
+    · rfl
+    · by_cases hhfa : isHfa esz cnt = true <;> simp only [hhfa, ↓reduceIte, Bool.false_eq_true]
+      · by_cases hfit : st.nextSse + cnt ≤ 8 <;> simp [hfit, argRegs]
+      · exact hcomp st (esz * cnt)
+  | arrayAgg sz _ =>
+    cases linkage with
+    | externC =>
+      unfold classifyArg
+      dsimp only
+      by_cases hlt : st.nextInt < 8 <;> simp [hlt, argRegs]
+    | internalStatic =>
+      simpa [classifyArg] using hcomp st sz
+  | structAgg sz _ _ _ =>
+    simpa [classifyArg] using hcomp st sz
+
 theorem classifyArg_regs_nodup_and_in_range (target : TargetAbi) (linkage : LinkageKind)
     (isVariadic : Bool) (st : AbiState) (ty : TypeLayout) :
     let (a, st') := classifyArg target linkage isVariadic st ty
     (argRegs a).Nodup ∧ ∀ r ∈ argRegs a, RegInRange target st st' r := by
   cases target with
+  | aapcs64 =>
+    have h := classifyArg_aapcs_argRegs_empty linkage isVariadic st ty
+    rcases hca : classifyArg .aapcs64 linkage isVariadic st ty with ⟨a, st'⟩
+    rw [hca] at h
+    dsimp only at h ⊢
+    rw [h]
+    exact ⟨List.nodup_nil, fun _ hm => nomatch hm⟩
   | win64Msvc =>
     cases ty with
+    | voidTy => simp [classifyArg, argRegs]
     | floatScalar _ =>
       by_cases hlt : st.nextSlot < 4
       · cases isVariadic <;> simp [classifyArg, hlt, argRegs, RegInRange]
@@ -1048,6 +1589,18 @@ theorem classifyArg_regs_nodup_and_in_range (target : TargetAbi) (linkage : Link
         · exact ⟨⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩,
             ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩⟩
       · simp [classifyArg, hlt, argRegs]
+    | hfaAgg esz cnt =>
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · simp [classifyArg, h0, argRegs]
+      · by_cases hbv : win64AggByValueSize (esz * cnt) = true
+        · by_cases hlt : st.nextSlot < 4
+          · simp [classifyArg, h0, hbv, hlt, argRegs, RegInRange]
+            exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+          · simp [classifyArg, h0, hbv, hlt, argRegs]
+        · by_cases hlt : st.nextSlot < 4
+          · simp [classifyArg, h0, hbv, hlt, argRegs, RegInRange]
+            exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+          · simp [classifyArg, h0, hbv, hlt, argRegs]
     | structAgg sz align eb0 eb1 =>
       by_cases hbv : win64AggByValueSize sz = true
       · by_cases hlt : st.nextSlot < 4
@@ -1058,59 +1611,112 @@ theorem classifyArg_regs_nodup_and_in_range (target : TargetAbi) (linkage : Link
         · simp [classifyArg, hbv, hlt, argRegs, RegInRange]
           exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
         · simp [classifyArg, hbv, hlt, argRegs]
-    | arrayAgg _ _ | sliceAgg | intScalar _ | voidTy =>
+    | arrayAgg sz _ =>
+      cases linkage with
+      | externC =>
+        by_cases hlt : st.nextSlot < 4
+        · simp [classifyArg, hlt, argRegs, RegInRange]
+          exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, hlt, argRegs]
+      | internalStatic =>
+        by_cases h0 : sz == 0
+        · simp [classifyArg, h0, argRegs]
+        · by_cases hlt : st.nextSlot < 4
+          · simp [classifyArg, h0, hlt, argRegs, RegInRange]
+            exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+          · simp [classifyArg, h0, hlt, argRegs]
+    | sliceAgg =>
       by_cases hlt : st.nextSlot < 4
       · simp [classifyArg, hlt, argRegs, RegInRange]
         exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
       · simp [classifyArg, hlt, argRegs]
+    | intScalar sz =>
+      by_cases h0 : sz == 0
+      · simp [classifyArg, h0, argRegs]
+      · by_cases hlt : st.nextSlot < 4
+        · simp [classifyArg, h0, hlt, argRegs, RegInRange]
+          exact ⟨st.nextSlot, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, h0, hlt, argRegs]
   | sysvAmd64 =>
     cases ty with
-    | floatScalar _ =>
-      by_cases hlt : st.nextSse < 8
-      · simp [classifyArg, hlt, argRegs, RegInRange]
-        exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-      · simp [classifyArg, hlt, argRegs]
-    | structAgg sz align eb0 eb1 =>
-      by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
-      · cases linkage with
-        | externC => simp [classifyArg, hmem, argRegs]
-        | internalStatic =>
-          by_cases hlt : st.nextInt < 6
-          · simp [classifyArg, hmem, hlt, argRegs, RegInRange]
-            exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-          · simp [classifyArg, hmem, hlt, argRegs]
-      · by_cases hle8 : sz ≤ 8
-        · by_cases he0 : eb0 == .sse
-          · by_cases hlt : st.nextSse < 8
-            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs, RegInRange]
-              exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs]
-          · by_cases hlt : st.nextInt < 6
-            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs, RegInRange]
+    | voidTy => simp [classifyArg, argRegs]
+    | floatScalar sz =>
+      by_cases h0 : sz == 0
+      · simp [classifyArg, h0, argRegs]
+      · by_cases hlt : st.nextSse < 8
+        · simp [classifyArg, h0, hlt, argRegs, RegInRange]
+          exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, h0, hlt, argRegs]
+    | hfaAgg esz cnt =>
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · simp [classifyArg, h0, argRegs]
+      · by_cases hgt : esz * cnt > 16
+        · cases linkage with
+          | externC => simp [classifyArg, h0, hgt, argRegs]
+          | internalStatic =>
+            by_cases hlt : st.nextInt < 6
+            · simp [classifyArg, h0, hgt, hlt, argRegs, RegInRange]
               exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-            · simp [classifyArg, hmem, hle8, he0, hlt, argRegs]
-        · simp only [classifyArg, hmem, hle8, ↓reduceIte, Bool.false_eq_true]
-          exact classifySysvTwoEightbytes_regs_nodup eb0 eb1 st sz
+            · simp [classifyArg, h0, hgt, hlt, argRegs]
+        · by_cases hle8 : esz * cnt ≤ 8
+          · by_cases hlt : st.nextSse < 8
+            · simp [classifyArg, h0, hgt, hle8, hlt, argRegs, RegInRange]
+              exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+            · simp [classifyArg, h0, hgt, hle8, hlt, argRegs]
+          · simp only [classifyArg, h0, hgt, hle8, ↓reduceIte, Bool.false_eq_true]
+            exact classifySysvTwoEightbytes_regs_nodup .sse .sse st (esz * cnt)
+    | structAgg sz align eb0 eb1 =>
+      by_cases h0 : sz == 0
+      · simp [classifyArg, h0, argRegs]
+      · by_cases hmem : (decide (sz > 16) || eb0 == .memory || (decide (sz > 8) && eb1 == .memory)) = true
+        · cases linkage with
+          | externC => simp [classifyArg, h0, hmem, argRegs]
+          | internalStatic =>
+            by_cases hlt : st.nextInt < 6
+            · simp [classifyArg, h0, hmem, hlt, argRegs, RegInRange]
+              exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+            · simp [classifyArg, h0, hmem, hlt, argRegs]
+        · by_cases hle8 : sz ≤ 8
+          · by_cases he0 : eb0 == .sse
+            · by_cases hlt : st.nextSse < 8
+              · simp [classifyArg, h0, hmem, hle8, he0, hlt, argRegs, RegInRange]
+                exact ⟨st.nextSse, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+              · simp [classifyArg, h0, hmem, hle8, he0, hlt, argRegs]
+            · by_cases hlt : st.nextInt < 6
+              · simp [classifyArg, h0, hmem, hle8, he0, hlt, argRegs, RegInRange]
+                exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+              · simp [classifyArg, h0, hmem, hle8, he0, hlt, argRegs]
+          · simp only [classifyArg, h0, hmem, hle8, ↓reduceIte, Bool.false_eq_true]
+            exact classifySysvTwoEightbytes_regs_nodup eb0 eb1 st sz
     | arrayAgg sz align =>
-      by_cases hgt : sz > 16
-      · by_cases hlt : st.nextInt < 6
-        · simp [classifyArg, hgt, hlt, argRegs, RegInRange]
+      cases linkage with
+      | externC =>
+        by_cases hlt : st.nextInt < 6
+        · simp [classifyArg, hlt, argRegs, RegInRange]
           exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-        · simp [classifyArg, hgt, hlt, argRegs]
-      · by_cases hle8 : sz ≤ 8
-        · by_cases hlt : st.nextInt < 6
-          · simp [classifyArg, hgt, hle8, hlt, argRegs, RegInRange]
-            exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-          · simp [classifyArg, hgt, hle8, hlt, argRegs]
-        · by_cases hfit : st.nextInt + 2 ≤ 6
-          · simp [classifyArg, hgt, hle8, hfit, argRegs, RegInRange]
-            exact ⟨by
-                intro heq
-                have := sysvGpr_injective (by omega) (by omega) heq
-                omega,
-              ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
-              ⟨st.nextInt + 1, by omega, by omega, by omega, rfl⟩⟩
-          · simp [classifyArg, hgt, hle8, hfit, argRegs]
+        · simp [classifyArg, hlt, argRegs]
+      | internalStatic =>
+        by_cases h0 : sz == 0
+        · simp [classifyArg, h0, argRegs]
+        · by_cases hgt : sz > 16
+          · by_cases hlt : st.nextInt < 6
+            · simp [classifyArg, h0, hgt, hlt, argRegs, RegInRange]
+              exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+            · simp [classifyArg, h0, hgt, hlt, argRegs]
+          · by_cases hle8 : sz ≤ 8
+            · by_cases hlt : st.nextInt < 6
+              · simp [classifyArg, h0, hgt, hle8, hlt, argRegs, RegInRange]
+                exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+              · simp [classifyArg, h0, hgt, hle8, hlt, argRegs]
+            · by_cases hfit : st.nextInt + 2 ≤ 6
+              · simp [classifyArg, h0, hgt, hle8, hfit, argRegs, RegInRange]
+                exact ⟨by
+                    intro heq
+                    have := sysvGpr_injective (by omega) (by omega) heq
+                    omega,
+                  ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
+                  ⟨st.nextInt + 1, by omega, by omega, by omega, rfl⟩⟩
+              · simp [classifyArg, h0, hgt, hle8, hfit, argRegs]
     | sliceAgg =>
       by_cases hfit : st.nextInt + 2 ≤ 6
       · simp [classifyArg, hfit, argRegs, RegInRange]
@@ -1121,11 +1727,13 @@ theorem classifyArg_regs_nodup_and_in_range (target : TargetAbi) (linkage : Link
           ⟨st.nextInt, Nat.le_refl _, by omega, by omega, rfl⟩,
           ⟨st.nextInt + 1, by omega, by omega, by omega, rfl⟩⟩
       · simp [classifyArg, hfit, argRegs]
-    | intScalar _ | voidTy =>
-      by_cases hlt : st.nextInt < 6
-      · simp [classifyArg, hlt, argRegs, RegInRange]
-        exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
-      · simp [classifyArg, hlt, argRegs]
+    | intScalar sz =>
+      by_cases h0 : sz == 0
+      · simp [classifyArg, h0, argRegs]
+      · by_cases hlt : st.nextInt < 6
+        · simp [classifyArg, h0, hlt, argRegs, RegInRange]
+          exact ⟨st.nextInt, Nat.le_refl _, Nat.lt_succ_self _, hlt, rfl⟩
+        · simp [classifyArg, h0, hlt, argRegs]
 
 theorem classifyArgs_regs_nodup_and_in_range (target : TargetAbi) (linkage : LinkageKind)
     (isVariadic : Bool) (st : AbiState) (tys : List TypeLayout) (hinv : StateInv target st) :
@@ -1171,11 +1779,20 @@ In particular, no explicit parameter ever collides with the hidden `sret` pointe
 another parameter's register. -/
 private theorem classifyReturn_sret_reg (target : TargetAbi) (retTy : TypeLayout) (g : GprReg)
     (h : classifyReturn target retTy = .retSret g) :
-    (target = .sysvAmd64 → g = .rdi) ∧ (target = .win64Msvc → g = .rcx) := by
-  constructor
+    (target = .sysvAmd64 → g = .rdi) ∧
+    (target = .win64Msvc → g = .rcx) ∧
+    target ≠ .aapcs64 := by
+  refine ⟨?_, ?_, ?_⟩
   · intro ht; subst ht
     cases retTy with
     | voidTy | intScalar _ | floatScalar _ | sliceAgg => simp [classifyReturn] at h
+    | hfaAgg esz cnt =>
+      simp only [classifyReturn] at h
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · simp [h0] at h
+      · by_cases h1 : esz * cnt > 16
+        · simp [h0, h1] at h; exact h.symm
+        · by_cases h2 : esz * cnt ≤ 8 <;> simp [h0, h1, h2] at h
     | arrayAgg sz _ =>
       simp only [classifyReturn] at h
       by_cases h1 : sz > 16
@@ -1192,6 +1809,12 @@ private theorem classifyReturn_sret_reg (target : TargetAbi) (retTy : TypeLayout
     cases retTy with
     | voidTy | intScalar _ | floatScalar _ => simp [classifyReturn] at h
     | sliceAgg => simp [classifyReturn] at h; exact h.symm
+    | hfaAgg esz cnt =>
+      simp only [classifyReturn] at h
+      by_cases h0 : (cnt == 0 || esz == 0) = true
+      · simp [h0] at h
+      · by_cases hb : win64AggByValueSize (esz * cnt) = true <;> simp [h0, hb] at h
+        exact h.symm
     | arrayAgg sz _ =>
       simp only [classifyReturn] at h
       by_cases hb : win64AggByValueSize sz = true <;> simp [hb] at h
@@ -1200,6 +1823,22 @@ private theorem classifyReturn_sret_reg (target : TargetAbi) (retTy : TypeLayout
       simp only [classifyReturn] at h
       by_cases hb : win64AggByValueSize sz = true <;> simp [hb] at h
       exact h.symm
+  · intro ht; subst ht
+    cases retTy with
+    | voidTy | sliceAgg => simp [classifyReturn] at h
+    | intScalar sz | floatScalar sz =>
+      simp only [classifyReturn] at h; split at h <;> cases h
+    | hfaAgg esz cnt =>
+      simp only [classifyReturn] at h
+      split at h; · cases h
+      split at h; · cases h
+      split at h; · cases h
+      split at h <;> cases h
+    | arrayAgg sz _ | structAgg sz _ _ _ =>
+      simp only [classifyReturn] at h
+      split at h; · cases h
+      split at h; · cases h
+      split at h <;> cases h
 
 theorem classifyCall_regs_nodup (target : TargetAbi) (linkage : LinkageKind)
     (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
@@ -1221,7 +1860,7 @@ theorem classifyCall_regs_nodup (target : TargetAbi) (linkage : LinkageKind)
     subst heq
     have hrange := hinArgs r1 hrArgs
     cases hret : classifyReturn target retTy with
-    | retVoid | retInReg _ | retInTwoRegs _ _ =>
+    | retVoid | retInReg _ | retInTwoRegs _ _ | retAapcsReg _ | retAapcsRegs _ | retAapcsSret _ =>
       simp [hret, retSretRegs] at hrSret
     | retSret g =>
       simp only [hret, retSretRegs, List.mem_singleton] at hrSret
@@ -1239,11 +1878,12 @@ theorem classifyCall_regs_nodup (target : TargetAbi) (linkage : LinkageKind)
         have := sysvGpr_injective (by decide) hi6 h0i
         omega
       | win64Msvc =>
-        have hgrcx := hg.2 rfl
+        have hgrcx := hg.2.1 rfl
         rcases hrange with ⟨s, hs1, _, hs4, hgs⟩
         have h0s : win64Gpr 0 = win64Gpr s := by rw [← hgs, hgrcx]; rfl
         have := win64Gpr_injective (by decide) hs4 h0s
         omega
+      | aapcs64 => exact hg.2.2 rfl
 
 /-! ## 5. Concrete ABI 1.0 Anchor Witnesses (Aligned with `tests/test_abi_three_way_layout.py`) -/
 
@@ -2190,6 +2830,119 @@ theorem witness_recursive_zero_sized_neutral :
     classifyLayoutEightbytesOpt .zeroSized = (none, none) ∧
     classifyLayoutEightbytes (.structFields [.zeroSized, .prim .f64, .zeroSized, .prim .f32]) =
       (.sse, .sse) := by
+  decide
+
+/-! ## 8. AAPCS64, C Array-to-Pointer Decay, & `void`/ZST Parameter Erasure -/
+
+/-- **Theorem (`aapcs64_sret_uses_x8_no_arg_shift`)**: On AAPCS64, returning a `>16B` struct
+uses dedicated `x8` for the indirect result pointer and does NOT shift `x0..x7`. -/
+theorem aapcs64_sret_uses_x8_no_arg_shift (sz align : Nat) (eb0 eb1 : EightbyteClass)
+    (hsz : sz > 16) :
+    classifyReturn .aapcs64 (.structAgg sz align eb0 eb1) = .retAapcsSret .x8 ∧
+    (initState .aapcs64 (.retAapcsSret .x8)).nextInt = 0 ∧
+    (initState .aapcs64 (.retAapcsSret .x8)).nextSse = 0 := by
+  have hne0 : (sz == 0) = false := by
+    cases sz with
+    | zero => omega
+    | succ _ => rfl
+  refine ⟨?_, rfl, rfl⟩
+  simp [classifyReturn, hne0, hsz]
+
+/-- **Theorem (`aapcs64_hfa_in_vec_regs`)**: On AAPCS64, an HFA (`elemSize ∈ {4, 8}`,
+`1 ≤ count ≤ 4`) is passed in consecutive `v` registers when `st.nextSse + count ≤ 8`. -/
+theorem aapcs64_hfa_in_vec_regs (linkage : LinkageKind) (isVariadic : Bool) (st : AbiState)
+    (esz cnt : Nat) (hhfa : isHfa esz cnt = true) (hfit : st.nextSse + cnt ≤ 8) :
+    classifyArg .aapcs64 linkage isVariadic st (.hfaAgg esz cnt) =
+      (.inAapcsRegs ((List.range cnt).map (fun k => .v (aapcsVec (st.nextSse + k)))),
+        { st with nextSse := st.nextSse + cnt }) := by
+  have hpos : (cnt == 0 || esz == 0) = false := by
+    unfold isHfa at hhfa
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hhfa
+    rcases hhfa with ⟨⟨hesz, hge1⟩, _⟩
+    have hc0 : (cnt == 0) = false := by
+      cases cnt with
+      | zero => omega
+      | succ _ => rfl
+    have he0 : (esz == 0) = false := by
+      rcases hesz with rfl | rfl <;> rfl
+    simp [hc0, he0]
+  simp [classifyArg, hpos, hhfa, hfit]
+
+/-- **Theorem (`void_param_erased_all_targets`)**: Across SysV AMD64, Win64/MSVC, and AAPCS64,
+a `void` parameter is erased and consumes zero registers and zero stack bytes. -/
+theorem void_param_erased_all_targets (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (st : AbiState) :
+    classifyArg target linkage isVariadic st .voidTy = (.erased, st) := by
+  cases target <;> rfl
+
+/-- **Theorem (`externC_array_decays_to_ptr`)**: Across all three ABI targets, a fixed-size
+array `[T; N]` crossing an `extern "C"` boundary decays to a single pointer (`byPtrInReg`,
+`byPtrInAapcsReg`, or `byPtrOnStack`) and is never copied by value. -/
+theorem externC_array_decays_to_ptr (target : TargetAbi) (isVariadic : Bool) (st : AbiState)
+    (sz align : Nat) :
+    match (classifyArg target .externC isVariadic st (.arrayAgg sz align)).1 with
+    | .byPtrInReg _ | .byPtrInAapcsReg _ | .byPtrOnStack _ => True
+    | _ => False := by
+  cases target with
+  | sysvAmd64 =>
+    by_cases h : st.nextInt < 6 <;> simp [classifyArg, h]
+  | win64Msvc =>
+    by_cases h : st.nextSlot < 4 <;> simp [classifyArg, h]
+  | aapcs64 =>
+    by_cases h : st.nextInt < 8 <;> simp [classifyArg, h]
+
+/-- Concrete AAPCS64 witness: `mk24(a, b, c) -> WideTriple` returns via `x8` with NO shift
+on `x0, x1, x2`, and a 4-float HFA (`Vec4f = {f32; 4}`) passes/returns in `v0..v3`. -/
+theorem witness_aapcs64_hfa4_and_sret_x8 :
+    let mk24 := classifyCall .aapcs64 .externC false tyWideTriple
+      [.intScalar 8, .intScalar 8, .intScalar 8]
+    let hfa4 : TypeLayout := .hfaAgg 4 4
+    let hfaCall := classifyCall .aapcs64 .externC false hfa4 [hfa4]
+    mk24.ret = .retAapcsSret .x8 ∧
+    mk24.args = [.inAapcsReg (.x .x0), .inAapcsReg (.x .x1), .inAapcsReg (.x .x2)] ∧
+    hfaCall.ret = .retAapcsRegs [.v .v0, .v .v1, .v .v2, .v .v3] ∧
+    hfaCall.args = [.inAapcsRegs [.v .v0, .v .v1, .v .v2, .v .v3]] := by
+  decide
+
+/-- Concrete AAPCS64 witness: 9 integer args use `x0..x7` then spill arg 8 to stack offset `0`;
+9 float args use `v0..v7` then spill arg 8 to stack offset `8`; HFA of 5 `f32` (>4) degrades to
+composite pointer passing. -/
+theorem witness_aapcs64_8_gpr_8_vec_and_spill :
+    let ints := List.replicate 9 (.intScalar 8)
+    let callInt := classifyCall .aapcs64 .externC false (.intScalar 8) ints
+    let floats := List.replicate 9 (.floatScalar 8)
+    let callFlt := classifyCall .aapcs64 .externC false (.floatScalar 8) floats
+    let hfa5 := classifyCall .aapcs64 .externC false (.intScalar 8) [.hfaAgg 4 5]
+    callInt.args.getLast? = some (.byValStack 0 8) ∧
+    callFlt.args.getLast? = some (.byValStack 0 8) ∧
+    hfa5.args = [.byPtrInAapcsReg .x0] ∧
+    callInt.shadowSpaceBytes = 0 ∧
+    callInt.win64NeedsUnwindInfo = false := by
+  decide
+
+/-- Concrete witness: `[T; N]` (`arrayAgg 8 4` and `arrayAgg 24 8`) decays to pointer across
+`extern "C"` on SysV AMD64, Win64/MSVC, and AAPCS64. -/
+theorem witness_externC_array_decay_all_targets :
+    (classifyCall .sysvAmd64 .externC false (.intScalar 8) [.arrayAgg 8 4, .arrayAgg 24 8]).args =
+      [.byPtrInReg .rdi, .byPtrInReg .rsi] ∧
+    (classifyCall .win64Msvc .externC false (.intScalar 8) [.arrayAgg 8 4, .arrayAgg 24 8]).args =
+      [.byPtrInReg .rcx, .byPtrInReg .rdx] ∧
+    (classifyCall .aapcs64 .externC false (.intScalar 8) [.arrayAgg 8 4, .arrayAgg 24 8]).args =
+      [.byPtrInAapcsReg .x0, .byPtrInAapcsReg .x1] := by
+  decide
+
+/-- Concrete witness: `void` and zero-sized struct parameters are erased without shifting
+subsequent register indices on SysV AMD64 and AAPCS64. -/
+theorem witness_void_and_zst_erased :
+    (classifyCall .sysvAmd64 .externC false .voidTy
+      [.voidTy, .structAgg 0 1 .integer .integer, .intScalar 8]).args =
+      [.erased, .erased, .inReg (.gpr .rdi)] ∧
+    (classifyCall .aapcs64 .externC false .voidTy
+      [.voidTy, .structAgg 0 1 .integer .integer, .intScalar 8]).args =
+      [.erased, .erased, .inAapcsReg (.x .x0)] ∧
+    (classifyCall .win64Msvc .externC false .voidTy
+      [.voidTy, .intScalar 8]).args =
+      [.erased, .inReg (.gpr .rcx)] := by
   decide
 
 end FermixFormal.AbiClassifier
