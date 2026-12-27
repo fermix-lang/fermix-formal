@@ -8,6 +8,7 @@ import FermixFormal.FCoreV2
 import FermixFormal.FCoreV2Lowering
 import FermixFormal.C23Refinement
 import FermixFormal.FCoreV2C23Bridge
+import FermixFormal.FCoreV2TrappingAndShortCircuit
 
 /-!
 # `FermixFormal.VerifiedPipeline` — Connected End-to-End Pipeline & Semantic Upgrades
@@ -51,6 +52,7 @@ open FermixFormal.FCoreV2
 open FermixFormal.FCoreV2Lowering
 open FermixFormal.C23Refinement
 open FermixFormal.FCoreV2C23Bridge
+open FermixFormal.FCoreV2TrappingAndShortCircuit
 
 /-! ## Part A: Real Connected End-to-End F-Core v2 → Target → C23 Pipeline -/
 
@@ -266,6 +268,57 @@ theorem pipeline_unaligned_raw_deref_ub_witness :
     (!flags.unalignedOk) = true ∧
     evalC23MemcpyFixed [1, 2, 3, 4] 0 [0, 0, 0, 0] 0 4 3
       (!flags.unalignedOk) true flags.overlapSafe = .ub := by
+  decide
+
+/-- **P0-1 (`#146`): Full Arithmetic (`/` `%` `<<` `>>`) End-to-End Pipeline Soundness**:
+Extends `fcore_v2_pipeline_e2e_sound` to `C23FullExpr`, threading the exact same
+`-fwrapv`-certified `PipelineUnit`: whenever the guarded reference evaluator returns `some v`,
+both `-std=c23` and `-fwrapv` are present in the witness flags, wrapped C23 evaluation under
+`-fwrapv` returns `.ok v` with zero `.ub`, and the threaded target statement executes with
+exact payload and stack restoration. -/
+theorem stmt_fcore_v2_pipeline_full_arith_e2e_sound
+    (u : PipelineUnit) (fe : C23FullExpr) (v : Word) :
+    UnitWellWired u →
+    evalExprC23FullGuarded u.st.env fe = some v →
+    ("-std=c23" ∈ u.c23Witness.compilerFlags) ∧
+  ("-fwrapv" ∈ u.c23Witness.compilerFlags) ∧
+  evalExprC23Full true true u.st.env fe = .ok v ∧
+  evalExprC23Full true true u.st.env fe ≠ .ub ∧
+  (∃ ts', evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
+    ts'.lastBytes = u.payload ∧ ts'.evalStack = u.stk) := by
+  intro hw hg
+  have hE2E := fcore_v2_pipeline_e2e_sound u hw 0#64
+  have hRef := evalExprC23Full_wrapv_guarded_refines u.st.env fe v hg
+  refine ⟨hE2E.2.2.2.2.1, hE2E.2.2.2.2.2.1, hRef.2.2, ?_, hE2E.1⟩
+  rw [hRef.2.2]
+  simp
+
+/-- **Positive Witness for P0-1**: a concrete well-wired `PipelineUnit` with constant arithmetic
+expression satisfies both hypotheses of `stmt_fcore_v2_pipeline_full_arith_e2e_sound`. -/
+theorem stmt_fcore_v2_pipeline_full_arith_e2e_positive_witness :
+    ∃ (u : PipelineUnit) (fe : C23FullExpr) (v : Word),
+      UnitWellWired u ∧
+      evalExprC23FullGuarded u.st.env fe = some v ∧
+      ("-std=c23" ∈ u.c23Witness.compilerFlags) ∧
+      ("-fwrapv" ∈ u.c23Witness.compilerFlags) ∧
+      evalExprC23Full true true u.st.env fe = .ok v ∧
+      evalExprC23Full true true u.st.env fe ≠ .ub ∧
+      (∃ ts', evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
+        ts'.lastBytes = u.payload ∧ ts'.evalStack = u.stk) := by
+  obtain ⟨u, hu⟩ := pipeline_well_wired_concrete_witness
+  refine ⟨u, .const 0x2A#64, 0x2A#64, hu, rfl, ?_⟩
+  exact stmt_fcore_v2_pipeline_full_arith_e2e_sound u (.const 0x2A#64) 0x2A#64 hu rfl
+
+/-- **Negative Counterexample for P0-1 (Unguarded `INT64_MIN / -1`)**: dropping the
+division-overflow guard makes `evalExprC23FullGuarded` fail closed (`none`), raw C23 evaluation
+hit `.ub`, while wrapped evaluation remains `.ok INT64_MIN`. -/
+theorem stmt_fcore_v2_pipeline_full_arith_unguarded_div_ub_witness :
+    let env : ExprEnv := fun _ => 0#64
+    let fe : C23FullExpr :=
+      .trapBinop .sdiv (.const 0x8000000000000000#64) (.const 0xFFFFFFFFFFFFFFFF#64)
+    evalExprC23FullGuarded env fe = none ∧
+    evalExprC23Full true false env fe = .ub ∧
+    evalExprC23Full true true env fe = .ok 0x8000000000000000#64 := by
   decide
 
 /-! ## Part B: Non-Tautological Operational-Semantics Upgrades (`fermix-formal#139`) -/
