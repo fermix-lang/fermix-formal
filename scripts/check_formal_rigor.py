@@ -26,11 +26,11 @@ BANNED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sorry", re.compile(r"\bsorry\b")),
     ("admit", re.compile(r"\badmit\b")),
     ("native_decide", re.compile(r"\bnative_decide\b")),
-    ("unsafe", re.compile(r"(?:^|\s)unsafe\s+(?:def|theorem|partial|abbrev|inductive|structure)\b", re.M)),
+    ("unsafe", re.compile(r"(?:^|\s)unsafe\s+(?:def|theorem|partial|abbrev|inductive|structure)\b", re.MULTILINE)),
     ("implemented_by", re.compile(r"@\[[^\]]*\bimplemented_by\b")),
     ("extern", re.compile(r"@\[[^\]]*\bextern\b")),
     ("partial_def", re.compile(r"\bpartial\s+def\b")),
-    ("custom_axiom", re.compile(r"^\s*axiom\s+", re.M)),
+    ("custom_axiom", re.compile(r"^\s*axiom\s+", re.MULTILINE)),
 )
 
 # Headline modules required to carry paired positive witnesses and destructive negative examples.
@@ -38,15 +38,15 @@ RIGOR_REQUIRED_MODULES: tuple[str, ...] = (
     "VerifiedPipeline.lean",
 )
 
-POSITIVE_WITNESS_RE = re.compile(r"(?:^|\s)(?:theorem\s+\w*(?:witness|positive|concrete)\w*|example\b)", re.I | re.M)
+POSITIVE_WITNESS_RE = re.compile(r"(?:^|\s)(?:theorem\s+\w*(?:witness|positive|concrete)\w*|example\b)", re.IGNORECASE | re.MULTILINE)
 NEGATIVE_WITNESS_RE = re.compile(
     r"^\s*theorem\s+\w*(?:missing|invalid|reject|fail|unsound|clobber|loses|leaks|interferes|counterexample|bad|buggy|ub_witness)\w*",
-    re.I | re.M,
+    re.IGNORECASE | re.MULTILINE,
 )
-PUBLIC_THM_RE = re.compile(r"^theorem\s+([A-Za-z0-9_'.]+)", re.M)
+PUBLIC_THM_RE = re.compile(r"^theorem\s+([A-Za-z0-9_'.]+)", re.MULTILINE)
 TOP_BREAK_RE = re.compile(
     r"^(?:private\s+|protected\s+)?(?:theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|namespace|end|example)\b",
-    re.M,
+    re.MULTILINE,
 )
 
 
