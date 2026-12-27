@@ -36,12 +36,29 @@ AXIOM_LINE = re.compile(
 )
 
 
+AXIOM_DECL_RE = re.compile(
+    r"^[ \t]*(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|unsafe|scoped|local)\s+)*axiom\b",
+    re.MULTILINE,
+)
+_CHAR_LITERAL_RE = re.compile(
+    r"'(?:"
+    r"\\(?:['\"\\nrt0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]+\}|U[0-9A-Fa-f]{8})"
+    r"|[^'\\\n]"
+    r")'"
+)
+
+
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_?!'»"
+
+
 def strip_comments(src: str) -> str:
     """Strip Lean 4 `--` line comments and nested `/- ... -/` block comments.
 
-    Handles string literals (including escapes) so comment markers inside
-    strings do not open/close comments, and preserves newlines inside removed
-    block comments so callers reporting line numbers stay accurate.
+    Handles double-quoted strings (including escapes), raw strings
+    (`r#*"..."#*`), and `Char` literals so comment/quote markers inside them
+    do not corrupt comment or string state, while preserving identifier primes
+    (`x'`, `foo'`) and all newline characters for accurate line numbers.
     """
     out: list[str] = []
     i = 0
@@ -69,6 +86,29 @@ def strip_comments(src: str) -> str:
             depth = 1
             i += 2
             continue
+        if src[i] == "r" and (i == 0 or not _is_ident_char(src[i - 1])):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            hashes = j - (i + 1)
+            if hashes >= 1 and j < n and src[j] == '"':
+                closing = '"' + "#" * hashes
+                out.append('""')
+                k = j + 1
+                end = src.find(closing, k)
+                if end < 0:
+                    out.extend("\n" for ch in src[k:] if ch == "\n")
+                    i = n
+                else:
+                    out.extend("\n" for ch in src[k:end] if ch == "\n")
+                    i = end + len(closing)
+                continue
+        if src[i] == "'" and (i == 0 or not _is_ident_char(src[i - 1])):
+            m = _CHAR_LITERAL_RE.match(src, i)
+            if m is not None:
+                out.append("''")
+                i = m.end()
+                continue
         if src[i] == '"':
             out.append('""')
             i += 1
@@ -125,7 +165,7 @@ def verify_file(path: Path) -> int:
             print(f"ERROR: forbidden `{kw}` in {path}", file=sys.stderr)
             return 1
 
-    if re.search(r"^\s*(?:private\s+|protected\s+|noncomputable\s+)*axiom\b", code, re.MULTILINE):
+    if AXIOM_DECL_RE.search(code):
         print(f"ERROR: custom `axiom` declaration forbidden in {path}", file=sys.stderr)
         return 1
 
