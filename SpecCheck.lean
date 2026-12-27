@@ -214,6 +214,32 @@ example {P : IntrinsicProgram} (hwf : IntrinsicProgWellFormed P)
 example : (ExprOp.memIntrinsic .intToPtr).requiredCaps = [.mem] := rfl
 example : (ExprOp.safeCastIntToInt).forgesRawPtrOrMMIO = false := rfl
 
+example (P : IndirectProgram) (f g : FnId) (c : Cap) :
+    IndirectCapsWellFormed P →
+    IndirectReach P f g →
+    c ∈ (P g).rawEffects →
+    c ∈ (P f).caps :=
+  @FermixFormal.Capabilities.stmt_cap_confinement_indirect_call_sound P f g c
+
+example :
+    ∃ (P : IndirectProgram) (f g : FnId) (c : Cap),
+      IndirectCapsWellFormed P ∧
+      IndirectReach P f g ∧
+      c ∈ (P g).rawEffects ∧
+      c ∈ (P f).caps :=
+  FermixFormal.Capabilities.stmt_cap_confinement_indirect_call_positive_witness
+
+example :
+    ∃ (P : IndirectProgram) (f g : FnId) (c : Cap),
+      (∀ f : FnId,
+        (∀ c ∈ (P f).rawEffects, c ∈ (P f).caps) ∧
+        (∀ g ∈ (P f).directCallees, ∀ c ∈ (P g).caps, c ∈ (P f).caps)) ∧
+      ¬ IndirectCapsWellFormed P ∧
+      IndirectReach P f g ∧
+      c ∈ (P g).rawEffects ∧
+      c ∉ (P f).caps :=
+  FermixFormal.Capabilities.stmt_cap_confinement_indirect_call_unchecked_target_witness
+
 end SpecCheck.Capabilities
 
 /-! ## `FermixFormal.Projection` -/
