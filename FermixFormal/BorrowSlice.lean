@@ -1123,4 +1123,100 @@ theorem dynSubslice_neg_hi_u64_wrap_trap_witness :
     lowerDynSubslice ⟨0x1000, 8#64⟩ (.fromStart (-1#64)) = .trap 1 := by
   decide
 
+/-! ## 9. Byte-Buffer Checked Write Operational Semantics & Non-Mutation Soundness -/
+
+/-- Functional single-byte update on a backing byte buffer `Nat → UInt8`. -/
+def writeByteAt (buf : Nat → UInt8) (idx : Nat) (val : UInt8) : Nat → UInt8 :=
+  fun i => if i = idx then val else buf i
+
+/-- Operational checked write step through an `AccessKind`:
+succeeds and updates byte `idx` to `val` iff `ak.canMutate = true`; otherwise fails with `none`. -/
+def execSliceWrite (ak : AccessKind) (buf : Nat → UInt8) (idx : Nat) (val : UInt8) :
+    Option (Nat → UInt8) :=
+  if ak.canMutate then some (writeByteAt buf idx val) else none
+
+/-- Single-step state transition driven by `execSliceWrite`: failed writes leave the buffer intact. -/
+def execSliceWriteStep (ak : AccessKind) (buf : Nat → UInt8) (op : Nat × UInt8) :
+    Nat → UInt8 :=
+  match execSliceWrite ak buf op.1 op.2 with
+  | some buf' => buf'
+  | none => buf
+
+/-- Execute a finite trace of checked byte writes through `ak`. -/
+def execSliceWriteTrace (ak : AccessKind) (buf : Nat → UInt8) :
+    List (Nat × UInt8) → Nat → UInt8
+  | [] => buf
+  | op :: rest => execSliceWriteTrace ak (execSliceWriteStep ak buf op) rest
+
+/-- **General Read-Only Byte-Preservation Soundness**:
+For ANY `AccessKind` with `ak.canMutate = false` (covering `.param .byVal`,
+`.param .inBorrow`, and `.slice .readSlice`) and ANY trace of checked write operations
+`ops : List (Nat × UInt8)`:
+1. every single checked write fails (`none`), and
+2. executing the entire trace preserves EVERY byte of the backing buffer identically. -/
+theorem readonly_access_preserves_every_byte
+    (ak : AccessKind) (buf : Nat → UInt8) (ops : List (Nat × UInt8))
+    (hro : ak.canMutate = false) :
+    (∀ idx val, execSliceWrite ak buf idx val = none) ∧
+    (∀ i, execSliceWriteTrace ak buf ops i = buf i) := by
+  refine ⟨fun idx val => by simp [execSliceWrite, hro], ?_⟩
+  induction ops generalizing buf with
+  | nil => intro i; rfl
+  | cons op rest ih =>
+      intro i
+      simp only [execSliceWriteTrace, execSliceWriteStep, execSliceWrite, hro,
+        Bool.false_eq_true, ↓reduceIte]
+      exact ih buf i
+
+/-- **In-Borrow, Read-Slice, and By-Val Trace Non-Mutation Corollary**:
+Executing ANY finite sequence of checked writes through `AccessKind.param .inBorrow`,
+`AccessKind.slice .readSlice`, or `AccessKind.param .byVal` strictly preserves the entire
+backing buffer byte-for-byte. -/
+theorem inBorrow_and_readSlice_trace_non_mutating
+    (buf : Nat → UInt8) (ops : List (Nat × UInt8)) :
+    (∀ i, execSliceWriteTrace (.param .inBorrow) buf ops i = buf i) ∧
+    (∀ i, execSliceWriteTrace (.slice .readSlice) buf ops i = buf i) ∧
+    (∀ i, execSliceWriteTrace (.param .byVal) buf ops i = buf i) :=
+  ⟨(readonly_access_preserves_every_byte (.param .inBorrow) buf ops rfl).2,
+   (readonly_access_preserves_every_byte (.slice .readSlice) buf ops rfl).2,
+   (readonly_access_preserves_every_byte (.param .byVal) buf ops rfl).2⟩
+
+/-- **Positive Satisfiability Witness**:
+Writing through `.slice .mutSlice` succeeds, updates the target byte (`0 → 0xA5`),
+and leaves every other byte unchanged. -/
+theorem mut_slice_write_updates_byte_witness :
+    let buf0 : Nat → UInt8 := fun _ => 0
+    ∃ buf', execSliceWrite (.slice .mutSlice) buf0 3 0xA5 = some buf' ∧
+      buf' 3 = 0xA5 ∧
+      buf' 3 ≠ buf0 3 ∧
+      ∀ i, i ≠ 3 → buf' i = buf0 i := by
+  dsimp only
+  refine ⟨writeByteAt (fun _ => 0) 3 0xA5, rfl, ?_, ?_, ?_⟩
+  · simp [writeByteAt]
+  · simp [writeByteAt]
+  · intro i hne
+    simp [writeByteAt, hne]
+
+/-- Unchecked byte write bypassing `AccessKind.canMutate` (used strictly to witness
+why the `canMutate` gate is essential). -/
+def execSliceWriteUnchecked (_ak : AccessKind) (buf : Nat → UInt8) (idx : Nat) (val : UInt8) :
+    Nat → UInt8 :=
+  writeByteAt buf idx val
+
+/-- **Destructive Negative Counterexample**:
+Bypassing `canMutate` allows a write through `.param .inBorrow` to silently clobber
+byte `2` (`0x11 → 0xFF`), whereas the checked operational step rejects it and preserves
+byte `2` as `0x11`. -/
+theorem unchecked_inborrow_write_clobbers_byte_witness :
+    let buf0 : Nat → UInt8 := fun _ => 0x11
+    execSliceWrite (.param .inBorrow) buf0 2 0xFF = none ∧
+    execSliceWriteTrace (.param .inBorrow) buf0 [(2, 0xFF)] 2 = 0x11 ∧
+    execSliceWriteUnchecked (.param .inBorrow) buf0 2 0xFF 2 = 0xFF ∧
+    execSliceWriteUnchecked (.param .inBorrow) buf0 2 0xFF 2 ≠ buf0 2 := by
+  refine ⟨rfl, ?_, ?_, ?_⟩
+  · exact (readonly_access_preserves_every_byte (.param .inBorrow) (fun _ => 0x11)
+      [(2, 0xFF)] rfl).2 2
+  · simp [execSliceWriteUnchecked, writeByteAt]
+  · simp [execSliceWriteUnchecked, writeByteAt]
+
 end FermixFormal.BorrowSlice

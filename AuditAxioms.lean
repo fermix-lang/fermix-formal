@@ -1383,3 +1383,23 @@ rejecting `sorryAx` and any axiom outside the Lean standard triple.
 #print axioms FermixFormal.VerifiedPipeline.mvs_overlapping_write_interferes_witness
 #print axioms FermixFormal.VerifiedPipeline.projection_trace_deref_live
 #print axioms FermixFormal.VerifiedPipeline.projection_drop_while_active_fails_witness
+
+-- FermixFormal.Closures (operational effect-scope soundness & unscoped leak witness)
+#print axioms FermixFormal.Closures.checkEffectScope_sound
+#print axioms FermixFormal.Closures.closure_effect_sound_under_enclosing
+#print axioms FermixFormal.Closures.eff_sound_positive_witness
+#print axioms FermixFormal.Closures.buggy_unscoped_closure_leaks_err_witness
+
+-- FermixFormal.Atomics (multi-step SMP store-buffer Release/Acquire soundness)
+#print axioms FermixFormal.Atomics.SmpBusState.init_writerConsistent
+#print axioms FermixFormal.Atomics.SmpBusState.writePayload_preserves_consistent
+#print axioms FermixFormal.Atomics.SmpBusState.writePayloads_preserves_consistent
+#print axioms FermixFormal.Atomics.release_acquire_publishes_all_payloads
+#print axioms FermixFormal.Atomics.ra_multi_payload_sync_witness
+#print axioms FermixFormal.Atomics.relaxed_flag_loses_payload_witness
+
+-- FermixFormal.BorrowSlice (byte-level readonly non-mutation soundness)
+#print axioms FermixFormal.BorrowSlice.readonly_access_preserves_every_byte
+#print axioms FermixFormal.BorrowSlice.inBorrow_and_readSlice_trace_non_mutating
+#print axioms FermixFormal.BorrowSlice.mut_slice_write_updates_byte_witness
+#print axioms FermixFormal.BorrowSlice.unchecked_inborrow_write_clobbers_byte_witness
