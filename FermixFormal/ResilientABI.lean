@@ -32,8 +32,8 @@ B4, B8, B10, B16–B26):
 
 namespace FermixFormal.ResilientABI
 
-/-- Little-endian 32-bit magic `"FMX1"` (`'F'=0x46, 'M'=0x4D, 'X'=0x58, '1'=0x31`). -/
-def FMX1_MAGIC : BitVec 32 := 0x31584D46#32
+/-- Canonical 32-bit magic `"FMX1"` (`0x464D5831`, unified across VWT, PWT, and `.fmxi`). -/
+def FMX1_MAGIC : BitVec 32 := 0x464D5831#32
 
 /-- `"FMX1"` Value Witness Table descriptor for a `resilient struct`. -/
 structure VWT where
@@ -174,8 +174,23 @@ theorem vwt_reorder_and_add_field_safe :
 /-- Canonical ABI v1.0 VWT magic constant `0x464D5831` (`"FMX1"`). -/
 def VWT_V1_MAGIC : Nat := 0x464D5831
 
-/-- Minimum byte size of a valid Fermix ABI v1.0 `VwtHeader`. -/
-def minVwtSize : Nat := 48
+/-- Canonical ABI major version (`1` for ABI 1.x). -/
+def ABI_V1_MAJOR : Nat := 1
+
+/-- Exact byte size of `FmxAbiHeader` (`4 + 2 + 2 + 4 + 4 = 16` bytes, align 4, zero implicit padding). -/
+def ABI_HEADER_BYTES : Nat := 16
+
+/-- Exact minimum byte size of `fermix_vwt_t` on LP64/LLP64 (`ptrSize = 8`): `80 + 6*8 + 16 = 144` bytes. -/
+def minVwtSizeLP64 : Nat := 144
+
+/-- Exact minimum byte size of `fermix_vwt_t` on ILP32 (`ptrSize = 4`): `80 + 6*4 + 16 = 120` bytes. -/
+def minVwtSizeILP32 : Nat := 120
+
+/-- Exact minimum byte size of `fermix_vwt_t` parameterized by pointer width (`8` → 144B, `4` → 120B). -/
+def minVwtSizeFor (ptrSize : Nat) : Nat := 96 + 6 * ptrSize
+
+/-- Canonical LP64 minimum byte size of a valid Fermix ABI v1.0 `fermix_vwt_t`. -/
+def minVwtSize : Nat := minVwtSizeLP64
 
 /-- Low-16-bit COMPAT flag indicating trivial bitwise copyability and no-op drop. -/
 def FERMIX_VWT_FLAG_TRIVIAL : Nat := 1
@@ -186,16 +201,64 @@ def compatFlags (flags : Nat) : Nat := flags % 65536
 /-- Extract the high 16-bit `INCOMPAT` flag half (any non-zero bit requires consumer rejection). -/
 def incompatFlags (flags : Nat) : Nat := flags / 65536
 
-/-- Fermix ABI v1.0 (`v1.0.0-beta.2` / `fermix#138` Phase 0) Value Witness Table header descriptor.
-Explicitly names the 4 bytes between `flags` (offset 8..12) and `size` (offset 16..24) as
-`abi_minor : uint16_t` (offset 12..14) and `proof_alg : uint16_t` (offset 14..16), eliminating
-implicit padding, and tracks the zero-initialized `reserved[2]` words (`reserved0`, `reserved1`). -/
-structure VwtHeader where
-  magic : Nat
-  vwt_size : Nat
-  flags : Nat
+/-- Canonical 16-byte `FmxAbiHeader` prefix shared by `fermix_vwt_t` and `FmxPwtHeader`
+(offset 0, align 4, zero implicit padding):
+- offset `0..4`: `abi_magic : u32 = 0x464D5831` (`"FMX1"`)
+- offset `4..6`: `abi_major : u16 = 1`
+- offset `6..8`: `abi_minor : u16 = 0`
+- offset `8..12`: `struct_bytes : u32` (validated with `>= minBytes`)
+- offset `12..16`: `flags : u32` (immutable post-release; high 16 bits are `INCOMPAT`) -/
+structure FmxAbiHeader where
+  abi_magic : Nat := VWT_V1_MAGIC
+  abi_major : Nat := ABI_V1_MAJOR
   abi_minor : Nat := 0
+  struct_bytes : Nat
+  flags : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- Compatibility validation predicate for `FmxAbiHeader` against `minBytes`:
+exact `"FMX1"` magic, major version `1`, 16-bit `abi_minor`, `struct_bytes ≥ minBytes`,
+and zero `INCOMPAT` flag bits. -/
+def abiHeaderValid (minBytes : Nat) (h : FmxAbiHeader) : Bool :=
+  (h.abi_magic == VWT_V1_MAGIC) &&
+  (h.abi_major == ABI_V1_MAJOR) &&
+  (h.abi_minor < 65536) &&
+  (h.struct_bytes >= minBytes) &&
+  (incompatFlags h.flags == 0)
+
+/-- Theorem (`abi_header_zero_padding_layout`): every field of the 16-byte `FmxAbiHeader`
+sits at its exact natural alignment boundary with zero implicit internal or tail padding. -/
+theorem abi_header_zero_padding_layout :
+    let offMagic := 0
+    let offMajor := offMagic + 4
+    let offMinor := offMajor + 2
+    let offStructBytes := offMinor + 2
+    let offFlags := offStructBytes + 4
+    let totalBytes := offFlags + 4
+    offMagic = 0 ∧ offMagic % 4 = 0 ∧
+    offMajor = 4 ∧ offMajor % 2 = 0 ∧
+    offMinor = 6 ∧ offMinor % 2 = 0 ∧
+    offStructBytes = 8 ∧ offStructBytes % 4 = 0 ∧
+    offFlags = 12 ∧ offFlags % 4 = 0 ∧
+    totalBytes = ABI_HEADER_BYTES ∧
+    totalBytes = 16 ∧
+    totalBytes % 4 = 0 ∧
+    totalBytes % 8 = 0 := by
+  decide
+
+/-- Fermix ABI 1.0 pre-freeze `fermix_vwt_t` Value Witness Table header descriptor (align 8,
+zero implicit padding on both LP64 = 144B and ILP32 = 120B):
+- `header : FmxAbiHeader` (`0..16`)
+- `proof_alg : u16` (`16..18`), `pad0 : u16 = 0` (`18..20`), `pad1 : u32 = 0` (`20..24`)
+- `size : u64` (`24..32`), `align : u64` (`32..40`), `stride : u64` (`40..48`)
+- `proof_hash[32]` (`48..80`)
+- 6 lifecycle fn ptrs (`80..80 + 6 * ptrSize`)
+- `reserved[2] : u64[2]` (LP64: `128..144`, total 144B; ILP32: `104..120`, total 120B) -/
+structure VwtHeader where
+  header : FmxAbiHeader
   proof_alg : Nat := 0
+  pad0 : Nat := 0
+  pad1 : Nat := 0
   size : Nat
   align : Nat
   stride : Nat
@@ -204,33 +267,49 @@ structure VwtHeader where
   reserved1 : Nat := 0
   deriving DecidableEq, Repr
 
-/-- Compatibility predicate checked by an ABI v1.0 consumer before loading a `VwtHeader`:
-`magic` matches `0x464D5831`, `vwt_size ≥ minVwtSize`, and `incompatFlags = 0`. -/
-def vwtCompatible (hdr : VwtHeader) : Bool :=
-  (hdr.magic == VWT_V1_MAGIC) &&
-  (hdr.vwt_size >= minVwtSize) &&
-  (incompatFlags hdr.flags == 0)
+/-- Compatibility predicate checked by an ABI 1.0 consumer for pointer width `ptrSize`
+before loading a `VwtHeader`: `header.abi_magic = 0x464D5831`, `header.abi_major = 1`,
+`header.abi_minor < 65536`, `header.struct_bytes ≥ minVwtSizeFor ptrSize`, and `incompatFlags = 0`. -/
+def vwtCompatibleFor (ptrSize : Nat) (hdr : VwtHeader) : Bool :=
+  abiHeaderValid (minVwtSizeFor ptrSize) hdr.header
 
-/-- Theorem (`vwt_compat_load_safe`): an ABI v1.0 consumer safely loads a `VwtHeader`
-if and only if `magic = 0x464D5831`, `vwt_size ≥ minVwtSize`, and `incompatFlags = 0`. -/
+/-- Canonical LP64 compatibility predicate (`minVwtSize = 144`). -/
+def vwtCompatible (hdr : VwtHeader) : Bool :=
+  vwtCompatibleFor 8 hdr
+
+/-- Theorem (`vwt_compat_load_safe_for`): exact specification of `vwtCompatibleFor`. -/
+theorem vwt_compat_load_safe_for (ptrSize : Nat) (hdr : VwtHeader) :
+    vwtCompatibleFor ptrSize hdr = true ↔
+      hdr.header.abi_magic = VWT_V1_MAGIC ∧
+      hdr.header.abi_major = ABI_V1_MAJOR ∧
+      hdr.header.abi_minor < 65536 ∧
+      hdr.header.struct_bytes ≥ minVwtSizeFor ptrSize ∧
+      incompatFlags hdr.header.flags = 0 := by
+  simp [vwtCompatibleFor, abiHeaderValid, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+/-- Theorem (`vwt_compat_load_safe`): an ABI 1.0 LP64 consumer safely loads a `VwtHeader`
+if and only if `abi_magic = 0x464D5831`, `abi_major = 1`, `abi_minor < 65536`,
+`struct_bytes ≥ minVwtSize`, and `incompatFlags = 0`. -/
 theorem vwt_compat_load_safe (hdr : VwtHeader) :
     vwtCompatible hdr = true ↔
-      hdr.magic = VWT_V1_MAGIC ∧
-      hdr.vwt_size ≥ minVwtSize ∧
-      incompatFlags hdr.flags = 0 := by
-  simp [vwtCompatible, Bool.and_eq_true, decide_eq_true_eq]
-  omega
+      hdr.header.abi_magic = VWT_V1_MAGIC ∧
+      hdr.header.abi_major = ABI_V1_MAJOR ∧
+      hdr.header.abi_minor < 65536 ∧
+      hdr.header.struct_bytes ≥ minVwtSize ∧
+      incompatFlags hdr.header.flags = 0 :=
+  vwt_compat_load_safe_for 8 hdr
 
 /-- Theorem (`vwt_incompat_flag_rejected`): any non-zero high-16-bit `INCOMPAT` flag
 deterministically rejects the `VwtHeader`. -/
 theorem vwt_incompat_flag_rejected (hdr : VwtHeader)
-    (hIncompat : incompatFlags hdr.flags ≠ 0) :
+    (hIncompat : incompatFlags hdr.header.flags ≠ 0) :
     vwtCompatible hdr = false := by
-  simp [vwtCompatible, hIncompat]
+  simp [vwtCompatible, vwtCompatibleFor, abiHeaderValid, hIncompat]
 
 /-- Corollary: any `flags ≥ 65536` sets at least one high-16-bit `INCOMPAT` bit and is rejected. -/
 theorem vwt_incompat_high_bit_rejected (hdr : VwtHeader)
-    (hHigh : 65536 ≤ hdr.flags) :
+    (hHigh : 65536 ≤ hdr.header.flags) :
     vwtCompatible hdr = false := by
   apply vwt_incompat_flag_rejected
   unfold incompatFlags
@@ -276,7 +355,7 @@ theorem alignUp_dvd (size align : Nat) (hpos : 0 < align) :
 
 /-- Predicate testing whether `FERMIX_VWT_FLAG_TRIVIAL` is set in the low-16-bit `COMPAT` half. -/
 def hasTrivialFlag (hdr : VwtHeader) : Bool :=
-  (compatFlags hdr.flags &&& FERMIX_VWT_FLAG_TRIVIAL) != 0
+  (compatFlags hdr.header.flags &&& FERMIX_VWT_FLAG_TRIVIAL) != 0
 
 /-- Observable outcome of a VWT copy-and-drop operation: resulting byte payload and
 number of `drop_fn` invocations executed. -/
@@ -633,60 +712,90 @@ def PROOF_ALG_BLAKE3 : Nat := 2
 def vwtProofAlgValid (alg : Nat) : Bool :=
   alg == PROOF_ALG_NONE || alg == PROOF_ALG_SHA256 || alg == PROOF_ALG_BLAKE3
 
-/-- Strict zero-initialization contract for `reserved[2]` (`fermix#138` Phase 0 V2):
-producers MUST zero both words; consumers MUST NOT read unless guarded by a feature flag. -/
+/-- Strict zero-initialization contract for explicit padding (`_pad0`, `_pad1`) and
+`reserved[2]` (`fermix#138` Phase 0 V2): producers MUST zero all padding and reserved words;
+consumers MUST NOT read `reserved[2]` unless guarded by a feature flag. -/
 def vwtReservedZero (hdr : VwtHeader) : Bool :=
-  (hdr.reserved0 == 0) && (hdr.reserved1 == 0)
+  (hdr.pad0 == 0) && (hdr.pad1 == 0) && (hdr.reserved0 == 0) && (hdr.reserved1 == 0)
 
-/-- Full `fermix#138` Phase 0 hardened `VwtHeader` validity check:
-base `vwtCompatible`, 16-bit `abi_minor`, valid `proof_alg`, and zeroed `reserved[2]`. -/
-def vwtPhase0Hardened (hdr : VwtHeader) : Bool :=
-  vwtCompatible hdr &&
-  (hdr.abi_minor < 65536) &&
+/-- Full ABI 1.0 pre-freeze hardened `VwtHeader` validity check parameterized by `ptrSize`:
+`FmxAbiHeader` validation (`struct_bytes ≥ minVwtSizeFor ptrSize`), valid `proof_alg`,
+zeroed `_pad0`/`_pad1`, and zeroed `reserved[2]`. -/
+def vwtPhase0HardenedFor (ptrSize : Nat) (hdr : VwtHeader) : Bool :=
+  vwtCompatibleFor ptrSize hdr &&
   vwtProofAlgValid hdr.proof_alg &&
   vwtReservedZero hdr
 
-/-- Theorem (`vwt_phase0_zero_padding_layout`): naming `abi_minor` (2B) and `proof_alg` (2B)
-between `flags` (offset 8..12) and `size` (offset 16..24) yields exact offset 16 with zero
-implicit alignment padding. -/
+/-- Canonical LP64 hardened `VwtHeader` validity check (`struct_bytes ≥ 144`). -/
+def vwtPhase0Hardened (hdr : VwtHeader) : Bool :=
+  vwtPhase0HardenedFor 8 hdr
+
+/-- Theorem (`vwt_phase0_zero_padding_layout`): full `fermix_vwt_t` layout with `FmxAbiHeader`
+(`0..16`), `proof_alg` (`16..18`), `_pad0` (`18..20`), `_pad1` (`20..24`), `size`/`align`/`stride`
+(`24..48`), `proof_hash[32]` (`48..80`), 6 lifecycle fn ptrs (`80..80+6*ptrSize`), and
+`reserved[2]` (`u64[2]`) has zero implicit padding on both LP64 (144B) and ILP32 (120B). -/
 theorem vwt_phase0_zero_padding_layout :
-    let magicBytes := 4
-    let vwtSizeBytes := 4
-    let flagsBytes := 4
-    let abiMinorBytes := 2
-    let proofAlgBytes := 2
-    magicBytes + vwtSizeBytes + flagsBytes + abiMinorBytes + proofAlgBytes = 16 ∧
-    (magicBytes + vwtSizeBytes + flagsBytes + abiMinorBytes + proofAlgBytes) % 8 = 0 := by
+    let offHeader := 0
+    let offProofAlg := offHeader + ABI_HEADER_BYTES
+    let offPad0 := offProofAlg + 2
+    let offPad1 := offPad0 + 2
+    let offSize := offPad1 + 4
+    let offAlign := offSize + 8
+    let offStride := offAlign + 8
+    let offHash := offStride + 8
+    let offFns := offHash + 32
+    let offReservedLP64 := offFns + 6 * 8
+    let totalLP64 := offReservedLP64 + 16
+    let offReservedILP32 := offFns + 6 * 4
+    let totalILP32 := offReservedILP32 + 16
+    offProofAlg = 16 ∧ offProofAlg % 2 = 0 ∧
+    offPad0 = 18 ∧ offPad0 % 2 = 0 ∧
+    offPad1 = 20 ∧ offPad1 % 4 = 0 ∧
+    offSize = 24 ∧ offSize % 8 = 0 ∧
+    offAlign = 32 ∧ offAlign % 8 = 0 ∧
+    offStride = 40 ∧ offStride % 8 = 0 ∧
+    offHash = 48 ∧ offFns = 80 ∧
+    offFns % 8 = 0 ∧ offFns % 4 = 0 ∧
+    offReservedLP64 = 128 ∧ offReservedLP64 % 8 = 0 ∧
+    totalLP64 = minVwtSizeLP64 ∧ totalLP64 = minVwtSizeFor 8 ∧ totalLP64 % 8 = 0 ∧
+    offReservedILP32 = 104 ∧ offReservedILP32 % 8 = 0 ∧
+    totalILP32 = minVwtSizeILP32 ∧ totalILP32 = minVwtSizeFor 4 ∧ totalILP32 % 8 = 0 := by
   decide
 
-/-- Theorem (`vwt_phase0_hardened_iff`): exact specification of `vwtPhase0Hardened`. -/
+/-- Theorem (`vwt_phase0_hardened_iff`): exact specification of `vwtPhase0Hardened` (LP64, 144B). -/
 theorem vwt_phase0_hardened_iff (hdr : VwtHeader) :
     vwtPhase0Hardened hdr = true ↔
-      hdr.magic = VWT_V1_MAGIC ∧
-      hdr.vwt_size ≥ minVwtSize ∧
-      incompatFlags hdr.flags = 0 ∧
-      hdr.abi_minor < 65536 ∧
+      hdr.header.abi_magic = VWT_V1_MAGIC ∧
+      hdr.header.abi_major = ABI_V1_MAJOR ∧
+      hdr.header.abi_minor < 65536 ∧
+      hdr.header.struct_bytes ≥ minVwtSize ∧
+      incompatFlags hdr.header.flags = 0 ∧
       (hdr.proof_alg = PROOF_ALG_NONE ∨
        hdr.proof_alg = PROOF_ALG_SHA256 ∨
        hdr.proof_alg = PROOF_ALG_BLAKE3) ∧
+      hdr.pad0 = 0 ∧
+      hdr.pad1 = 0 ∧
       hdr.reserved0 = 0 ∧
       hdr.reserved1 = 0 := by
-  simp only [vwtPhase0Hardened, vwtCompatible, vwtProofAlgValid, vwtReservedZero,
-    Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
-  omega
+  simp only [vwtPhase0Hardened, vwtPhase0HardenedFor, vwtCompatibleFor, abiHeaderValid,
+    vwtProofAlgValid, vwtReservedZero, minVwtSize, minVwtSizeLP64, minVwtSizeFor,
+    Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq,
+    and_assoc, or_assoc, ge_iff_le]
 
-/-- Theorem (`vwt_phase0_nonzero_reserved_rejected`): any non-zero `reserved[2]` word
-violates the Phase 0 V2 zero-init contract and is deterministically rejected. -/
+/-- Theorem (`vwt_phase0_nonzero_reserved_rejected`): any non-zero padding or `reserved[2]` word
+violates the pre-freeze zero-init contract and is deterministically rejected. -/
 theorem vwt_phase0_nonzero_reserved_rejected (hdr : VwtHeader)
-    (hNonZero : hdr.reserved0 ≠ 0 ∨ hdr.reserved1 ≠ 0) :
+    (hNonZero : hdr.pad0 ≠ 0 ∨ hdr.pad1 ≠ 0 ∨ hdr.reserved0 ≠ 0 ∨ hdr.reserved1 ≠ 0) :
     vwtPhase0Hardened hdr = false := by
   cases h : vwtPhase0Hardened hdr with
   | false => rfl
   | true =>
       have hspec := (vwt_phase0_hardened_iff hdr).mp h
-      rcases hNonZero with h0 | h1
-      · exact absurd hspec.2.2.2.2.2.1 h0
-      · exact absurd hspec.2.2.2.2.2.2 h1
+      rcases hNonZero with hp0 | hp1 | h0 | h1
+      · exact absurd hspec.2.2.2.2.2.2.1 hp0
+      · exact absurd hspec.2.2.2.2.2.2.2.1 hp1
+      · exact absurd hspec.2.2.2.2.2.2.2.2.1 h0
+      · exact absurd hspec.2.2.2.2.2.2.2.2.2 h1
 
 /-- Theorem (`vwt_phase0_invalid_proof_alg_rejected`): any unrecognized `proof_alg > 2`
 is deterministically rejected. -/

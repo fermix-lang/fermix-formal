@@ -7,8 +7,8 @@ project:
     A zero-external-dependency Lean 4 formalization of the memory-safety, concurrency-safety,
     static-contract, and verified-lowering soundness guarantees of the Fermix systems programming
     language (fermix v1.0.0-beta.1, ABI 1.0.0-beta.2 / "FMX1", SPEC.md, ADR-01 through ADR-13).
-    Spans 46 verified modules under `FermixFormal/` (1322 theorems — 1169 public, including 33 comparator
-    exports in `FermixFormal/Basic.lean` — 1091 `def` declarations, and 1139 `#print axioms` audit entries,
+    Spans 46 verified modules under `FermixFormal/` (1346 theorems — 1191 public, including 33 comparator
+    exports in `FermixFormal/Basic.lean` — 1115 `def` declarations, and 1161 `#print axioms` audit entries,
     zero `sorry`, zero custom axioms):
     structural `Send`/`Drop` classification; Mutable Value Semantics (MVS) Law of Exclusivity,
     flow-sensitive `sink` ownership with loop fixpoints, and deterministic LIFO `Drop`; two's-complement
@@ -108,8 +108,8 @@ related_formalizations: []
 status:
   scope: >-
     Formalized for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1") across 46 verified modules
-    (1322 theorems — 1169 public, including 33 comparator exports — 1091 `def` declarations,
-    1139 `#print axioms` audit entries): Core-Fermix structural
+    (1346 theorems — 1191 public, including 33 comparator exports — 1115 `def` declarations,
+    1161 `#print axioms` audit entries): Core-Fermix structural
     `Send` soundness, field-granular MVS Law of Exclusivity, flow-sensitive `sink` ownership with
     loop-invariant fixpoint, LIFO `Drop` zero-double-free soundness, `BitVec 64` (`-fwrapv`) bitwise
     mask narrowing (`&&&`, `|||`, `^^^`), complete wrap-guarded interval arithmetic
@@ -170,7 +170,7 @@ automation:
 fidelity:
   divergences: >-
     This formalization models Core-Fermix for fermix v1.0.0-beta.1 / ABI 1.0.0-beta.2 ("FMX1")
-    across 46 verified modules (1322 theorems — 1169 public — 1091 `def` declarations, 1139 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
+    across 46 verified modules (1346 theorems — 1191 public — 1115 `def` declarations, 1161 `#print axioms` audit entries; intraprocedural ownership, field-path exclusivity, 64-bit
     two's-complement intervals, transitive and multi-cap capabilities, `raw(Mem)` intrinsic
     confinement, 2-level lexical projections and closures, read-only `in`/`Slice` borrowing,
     exclusive thread-heap transfer, ADR-02 definition-site generics, `"FMX1"` VWT layout evolution,
@@ -369,7 +369,7 @@ alignment:
       lean: "FermixFormal.PwtMonotonicPrefix.pwt_header_zero_padding_layout"
       module: "FermixFormal.PwtMonotonicPrefix"
       status: "proved"
-      note: "Exact 40-byte FmxPwtHeader layout with zero implicit padding on both LP64 and ILP32."
+      note: "Exact 64-byte cache-line FmxPwtHeader layout (16B FmxAbiHeader + slot_count + _pad + 256-bit interface_hash[4] + reserved) with zero implicit padding on both LP64 and ILP32."
     - source: "fermix#138 Phase 1 P4 monotonic-prefix PWT dispatch & fallback soundness"
       lean: "FermixFormal.PwtMonotonicPrefix.pwt_dispatch_sound"
       module: "FermixFormal.PwtMonotonicPrefix"
@@ -389,7 +389,7 @@ alignment:
       lean: "FermixFormal.ResilientGenericStride.generic_buf_handle_layout_invariant"
       module: "FermixFormal.ResilientGenericStride"
       status: "proved"
-      note: "sizeof(FmxGenericBufHandle) = 3 * ptrSize (24 B on LP64) is invariant under ResilientT size/align growth."
+      note: "sizeof(FmxGenericBufHandle) = 24 B uniformly across LP64/LLP64/ILP32 (with explicit zeroed _pad on ILP32), view-only / caller-owned, and invariant under ResilientT size/align growth."
     - source: "fermix#167 F-Core v2 LAYOUT_OPAQUE_VWT hides internal offsets & preserves handle"
       lean: "FermixFormal.FCoreV2.resilient_layout_evolution_preserves_handle"
       module: "FermixFormal.FCoreV2"

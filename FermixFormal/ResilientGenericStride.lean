@@ -149,14 +149,58 @@ structure VwtLayout where
 def VwtLayoutValid (v : VwtLayout) : Prop :=
   0 < v.align ∧ v.stride = alignedStride v.size v.align
 
-/-- Byte size of the 3-word `FmxGenericBufHandle { void *ptr; uint64_t len; uint64_t cap; }`
-on a word-aligned target with word width `ptrSize` (`8` on LP64 → `24` bytes), independent of
-the erased element type's `VwtLayout`. -/
-def genericBufHandleBytes (ptrSize : Nat) (_vwt : VwtLayout) : Nat :=
-  3 * ptrSize
+/-- Uniform ABI 1.0 byte size of `FmxGenericBufHandle` across LP64, LLP64, and ILP32. -/
+def GENERIC_BUF_HANDLE_BYTES : Nat := 24
 
-/-- Theorem (`generic_buf_handle_lp64_zero_padding`): on LP64 (`ptrSize = 8`),
-`FmxGenericBufHandle` has offsets `0, 8, 16`, total size `24 = 3 * 8`, and zero implicit
+/-- Ownership contract of `FmxGenericBufHandle`: strictly caller-owned / view-only
+(no `alloc_vtable`; callee MUST NEVER free or realloc the backing buffer). -/
+inductive HandleOwnership where
+  | callerOwnedViewOnly
+  deriving DecidableEq, Repr
+
+/-- Canonical 24-byte `FmxGenericBufHandle` descriptor across all platforms (LP64/LLP64/ILP32):
+- On LP64/LLP64 (`ptrSize = 8`): `void *ptr` (`0..8`), `uint64_t len` (`8..16`), `uint64_t cap` (`16..24`).
+- On ILP32 (`ptrSize = 4`): `void *ptr` (`0..4`), explicit zeroed `uint32_t _pad` (`4..8`),
+  `uint64_t len` (`8..16`), `uint64_t cap` (`16..24`). -/
+structure FmxGenericBufHandle where
+  ptr : Nat
+  pad : Nat := 0
+  len : Nat
+  cap : Nat
+  ownership : HandleOwnership := .callerOwnedViewOnly
+  deriving DecidableEq, Repr
+
+/-- Validity check for `FmxGenericBufHandle`: `len ≤ cap`, explicit zeroed `_pad` on ILP32,
+and strict caller-owned / view-only ownership. -/
+def genericBufHandleValid (ptrSize : Nat) (h : FmxGenericBufHandle) : Bool :=
+  (h.len <= h.cap) &&
+  (if ptrSize == 4 then h.pad == 0 else true) &&
+  (h.ownership == .callerOwnedViewOnly)
+
+/-- Operations a resilient-generic callee may attempt on a borrowed `FmxGenericBufHandle`. -/
+inductive CalleeBufOp where
+  | readElem (i : Nat)
+  | writeElem (i : Nat)
+  | freeBuf
+  | reallocBuf
+  deriving DecidableEq, Repr
+
+/-- Callee operation gate enforcing the view-only / caller-owned contract:
+reads/writes require `i < len`; `freeBuf` and `reallocBuf` are unconditionally forbidden. -/
+def allowCalleeBufOp (h : FmxGenericBufHandle) (op : CalleeBufOp) : Bool :=
+  match op with
+  | .readElem i => i < h.len
+  | .writeElem i => i < h.len
+  | .freeBuf => false
+  | .reallocBuf => false
+
+/-- Byte size of `FmxGenericBufHandle`: uniformly `24` bytes on ALL platforms (LP64, LLP64,
+and ILP32 with explicit zeroed `_pad : uint32_t`), independent of both `ptrSize` and `T_vwt`. -/
+def genericBufHandleBytes (_ptrSize : Nat) (_vwt : VwtLayout) : Nat :=
+  GENERIC_BUF_HANDLE_BYTES
+
+/-- Theorem (`generic_buf_handle_lp64_zero_padding`): on LP64/LLP64 (`ptrSize = 8`),
+`FmxGenericBufHandle` has offsets `0, 8, 16`, total size `24`, and zero implicit
 internal or tail padding. -/
 theorem generic_buf_handle_lp64_zero_padding :
     let offPtr := 0
@@ -166,18 +210,54 @@ theorem generic_buf_handle_lp64_zero_padding :
     offPtr % 8 = 0 ∧
     offLen % 8 = 0 ∧
     offCap % 8 = 0 ∧
+    totalBytes = GENERIC_BUF_HANDLE_BYTES ∧
     totalBytes = 24 ∧
-    totalBytes = 3 * 8 ∧
     totalBytes % 8 = 0 := by
   decide
 
-/-- Theorem (`generic_buf_handle_layout_invariant`): for any two VWT layouts `v1` and `v2`
-(e.g. `ResilientT` `v1.0` vs. `v1.1` after field addition/realignment), the handle size is
-identically `3 * ptrSize` and completely invariant under `T_vwt.size`/`T_vwt.align` growth. -/
-theorem generic_buf_handle_layout_invariant (ptrSize : Nat) (v1 v2 : VwtLayout) :
-    genericBufHandleBytes ptrSize v1 = 3 * ptrSize ∧
-    genericBufHandleBytes ptrSize v1 = genericBufHandleBytes ptrSize v2 := by
+/-- Theorem (`generic_buf_handle_ilp32_zero_padding`): on ILP32 (`ptrSize = 4`),
+explicit zeroed `_pad : uint32_t` at offset `4..8` aligns `len` and `cap` to 8-byte boundaries,
+yielding uniform total size `24` with zero implicit internal or tail padding. -/
+theorem generic_buf_handle_ilp32_zero_padding :
+    let offPtr := 0
+    let offPad := offPtr + 4
+    let offLen := offPad + 4
+    let offCap := offLen + 8
+    let totalBytes := offCap + 8
+    offPtr % 4 = 0 ∧
+    offPad = 4 ∧ offPad % 4 = 0 ∧
+    offLen = 8 ∧ offLen % 8 = 0 ∧
+    offCap = 16 ∧ offCap % 8 = 0 ∧
+    totalBytes = GENERIC_BUF_HANDLE_BYTES ∧
+    totalBytes = 24 ∧
+    totalBytes % 8 = 0 ∧
+    totalBytes % 4 = 0 := by
+  decide
+
+/-- Theorem (`generic_buf_handle_layout_invariant`): `FmxGenericBufHandle` is uniformly
+`24` bytes across all platforms (LP64, LLP64, ILP32) and completely invariant under
+`T_vwt.size`/`T_vwt.align` growth across minor ABI upgrades. -/
+theorem generic_buf_handle_layout_invariant (ptrSize1 ptrSize2 : Nat) (v1 v2 : VwtLayout) :
+    genericBufHandleBytes ptrSize1 v1 = 24 ∧
+    genericBufHandleBytes ptrSize1 v1 = genericBufHandleBytes ptrSize2 v2 := by
   exact ⟨rfl, rfl⟩
+
+/-- Theorem (`generic_buf_handle_view_only_no_free_realloc`): under the view-only / caller-owned
+contract, a resilient-generic callee can never free or realloc a `FmxGenericBufHandle` and
+element accesses remain strictly bounded by `i < len`. -/
+theorem generic_buf_handle_view_only_no_free_realloc (h : FmxGenericBufHandle) :
+    allowCalleeBufOp h .freeBuf = false ∧
+    allowCalleeBufOp h .reallocBuf = false ∧
+    (∀ i, allowCalleeBufOp h (.readElem i) = true → i < h.len) ∧
+    (∀ i, allowCalleeBufOp h (.writeElem i) = true → i < h.len) := by
+  refine ⟨rfl, rfl, ?_, ?_⟩ <;> intro i hi <;> simpa [allowCalleeBufOp] using hi
+
+/-- Theorem (`generic_buf_handle_ilp32_nonzero_pad_rejected`): on ILP32 (`ptrSize = 4`),
+a non-zero `_pad` word fails `genericBufHandleValid`. -/
+theorem generic_buf_handle_ilp32_nonzero_pad_rejected (h : FmxGenericBufHandle)
+    (hpad : h.pad ≠ 0) :
+    genericBufHandleValid 4 h = false := by
+  simp [genericBufHandleValid, hpad]
 
 /-- Concrete `ResilientT` `v1.0` VWT layout (`size = 12, align = 4 → stride = 12`). -/
 def resilientTV1_0 : VwtLayout :=

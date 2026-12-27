@@ -686,7 +686,7 @@ end Generics
 
 namespace ResilientABI
 
-def FMX1_MAGIC : BitVec 32 := 0x31584D46#32
+def FMX1_MAGIC : BitVec 32 := 0x464D5831#32
 
 structure VWT where
   magic : BitVec 32

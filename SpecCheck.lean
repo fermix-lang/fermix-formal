@@ -266,7 +266,7 @@ namespace SpecCheck.ResilientABI
 open FermixFormal
 open FermixFormal.ResilientABI
 
-example : FMX1_MAGIC = 0x31584D46#32 := rfl
+example : FMX1_MAGIC = 0x464D5831#32 := rfl
 
 example {v1 v2 : VWT} {clientFields : List FieldId}
     (hevo : ABICompatibleEvolution v1 v2 clientFields)
@@ -291,21 +291,26 @@ example : ABICompatibleEvolution exampleVWTv1 exampleVWTv2 [0, 1] :=
   FermixFormal.ResilientABI.vwt_reorder_and_add_field_safe
 
 example : VWT_V1_MAGIC = 0x464D5831 := rfl
-example : minVwtSize = 48 := rfl
+example : minVwtSize = 144 := rfl
+example : minVwtSizeLP64 = 144 := rfl
+example : minVwtSizeILP32 = 120 := rfl
+example : ABI_HEADER_BYTES = 16 := rfl
 example : FERMIX_VWT_FLAG_TRIVIAL = 1 := rfl
 
 example (hdr : VwtHeader) :
     vwtCompatible hdr = true ↔
-      hdr.magic = VWT_V1_MAGIC ∧
-      hdr.vwt_size ≥ minVwtSize ∧
-      incompatFlags hdr.flags = 0 :=
+      hdr.header.abi_magic = VWT_V1_MAGIC ∧
+      hdr.header.abi_major = ABI_V1_MAJOR ∧
+      hdr.header.abi_minor < 65536 ∧
+      hdr.header.struct_bytes ≥ minVwtSize ∧
+      incompatFlags hdr.header.flags = 0 :=
   FermixFormal.ResilientABI.vwt_compat_load_safe hdr
 
-example (hdr : VwtHeader) (hIncompat : incompatFlags hdr.flags ≠ 0) :
+example (hdr : VwtHeader) (hIncompat : incompatFlags hdr.header.flags ≠ 0) :
     vwtCompatible hdr = false :=
   FermixFormal.ResilientABI.vwt_incompat_flag_rejected hdr hIncompat
 
-example (hdr : VwtHeader) (hHigh : 65536 ≤ hdr.flags) :
+example (hdr : VwtHeader) (hHigh : 65536 ≤ hdr.header.flags) :
     vwtCompatible hdr = false :=
   FermixFormal.ResilientABI.vwt_incompat_high_bit_rejected hdr hHigh
 
@@ -1906,7 +1911,8 @@ open FermixFormal.PwtMonotonicPrefix
 
 example : PWT_MAGIC = 0x464D5831 := rfl
 example : PWT_ABI_MAJOR = 1 := rfl
-example : PWT_HEADER_BYTES = 40 := rfl
+example : PWT_HEADER_BYTES = 64 := rfl
+example : PWT_DROP_FN_OFFSET = 64 := rfl
 
 example (i n ptrSize : Nat) (hPtr : 0 < ptrSize) :
     pwtSlotEndOffset i ptrSize ≤ pwtTableBytes n ptrSize ↔ i < n :=
@@ -1922,20 +1928,24 @@ example {ptrSize : Nat} {v1 v2 v3 : PwtTable}
   prefixSub_trans h12 h23
 
 example {ptrSize : Nat} {v1 v2 : PwtTable}
-    (hSub : PrefixSub ptrSize v1 v2) {i : Nat} (hi : i < v1.header.slot_count) :
-    v2.slots[i]? = v1.slots[i]? ∧ v1.header.table_bytes ≤ v2.header.table_bytes :=
-  prefixSub_preserves_slot hSub hi
+    (hSub : PrefixSub ptrSize v1 v2) {i sig : Nat} (hi : i < v1.header.slot_count)
+    (hsig : v1.slots[i]? = some (some sig)) :
+    v2.slots[i]? = some (some sig) ∧
+    v1.header.header.struct_bytes ≤ v2.header.header.struct_bytes :=
+  prefixSub_preserves_slot hSub hi hsig
 
 example {ptrSize : Nat} (hPtr : 0 < ptrSize)
     {vCaller vProv : PwtTable} (hCompat : PrefixCompatible ptrSize vCaller vProv)
-    {i sig : Nat} (hCallerSlot : vCaller.slots[i]? = some sig) :
+    {i sig : Nat} (hCallerSlot : vCaller.slots[i]? = some (some sig)) :
+    pwtDispatch ptrSize vCaller vProv i = some (pwtHotDispatch vProv i sig) ∧
     (i < vProv.header.slot_count →
-      pwtDispatch ptrSize vCaller vProv i = some (.providerSlot i sig) ∧
-      pwtSlotEndOffset i ptrSize ≤ vProv.header.table_bytes ∧
-      vProv.slots[i]? = some sig) ∧
+      (vProv.slots[i]? = some (some sig) ∧
+       pwtHotDispatch vProv i sig = .providerSlot i sig ∧
+       pwtSlotEndOffset i ptrSize ≤ vProv.header.header.struct_bytes) ∨
+      (vProv.slots[i]? = some none ∧
+       pwtHotDispatch vProv i sig = .defaultFallback i sig)) ∧
     (vProv.header.slot_count ≤ i →
-      pwtDispatch ptrSize vCaller vProv i = some (.defaultFallback i sig) ∧
-      vProv.header.table_bytes < pwtSlotEndOffset i ptrSize) :=
+      pwtHotDispatch vProv i sig = .defaultFallback i sig) :=
   pwt_dispatch_sound hPtr hCompat hCallerSlot
 
 end SpecCheck.PwtMonotonicPrefix
@@ -1967,10 +1977,10 @@ example (i len cap size align : Nat)
     elemOffset i size align + size ≤ cap * alignedStride size align :=
   capacity_bounded_index_safe i len cap size align hAlign hi hlen
 
-example (ptrSize : Nat) (v1 v2 : VwtLayout) :
-    genericBufHandleBytes ptrSize v1 = 3 * ptrSize ∧
-    genericBufHandleBytes ptrSize v1 = genericBufHandleBytes ptrSize v2 :=
-  generic_buf_handle_layout_invariant ptrSize v1 v2
+example (ptrSize1 ptrSize2 : Nat) (v1 v2 : VwtLayout) :
+    genericBufHandleBytes ptrSize1 v1 = 24 ∧
+    genericBufHandleBytes ptrSize1 v1 = genericBufHandleBytes ptrSize2 v2 :=
+  generic_buf_handle_layout_invariant ptrSize1 ptrSize2 v1 v2
 
 example :
     resilientTV1_0.stride = 12 ∧
