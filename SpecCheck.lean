@@ -3957,7 +3957,40 @@ open FermixFormal.FCoreV2
 open FermixFormal.FCoreV2Lowering
 open FermixFormal.C23Refinement
 open FermixFormal.FCoreV2C23Bridge
+open FermixFormal.FCoreV2TrappingAndShortCircuit
 open FermixFormal.VerifiedPipeline
+
+example (u : PipelineUnit) (fe : C23FullExpr) (v : Word) :
+    UnitWellWired u →
+    evalExprC23FullGuarded u.st.env fe = some v →
+    ("-std=c23" ∈ u.c23Witness.compilerFlags) ∧
+    ("-fwrapv" ∈ u.c23Witness.compilerFlags) ∧
+    evalExprC23Full true true u.st.env fe = .ok v ∧
+    evalExprC23Full true true u.st.env fe ≠ .ub ∧
+    (∃ ts', evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
+      ts'.lastBytes = u.payload ∧ ts'.evalStack = u.stk) :=
+  @FermixFormal.VerifiedPipeline.stmt_fcore_v2_pipeline_full_arith_e2e_sound u fe v
+
+example :
+    ∃ (u : PipelineUnit) (fe : C23FullExpr) (v : Word),
+      UnitWellWired u ∧
+      evalExprC23FullGuarded u.st.env fe = some v ∧
+      ("-std=c23" ∈ u.c23Witness.compilerFlags) ∧
+      ("-fwrapv" ∈ u.c23Witness.compilerFlags) ∧
+      evalExprC23Full true true u.st.env fe = .ok v ∧
+      evalExprC23Full true true u.st.env fe ≠ .ub ∧
+      (∃ ts', evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
+        ts'.lastBytes = u.payload ∧ ts'.evalStack = u.stk) :=
+  FermixFormal.VerifiedPipeline.stmt_fcore_v2_pipeline_full_arith_e2e_positive_witness
+
+example :
+    let env : ExprEnv := fun _ => 0#64
+    let fe : C23FullExpr :=
+      .trapBinop .sdiv (.const 0x8000000000000000#64) (.const 0xFFFFFFFFFFFFFFFF#64)
+    evalExprC23FullGuarded env fe = none ∧
+    evalExprC23Full true false env fe = .ub ∧
+    evalExprC23Full true true env fe = .ok 0x8000000000000000#64 :=
+  FermixFormal.VerifiedPipeline.stmt_fcore_v2_pipeline_full_arith_unguarded_div_ub_witness
 
 example (u : PipelineUnit) (hw : UnitWellWired u) (val : Word) :
     (∃ ts',
