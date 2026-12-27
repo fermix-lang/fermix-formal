@@ -1294,4 +1294,95 @@ theorem stmt_bitset_valid_mask_guard_sound_undeclared_bit_witness :
   · decide
   · decide
 
+/-! ## P2-1: `fmx_str_t` View Bounds & Literal Length -/
+
+/-- C ABI 2-word UTF-8 byte view `fmx_str_t { const uint8_t *ptr; size_t len; }`. -/
+structure FmxStrView where
+  ptr : Nat
+  len : Nat
+  deriving DecidableEq, Repr
+
+/-- Non-overflowing view check within address-space limit `addrLimit`. -/
+def fmxStrValid (addrLimit : Nat) (s : FmxStrView) : Bool :=
+  (s.ptr != 0) && decide (s.ptr + s.len ≤ addrLimit)
+
+/-- Construct an `FmxStrView` from a non-null NUL-terminated C string literal of total size
+`totalBytes` (including the trailing NUL byte), yielding payload length `totalBytes - 1`. -/
+def fmxStrFromLiteral (ptr totalBytes : Nat) : Option FmxStrView :=
+  if ptr != 0 && totalBytes ≥ 1 then
+    some { ptr := ptr, len := totalBytes - 1 }
+  else
+    none
+
+/-- P2-1: `fmx_str_t` view bounds and literal length are sound: any view passing
+`fmxStrValid` has a non-null pointer and every byte index lies strictly below `addrLimit`,
+and any valid literal construction yields a view of length `n - 1` that stays in bounds. -/
+theorem stmt_fmx_str_view_bounds_sound (addrLimit : Nat) (s : FmxStrView) :
+    (fmxStrValid addrLimit s = true →
+      s.ptr ≠ 0 ∧ (∀ i, i < s.len → s.ptr + i < addrLimit)) ∧
+    (∀ litPtr n, litPtr ≠ 0 → 1 ≤ n → litPtr + n ≤ addrLimit →
+      ∃ v, fmxStrFromLiteral litPtr n = some v ∧
+        v.len = n - 1 ∧
+        fmxStrValid addrLimit v = true ∧
+        (∀ i, i < v.len → v.ptr + i < addrLimit)) := by
+  constructor
+  · intro hv
+    unfold fmxStrValid at hv
+    simp only [bne_iff_ne, ne_eq, decide_eq_true_eq, Bool.and_eq_true] at hv
+    refine ⟨?_, ?_⟩
+    · simpa using hv.1
+    · intro i hi
+      have h1 : s.ptr + i < s.ptr + s.len := by omega
+      omega
+  · intro litPtr n hptr h1 hle
+    have hcond : (litPtr != 0 && n ≥ 1) = true := by
+      simp [hptr, h1]
+    unfold fmxStrFromLiteral
+    simp only [hcond, ↓reduceIte]
+    refine ⟨{ ptr := litPtr, len := n - 1 }, rfl, ?_, ?_, ?_⟩
+    · rfl
+    · unfold fmxStrValid
+      simp only [bne_iff_ne, ne_eq, decide_eq_true_eq, Bool.and_eq_true]
+      constructor
+      · simpa using hptr
+      · omega
+    · intro i hi
+      change i < n - 1 at hi
+      change litPtr + i < addrLimit
+      omega
+
+/-- Positive witness: a literal `{ptr = 1, totalBytes = 4}` inside `addrLimit = 8` yields the
+valid view `{ptr = 1, len = 3}` with all byte indices in bounds. -/
+theorem stmt_fmx_str_view_bounds_sound_positive_literal_witness :
+    ∃ (addrLimit litPtr n : Nat) (v : FmxStrView),
+      litPtr ≠ 0 ∧ 1 ≤ n ∧ litPtr + n ≤ addrLimit ∧
+      fmxStrFromLiteral litPtr n = some v ∧
+      v.len = n - 1 ∧
+      fmxStrValid addrLimit v = true ∧
+      (∀ i, i < v.len → v.ptr + i < addrLimit) := by
+  refine ⟨8, 1, 4, { ptr := 1, len := 3 }, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · intro i hi
+    change i < 3 at hi
+    change 1 + i < 8
+    omega
+
+/-- Negative witness: breaking the non-null and bounds guards fails closed — a NULL pointer or
+zero-byte literal is rejected by `fmxStrFromLiteral`, and a view whose `ptr + len` reaches
+`addrLimit` (here `ptr = 3, len = 2, addrLimit = 4`, index `i = 1`) is rejected by
+`fmxStrValid` while violating the per-index bound. -/
+theorem stmt_fmx_str_view_bounds_sound_null_wraparound_witness :
+    fmxStrFromLiteral 0 8 = none ∧
+    fmxStrFromLiteral 1 0 = none ∧
+    fmxStrValid 8 { ptr := 0, len := 3 } = false ∧
+    (fmxStrValid 4 { ptr := 3, len := 2 } = false ∧
+      ∃ i, i < (2 : Nat) ∧ (4 : Nat) ≤ 3 + i) := by
+  refine ⟨by decide, by decide, by decide, by decide, ?_⟩
+  exact ⟨1, by decide, by decide⟩
+
 end FermixFormal.ResilientABI
