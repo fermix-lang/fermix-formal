@@ -522,4 +522,48 @@ theorem pwt_rejects_reordered_or_mutated_slot_witness :
     have h1 := hSub.2.2.2.2.2.2.2.2.2 1 (by decide) (by decide) 102 (by decide)
     simp at h1
 
+/-- Theorem (`pwt_v1_0_consumer_accepts_v1_1_provider`):
+Under monotonic prefix evolution from `v1_0` to `v1_1` (non-decreasing `slot_count`,
+tail growth of `struct_bytes`, unchanged root-prefix `interface_hash[4]`, `_pad = 0`,
+`reserved = 0`, `abi_minor < 65536`, and zero `INCOMPAT` flags):
+1. The `v1.0` consumer's cold validator accepts the `v1.1` provider header.
+2. Every slot index `i < v1_0.header.slot_count` stays strictly in bounds inside `v1_1`.
+3. Every non-null `v1.0` method slot dispatches identically to `.providerSlot i sig`. -/
+theorem pwt_v1_0_consumer_accepts_v1_1_provider
+    {ptrSize : Nat} (hPtr : 0 < ptrSize)
+    {v1_0 v1_1 : PwtTable}
+    (hSub : PrefixSub ptrSize v1_0 v1_1) :
+    pwtColdValidate ptrSize
+      v1_0.header.interface_hash0
+      v1_0.header.interface_hash1
+      v1_0.header.interface_hash2
+      v1_0.header.interface_hash3
+      v1_1.header = true ∧
+    (∀ i, i < v1_0.header.slot_count →
+      pwtSlotEndOffset i ptrSize ≤ v1_1.header.header.struct_bytes) ∧
+    (∀ i sig, i < v1_0.header.slot_count →
+      v1_0.slots[i]? = some (some sig) →
+      pwtDispatch ptrSize v1_0 v1_1 i = some (.providerSlot i sig)) := by
+  have ⟨hv0, hv1, h0, h1, h2, h3, _, hCnt, hSz, _⟩ := hSub
+  have hCold : pwtColdValidate ptrSize
+      v1_0.header.interface_hash0
+      v1_0.header.interface_hash1
+      v1_0.header.interface_hash2
+      v1_0.header.interface_hash3
+      v1_1.header = true :=
+    (pwtColdValidate_iff ptrSize _ _ _ _ v1_1.header).mpr
+      ⟨hv1.1, h0.symm, h1.symm, h2.symm, h3.symm⟩
+  refine ⟨hCold, ?_, ?_⟩
+  · intro i hi
+    exact Nat.le_trans ((pwt_slot_in_bounds_iff i v1_0.header.slot_count ptrSize hPtr).mpr hi)
+      (Nat.le_trans hv0.1.2.2.2.2.1 hSz)
+  · intro i sig hi hslot
+    have hsound := pwt_dispatch_sound hPtr (Or.inr hSub) hslot
+    have hi1 : i < v1_1.header.slot_count := Nat.lt_of_lt_of_le hi hCnt
+    have hpres := (prefixSub_preserves_slot hSub hi hslot).1
+    rcases hsound.2.1 hi1 with ⟨_, hHot, _⟩ | ⟨hNull, _⟩
+    · rw [hsound.1, hHot]
+    · rw [hpres] at hNull
+      cases hNull
+
 end FermixFormal.PwtMonotonicPrefix

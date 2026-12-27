@@ -1,4 +1,5 @@
 import FermixFormal.NativeX86Lowering
+import FermixFormal.AbiLayoutCore
 
 /-!
 # `FermixFormal.AbiClassifier` — Formal ABI 1.0 Calling-Convention Classifier (SysV AMD64 & Win64)
@@ -42,6 +43,8 @@ namespace FermixFormal.AbiClassifier
 
 open FermixFormal.NativeX86Lowering (Aligned16 alignUp16 alignUp16_ge alignUp16_mod)
 export FermixFormal.NativeX86Lowering (EightbyteClass GprReg XmmReg RegSlot)
+export FermixFormal.AbiLayoutCore (LinkageKind stackSlotSize stackSlotSize_pos stackSlotSize_ge
+  stackSlotSize_mod8 alignUp alignUp_ge alignUp_mod PhysLoc AbstractRetLoc AbstractCallPlan)
 
 /-! ## 1. Targets, Linkage, and Type Layout Model -/
 
@@ -66,12 +69,6 @@ inductive AapcsVec where
 inductive AapcsRegSlot where
   | x (r : AapcsGpr)
   | v (r : AapcsVec)
-  deriving DecidableEq, Repr, BEq
-
-/-- Calling boundary linkage: internal static Fermix function vs C ABI (`extern "C"` / `export "C"`). -/
-inductive LinkageKind where
-  | internalStatic
-  | externC
   deriving DecidableEq, Repr, BEq
 
 /-- SysV AMD64 §3.2.3 eightbyte class merge operator. -/
@@ -180,35 +177,6 @@ theorem win64AggByValueSize_iff (sz : Nat) :
   unfold win64AggByValueSize
   simp [Bool.or_eq_true, beq_iff_eq]
   omega
-
-/-- Round a stack slot size up to a positive multiple of 8 bytes. -/
-def stackSlotSize (sz : Nat) : Nat :=
-  if sz == 0 then 8 else ((sz + 7) / 8) * 8
-
-theorem stackSlotSize_pos (sz : Nat) : 0 < stackSlotSize sz := by
-  unfold stackSlotSize
-  split
-  · decide
-  · next h =>
-    have hne : sz ≠ 0 := by
-      intro h0
-      subst h0
-      simp at h
-    omega
-
-theorem stackSlotSize_ge (sz : Nat) : sz ≤ stackSlotSize sz := by
-  unfold stackSlotSize
-  split
-  · next h =>
-    have h0 : sz = 0 := by simpa using h
-    omega
-  · omega
-
-theorem stackSlotSize_mod8 (sz : Nat) : stackSlotSize sz % 8 = 0 := by
-  unfold stackSlotSize
-  split
-  · decide
-  · exact Nat.mul_mod_left ((sz + 7) / 8) 8
 
 /-- SysV AMD64 integer parameter register by 0-based index (`0..5`). -/
 def sysvGpr (idx : Nat) : GprReg :=
@@ -1953,34 +1921,7 @@ theorem witness_bitset_u32 :
 
 /-! ## 6. Tagged Union / Payload Enum ABI Layout & SysV/Win64 Classification -/
 
-/-! ### 6.1 General Alignment Helper -/
-
-/-- Round `offset` up to the next multiple of `align` (returns `offset` when `align = 0`). -/
-def alignUp (offset align : Nat) : Nat :=
-  if align == 0 then offset
-  else ((offset + align - 1) / align) * align
-
-theorem alignUp_ge (offset align : Nat) : offset ≤ alignUp offset align := by
-  unfold alignUp
-  by_cases h0 : align = 0
-  · simp [h0]
-  · have hpos : 0 < align := Nat.pos_of_ne_zero h0
-    have hbeq : (align == 0) = false := beq_false_of_ne h0
-    simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
-    have hdiv := Nat.div_add_mod (offset + align - 1) align
-    have hmod := Nat.mod_lt (offset + align - 1) hpos
-    have hcomm : ((offset + align - 1) / align) * align = align * ((offset + align - 1) / align) :=
-      Nat.mul_comm _ _
-    omega
-
-theorem alignUp_mod (offset align : Nat) (h : 0 < align) :
-    alignUp offset align % align = 0 := by
-  unfold alignUp
-  have hbeq : (align == 0) = false := beq_false_of_ne (Nat.ne_of_gt h)
-  simp only [hbeq, Bool.false_eq_true, ↓reduceIte]
-  exact Nat.mul_mod_left ((offset + align - 1) / align) align
-
-/-! ### 6.2 Optional Eightbyte Class Algebra (`none` = `NO_CLASS`) -/
+/-! ### 6.1 Optional Eightbyte Class Algebra (`none` = `NO_CLASS`) -/
 
 /-- SysV eightbyte class merge where `none` represents `NO_CLASS` (identity element). -/
 def mergeOptClass (a b : Option EightbyteClass) : Option EightbyteClass :=
@@ -2943,6 +2884,490 @@ theorem witness_void_and_zst_erased :
     (classifyCall .win64Msvc .externC false .voidTy
       [.voidTy, .intScalar 8]).args =
       [.erased, .inReg (.gpr .rcx)] := by
+  decide
+
+/-! ## 9. `AbiLayoutCore` Bridge, `LayoutEquiv` Homomorphisms & Boundary Totality (`sysvAmd64` & `win64Msvc`) -/
+
+/-! ### 9.1 Forgetful Projection into `AbiLayoutCore` -/
+
+/-- Project `AbiClassifier.TypeLayout` into the ISA-agnostic `AbiLayoutCore.TypeLayout`,
+forgetting SysV eightbyte annotations. -/
+def TypeLayout.toCore : TypeLayout → AbiLayoutCore.TypeLayout
+  | .voidTy => .voidTy
+  | .intScalar sz => .intScalar sz
+  | .floatScalar sz => .floatScalar sz
+  | .structAgg sz al _ _ => .structAgg sz al
+  | .arrayAgg sz al => .arrayAgg sz al
+  | .sliceAgg => .sliceAgg
+  | .hfaAgg esz cnt => .hfaAgg esz cnt
+
+/-- Project an x86-64 `ArgPassing` decision into the ISA-agnostic `PhysLoc RegSlot`. -/
+def ArgPassing.toX86PhysLoc : ArgPassing → PhysLoc RegSlot
+  | .erased => .erased
+  | .inReg r => .reg r
+  | .inTwoRegs r0 r1 => .regs [r0, r1]
+  | .byPtrInReg g => .byPtrReg (.gpr g)
+  | .byPtrOnStack off => .byPtrStack off
+  | .byValStack off sz => .byValStack off sz
+  | .inRegAndMirrorGpr x g => .regMirror (.xmm x) (.gpr g)
+  | .inAapcsReg _ | .inAapcsRegs _ | .byPtrInAapcsReg _ => .erased
+
+/-- Project an x86-64 `RetPassing` decision into the ISA-agnostic `AbstractRetLoc RegSlot`. -/
+def RetPassing.toX86AbstractRetLoc : RetPassing → AbstractRetLoc RegSlot
+  | .retVoid => .void
+  | .retInReg r => .reg r
+  | .retInTwoRegs r0 r1 => .regs [r0, r1]
+  | .retSret g => .sret (.gpr g)
+  | .retAapcsReg _ | .retAapcsRegs _ | .retAapcsSret _ => .void
+
+/-- Lift a `CallPlan` into the ISA-agnostic `AbstractCallPlan TargetAbi RegSlot` boundary. -/
+def CallPlan.toX86AbstractCallPlan (plan : CallPlan) : AbstractCallPlan TargetAbi RegSlot where
+  target := plan.target
+  linkage := plan.linkage
+  isVariadic := plan.isVariadic
+  ret := plan.ret.toX86AbstractRetLoc
+  args := plan.args.map ArgPassing.toX86PhysLoc
+  shadowSpaceBytes := plan.shadowSpaceBytes
+  outStackBytes := plan.outStackBytes
+
+theorem toX86PhysLoc_regsUsed (a : ArgPassing) :
+    a.toX86PhysLoc.regsUsed = argRegs a := by
+  cases a <;> rfl
+
+theorem toX86AbstractRetLoc_sretRegs (r : RetPassing) :
+    r.toX86AbstractRetLoc.sretRegs = retSretRegs r := by
+  cases r <;> rfl
+
+/-- Exact agreement between `AbstractCallPlan.allRegsUsed` and `classifyCall_regs_nodup`
+on x86-64 targets (`sysvAmd64` and `win64Msvc`). -/
+theorem classifyCall_x86_abstract_plan_nodup (target : TargetAbi) (linkage : LinkageKind)
+    (isVariadic : Bool) (retTy : TypeLayout) (argTys : List TypeLayout) :
+    (classifyCall target linkage isVariadic retTy argTys).toX86AbstractCallPlan.allRegsUsed.Nodup := by
+  have h := classifyCall_regs_nodup target linkage isVariadic retTy argTys
+  unfold AbiLayoutCore.AbstractCallPlan.allRegsUsed CallPlan.toX86AbstractCallPlan
+  dsimp only
+  rw [toX86AbstractRetLoc_sretRegs, List.flatMap_map]
+  have hmap :
+      (classifyCall target linkage isVariadic retTy argTys).args.flatMap
+        (fun x => x.toX86PhysLoc.regsUsed) =
+      (classifyCall target linkage isVariadic retTy argTys).args.flatMap argRegs := by
+    congr 1
+    funext x
+    exact toX86PhysLoc_regsUsed x
+  rw [hmap]
+  exact h
+
+/-! ### 9.2 `LayoutEquiv` & Classification Homomorphism Theorems (`sysvAmd64` & `win64Msvc`) -/
+
+/-- Classification-preserving layout equivalence on `AbiClassifier.TypeLayout`:
+lifts `AbiLayoutCore.LayoutEquiv` and additionally equates SysV eightbyte classes on `structAgg`. -/
+def AbiLayoutEquiv (a b : TypeLayout) : Prop :=
+  AbiLayoutCore.LayoutEquiv a.toCore b.toCore ∧
+  match a, b with
+  | .structAgg _ _ e0 e1, .structAgg _ _ e0' e1' => e0 = e0' ∧ e1 = e1'
+  | _, _ => True
+
+/-- Coarser Win64/MSVC layout equivalence: ignores both `align` and SysV eightbyte classes
+`(eb0, eb1)` because Win64 aggregate passing depends strictly on byte size ∈ `{1, 2, 4, 8}`. -/
+def Win64LayoutEquiv (a b : TypeLayout) : Prop :=
+  AbiLayoutCore.LayoutEquiv a.toCore b.toCore
+
+theorem abiLayoutEquiv_refl (a : TypeLayout) : AbiLayoutEquiv a a := by
+  refine ⟨AbiLayoutCore.layoutEquiv_refl a.toCore, ?_⟩
+  cases a <;> simp
+
+theorem abiLayoutEquiv_symm {a b : TypeLayout} (h : AbiLayoutEquiv a b) : AbiLayoutEquiv b a := by
+  refine ⟨AbiLayoutCore.layoutEquiv_symm h.1, ?_⟩
+  cases a <;> cases b <;> simp only [AbiLayoutEquiv, TypeLayout.toCore, AbiLayoutCore.LayoutEquiv] at h ⊢
+  exact ⟨h.2.1.symm, h.2.2.symm⟩
+
+theorem abiLayoutEquiv_trans {a b c : TypeLayout}
+    (hab : AbiLayoutEquiv a b) (hbc : AbiLayoutEquiv b c) : AbiLayoutEquiv a c := by
+  refine ⟨AbiLayoutCore.layoutEquiv_trans hab.1 hbc.1, ?_⟩
+  cases a <;> cases b <;> cases c <;>
+    simp only [AbiLayoutEquiv, TypeLayout.toCore, AbiLayoutCore.LayoutEquiv] at hab hbc ⊢
+  all_goals first
+    | exact hab.1.elim
+    | exact hbc.1.elim
+    | exact ⟨hab.2.1.trans hbc.2.1, hab.2.2.trans hbc.2.2⟩
+    | trivial
+
+theorem abiLayoutEquiv_toCore {a b : TypeLayout} (h : AbiLayoutEquiv a b) :
+    AbiLayoutCore.LayoutEquiv a.toCore b.toCore :=
+  h.1
+
+theorem abiLayoutEquiv_toWin64 {a b : TypeLayout} (h : AbiLayoutEquiv a b) :
+    Win64LayoutEquiv a b :=
+  h.1
+
+theorem win64LayoutEquiv_refl (a : TypeLayout) : Win64LayoutEquiv a a :=
+  AbiLayoutCore.layoutEquiv_refl a.toCore
+
+theorem win64LayoutEquiv_symm {a b : TypeLayout} (h : Win64LayoutEquiv a b) :
+    Win64LayoutEquiv b a :=
+  AbiLayoutCore.layoutEquiv_symm h
+
+theorem win64LayoutEquiv_trans {a b c : TypeLayout}
+    (hab : Win64LayoutEquiv a b) (hbc : Win64LayoutEquiv b c) : Win64LayoutEquiv a c :=
+  AbiLayoutCore.layoutEquiv_trans hab hbc
+
+/-- Helper: `hfaAgg` zero-size collapse preserves `cnt == 0 || esz == 0`. -/
+private theorem hfa_zero_eq_of_mul_zero {e1 c1 e2 c2 : Nat}
+    (h1 : e1 * c1 = 0) (h2 : e2 * c2 = 0) :
+    (c1 == 0 || e1 == 0) = true ∧ (c2 == 0 || e2 == 0) = true := by
+  constructor
+  · rcases Nat.mul_eq_zero.mp h1 with he | hc
+    · simp [he]
+    · simp [hc]
+  · rcases Nat.mul_eq_zero.mp h2 with he | hc
+    · simp [he]
+    · simp [hc]
+
+/-- **SysV AMD64 return homomorphism** under `AbiLayoutEquiv`. -/
+theorem classifyReturn_sysv_layoutEquiv {a b : TypeLayout} (h : AbiLayoutEquiv a b) :
+    classifyReturn .sysvAmd64 a = classifyReturn .sysvAmd64 b := by
+  rcases h with ⟨hcore, heb⟩
+  cases a <;> cases b <;>
+    simp only [TypeLayout.toCore, AbiLayoutCore.LayoutEquiv] at hcore heb
+  · subst hcore; rfl
+  · subst hcore; rfl
+  · rcases heb with ⟨rfl, rfl⟩; subst hcore; rfl
+  · subst hcore; rfl
+  · rfl
+  · rcases hcore with ⟨h1, h2⟩ | ⟨rfl, rfl⟩
+    · obtain ⟨hz1, hz2⟩ := hfa_zero_eq_of_mul_zero h1 h2
+      simp [classifyReturn, hz1, hz2]
+    · rfl
+  · rfl
+
+/-- **SysV AMD64 argument homomorphism** under `AbiLayoutEquiv`. -/
+theorem classifyArg_sysv_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) {a b : TypeLayout} (h : AbiLayoutEquiv a b) :
+    classifyArg .sysvAmd64 linkage isVariadic st a =
+      classifyArg .sysvAmd64 linkage isVariadic st b := by
+  rcases h with ⟨hcore, heb⟩
+  cases a <;> cases b <;>
+    simp only [TypeLayout.toCore, AbiLayoutCore.LayoutEquiv] at hcore heb
+  · subst hcore; rfl
+  · subst hcore; rfl
+  · rcases heb with ⟨rfl, rfl⟩; subst hcore; rfl
+  · subst hcore; rfl
+  · rfl
+  · rcases hcore with ⟨h1, h2⟩ | ⟨rfl, rfl⟩
+    · obtain ⟨hz1, hz2⟩ := hfa_zero_eq_of_mul_zero h1 h2
+      simp [classifyArg, hz1, hz2]
+    · rfl
+  · rfl
+
+/-- **Win64/MSVC return homomorphism** under coarse `Win64LayoutEquiv`. -/
+theorem classifyReturn_win64_coarse_layoutEquiv {a b : TypeLayout} (h : Win64LayoutEquiv a b) :
+    classifyReturn .win64Msvc a = classifyReturn .win64Msvc b := by
+  cases a <;> cases b <;>
+    simp only [Win64LayoutEquiv, TypeLayout.toCore, AbiLayoutCore.LayoutEquiv] at h
+  · subst h; rfl
+  · subst h; rfl
+  · subst h; rfl
+  · subst h; rfl
+  · rfl
+  · rcases h with ⟨h1, h2⟩ | ⟨rfl, rfl⟩
+    · obtain ⟨hz1, hz2⟩ := hfa_zero_eq_of_mul_zero h1 h2
+      simp [classifyReturn, hz1, hz2]
+    · rfl
+  · rfl
+
+/-- **Win64/MSVC argument homomorphism** under coarse `Win64LayoutEquiv`. -/
+theorem classifyArg_win64_coarse_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) {a b : TypeLayout} (h : Win64LayoutEquiv a b) :
+    classifyArg .win64Msvc linkage isVariadic st a =
+      classifyArg .win64Msvc linkage isVariadic st b := by
+  cases a <;> cases b <;>
+    simp only [Win64LayoutEquiv, TypeLayout.toCore, AbiLayoutCore.LayoutEquiv] at h
+  · subst h; rfl
+  · subst h; rfl
+  · subst h; rfl
+  · subst h; rfl
+  · rfl
+  · rcases h with ⟨h1, h2⟩ | ⟨rfl, rfl⟩
+    · obtain ⟨hz1, hz2⟩ := hfa_zero_eq_of_mul_zero h1 h2
+      simp [classifyArg, hz1, hz2]
+    · rfl
+  · rfl
+
+/-- Pointwise relation lift over argument lists (zero external dependencies). -/
+inductive ListRel {α : Type} (R : α → α → Prop) : List α → List α → Prop where
+  | nil : ListRel R [] []
+  | cons {a b : α} {xs ys : List α} : R a b → ListRel R xs ys → ListRel R (a :: xs) (b :: ys)
+
+private theorem listRel_imp {α : Type} {R S : α → α → Prop}
+    (h : ∀ {a b}, R a b → S a b) {xs ys : List α} (hrel : ListRel R xs ys) :
+    ListRel S xs ys := by
+  induction hrel with
+  | nil => exact .nil
+  | cons hxy _ ih => exact .cons (h hxy) ih
+
+private theorem classifyArgs_sysv_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) {xs ys : List TypeLayout} (h : ListRel AbiLayoutEquiv xs ys) :
+    classifyArgs .sysvAmd64 linkage isVariadic st xs =
+      classifyArgs .sysvAmd64 linkage isVariadic st ys := by
+  induction h generalizing st with
+  | nil => rfl
+  | cons hxy _ ih =>
+    simp only [classifyArgs]
+    rw [classifyArg_sysv_layoutEquiv linkage isVariadic st hxy]
+    rcases classifyArg .sysvAmd64 linkage isVariadic st _ with ⟨a, st1⟩
+    rw [ih st1]
+
+private theorem classifyArgs_win64_coarse_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) {xs ys : List TypeLayout} (h : ListRel Win64LayoutEquiv xs ys) :
+    classifyArgs .win64Msvc linkage isVariadic st xs =
+      classifyArgs .win64Msvc linkage isVariadic st ys := by
+  induction h generalizing st with
+  | nil => rfl
+  | cons hxy _ ih =>
+    simp only [classifyArgs]
+    rw [classifyArg_win64_coarse_layoutEquiv linkage isVariadic st hxy]
+    rcases classifyArg .win64Msvc linkage isVariadic st _ with ⟨a, st1⟩
+    rw [ih st1]
+
+/-- **SysV AMD64 full call-plan homomorphism** under `AbiLayoutEquiv`. -/
+theorem classifyCall_sysv_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    {ret1 ret2 : TypeLayout} {args1 args2 : List TypeLayout}
+    (hret : AbiLayoutEquiv ret1 ret2) (hargs : ListRel AbiLayoutEquiv args1 args2) :
+    classifyCall .sysvAmd64 linkage isVariadic ret1 args1 =
+      classifyCall .sysvAmd64 linkage isVariadic ret2 args2 := by
+  unfold classifyCall
+  dsimp only
+  rw [classifyReturn_sysv_layoutEquiv hret,
+    classifyArgs_sysv_layoutEquiv linkage isVariadic _ hargs]
+
+/-- **Win64/MSVC full call-plan homomorphism** under coarse `Win64LayoutEquiv`. -/
+theorem classifyCall_win64_coarse_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    {ret1 ret2 : TypeLayout} {args1 args2 : List TypeLayout}
+    (hret : Win64LayoutEquiv ret1 ret2) (hargs : ListRel Win64LayoutEquiv args1 args2) :
+    classifyCall .win64Msvc linkage isVariadic ret1 args1 =
+      classifyCall .win64Msvc linkage isVariadic ret2 args2 := by
+  unfold classifyCall
+  dsimp only
+  rw [classifyReturn_win64_coarse_layoutEquiv hret,
+    classifyArgs_win64_coarse_layoutEquiv linkage isVariadic _ hargs]
+
+/-- **Win64/MSVC full call-plan homomorphism** under `AbiLayoutEquiv`. -/
+theorem classifyCall_win64_layoutEquiv (linkage : LinkageKind) (isVariadic : Bool)
+    {ret1 ret2 : TypeLayout} {args1 args2 : List TypeLayout}
+    (hret : AbiLayoutEquiv ret1 ret2) (hargs : ListRel AbiLayoutEquiv args1 args2) :
+    classifyCall .win64Msvc linkage isVariadic ret1 args1 =
+      classifyCall .win64Msvc linkage isVariadic ret2 args2 :=
+  classifyCall_win64_coarse_layoutEquiv linkage isVariadic (abiLayoutEquiv_toWin64 hret)
+    (listRel_imp abiLayoutEquiv_toWin64 hargs)
+
+/-! ### 9.3 Boundary Totality & Branch-Completeness (`sysvAmd64` & `win64Msvc`) -/
+
+/-- Canonical `i128` ABI type layout (16B, 16-byte aligned, two integer eightbytes). -/
+def tyI128 : TypeLayout := .structAgg 16 16 .integer .integer
+
+/-- Canonical `u128` ABI type layout (16B, 16-byte aligned, two integer eightbytes). -/
+def tyU128 : TypeLayout := .structAgg 16 16 .integer .integer
+
+/-- **ZST (`size = 0`) struct arg on SysV AMD64**: always erased, zero state change. -/
+theorem sysv_zst_struct_arg_erased (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (align : Nat) (eb0 eb1 : EightbyteClass) :
+    classifyArg .sysvAmd64 linkage isVariadic st (.structAgg 0 align eb0 eb1) = (.erased, st) := by
+  rfl
+
+/-- **ZST (`size = 0`) struct return totality on SysV AMD64**: exact exhaustive branch split. -/
+theorem sysv_zst_struct_return_total (align : Nat) (eb0 eb1 : EightbyteClass) :
+    (eb0 = .memory →
+      classifyReturn .sysvAmd64 (.structAgg 0 align eb0 eb1) = .retSret .rdi) ∧
+    (eb0 = .sse →
+      classifyReturn .sysvAmd64 (.structAgg 0 align eb0 eb1) = .retInReg (.xmm .xmm0)) ∧
+    (eb0 = .integer →
+      classifyReturn .sysvAmd64 (.structAgg 0 align eb0 eb1) = .retInReg (.gpr .rax)) := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro h <;> subst h <;> rfl
+
+/-- **ZST (`size = 0`) struct arg totality on Win64/MSVC**: `win64AggByValueSize 0 = false`,
+so every branch deterministically passes by hidden pointer (`byPtrInReg` or `byPtrOnStack`). -/
+theorem win64_zst_struct_arg_total (linkage : LinkageKind) (isVariadic : Bool)
+    (st : AbiState) (align : Nat) (eb0 eb1 : EightbyteClass) :
+    (st.nextSlot < 4 →
+      classifyArg .win64Msvc linkage isVariadic st (.structAgg 0 align eb0 eb1) =
+        (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })) ∧
+    (¬ st.nextSlot < 4 →
+      classifyArg .win64Msvc linkage isVariadic st (.structAgg 0 align eb0 eb1) =
+        (.byPtrOnStack st.outStackBytes,
+          { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })) := by
+  constructor
+  · intro hlt; simp [classifyArg, win64AggByValueSize, hlt]
+  · intro hge; simp [classifyArg, win64AggByValueSize, hge]
+
+/-- **ZST (`size = 0`) struct return on Win64/MSVC**: always `retSret .rcx`. -/
+theorem win64_zst_struct_return_sret (align : Nat) (eb0 eb1 : EightbyteClass) :
+    classifyReturn .win64Msvc (.structAgg 0 align eb0 eb1) = .retSret .rcx := rfl
+
+/-- **Empty array `[T; 0]` structural layout**: always size `0` and `NO_CLASS` in every eightbyte. -/
+theorem fixedArray_zero_is_zst_and_noClass (elem : StructuralLayout) (ebIdx baseOff : Nat) :
+    (StructuralLayout.fixedArray elem 0).layoutSize = 0 ∧
+    (StructuralLayout.fixedArray elem 0).classifyEbAt ebIdx baseOff = none :=
+  ⟨rfl, rfl⟩
+
+/-- **Empty array `[T; 0]` arg totality on SysV AMD64**:
+erased under `internalStatic`; decays to pointer under `externC`. -/
+theorem sysv_empty_array_arg_total (isVariadic : Bool) (st : AbiState) (align : Nat) :
+    classifyArg .sysvAmd64 .internalStatic isVariadic st (.arrayAgg 0 align) = (.erased, st) ∧
+    (st.nextInt < 6 →
+      classifyArg .sysvAmd64 .externC isVariadic st (.arrayAgg 0 align) =
+        (.byPtrInReg (sysvGpr st.nextInt), { st with nextInt := st.nextInt + 1 })) ∧
+    (¬ st.nextInt < 6 →
+      classifyArg .sysvAmd64 .externC isVariadic st (.arrayAgg 0 align) =
+        (.byPtrOnStack st.outStackBytes, { st with outStackBytes := st.outStackBytes + 8 })) := by
+  refine ⟨rfl, ?_, ?_⟩
+  · intro hlt; simp [classifyArg, hlt]
+  · intro hge; simp [classifyArg, hge]
+
+/-- **Empty array `[T; 0]` arg totality on Win64/MSVC**:
+erased under `internalStatic`; decays to pointer under `externC`. -/
+theorem win64_empty_array_arg_total (isVariadic : Bool) (st : AbiState) (align : Nat) :
+    classifyArg .win64Msvc .internalStatic isVariadic st (.arrayAgg 0 align) = (.erased, st) ∧
+    (st.nextSlot < 4 →
+      classifyArg .win64Msvc .externC isVariadic st (.arrayAgg 0 align) =
+        (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })) ∧
+    (¬ st.nextSlot < 4 →
+      classifyArg .win64Msvc .externC isVariadic st (.arrayAgg 0 align) =
+        (.byPtrOnStack st.outStackBytes,
+          { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })) := by
+  refine ⟨rfl, ?_, ?_⟩
+  · intro hlt; simp [classifyArg, hlt]
+  · intro hge; simp [classifyArg, hge]
+
+/-- **Empty array `[T; 0]` return totality** on SysV AMD64 (`RAX`) and Win64/MSVC (`sret` `RCX`). -/
+theorem empty_array_return_total (align : Nat) :
+    classifyReturn .sysvAmd64 (.arrayAgg 0 align) = .retInReg (.gpr .rax) ∧
+    classifyReturn .win64Msvc (.arrayAgg 0 align) = .retSret .rcx :=
+  ⟨rfl, rfl⟩
+
+/-- **General packed cross-8B-boundary primitive theorem**:
+any primitive `p` placed at `baseOff < 8` with `8 < baseOff + p.size` contributes `some p.ebClass`
+to BOTH eightbyte 0 (`[0, 8)`) and eightbyte 1 (`[8, 16)`). -/
+theorem prim_cross_8b_both_eightbytes (p : AbiPrim) (baseOff : Nat)
+    (hlo : baseOff < 8) (hhi : 8 < baseOff + p.size) :
+    (StructuralLayout.prim p).classifyEbAt 0 baseOff = some p.ebClass ∧
+    (StructuralLayout.prim p).classifyEbAt 1 baseOff = some p.ebClass := by
+  unfold StructuralLayout.classifyEbAt
+  constructor
+  · have hc : (decide (baseOff < 0 * 8 + 8) && decide (0 * 8 < baseOff + p.size)) = true := by
+      simp; omega
+    simp [hc]
+  · have hc : (decide (baseOff < 1 * 8 + 8) && decide (1 * 8 < baseOff + p.size)) = true := by
+      simp; omega
+    simp [hc]
+
+/-- **General packed cross-8B-boundary struct theorem**:
+a single-field `placedStruct` whose primitive crosses byte 8 (and fits within `16B`)
+classifies as `(p.ebClass, p.ebClass)` on SysV AMD64. -/
+theorem placed_cross_8b_eightbytes (p : AbiPrim) (baseOff : Nat)
+    (hlo : baseOff < 8) (hhi : 8 < baseOff + p.size) (hle16 : baseOff + p.size ≤ 16) :
+    classifyLayoutEightbytes (.placedStruct (baseOff + p.size) 1 [(baseOff, .prim p)]) =
+      (p.ebClass, p.ebClass) := by
+  have hsz :
+      (StructuralLayout.placedStruct (baseOff + p.size) 1 [(baseOff, .prim p)]).layoutSize =
+        baseOff + p.size := by
+    simp [StructuralLayout.layoutSize, alignUp]
+  have hnotgt :
+      ¬ (StructuralLayout.placedStruct (baseOff + p.size) 1 [(baseOff, .prim p)]).layoutSize > 16 := by
+    omega
+  have hc0 : (decide (baseOff < 0 * 8 + 8) && decide (0 * 8 < baseOff + p.size)) = true := by
+    simp; omega
+  have hc1 : (decide (baseOff < 1 * 8 + 8) && decide (1 * 8 < baseOff + p.size)) = true := by
+    simp; omega
+  unfold classifyLayoutEightbytes classifyLayoutEightbytesOpt
+  simp only [hnotgt, ↓reduceIte, StructuralLayout.classifyEbAt, classifyPlacedEbAt, Nat.zero_add,
+    hc0, hc1]
+  rfl
+
+/-- Concrete witness suite for packed fields crossing an 8-byte boundary
+(`u16@7`, `u32@6`, `f32@6`, `f64@4`, `u64@1`) under both `sysvAmd64` and `win64Msvc`. -/
+theorem witness_packed_cross_8b_suite :
+    let sU16 := StructuralLayout.placedStruct 9 1 [(7, .prim .u16)]
+    let sU32 := StructuralLayout.placedStruct 10 1 [(6, .prim .u32)]
+    let sF32 := StructuralLayout.placedStruct 10 1 [(6, .prim .f32)]
+    let sF64 := StructuralLayout.placedStruct 12 1 [(4, .prim .f64)]
+    let sU64 := StructuralLayout.placedStruct 9 1 [(1, .prim .u64)]
+    classifyLayoutEightbytes sU16 = (.integer, .integer) ∧
+    classifyLayoutEightbytes sU32 = (.integer, .integer) ∧
+    classifyLayoutEightbytes sF32 = (.sse, .sse) ∧
+    classifyLayoutEightbytes sF64 = (.sse, .sse) ∧
+    classifyLayoutEightbytes sU64 = (.integer, .integer) ∧
+    (classifyCall .sysvAmd64 .externC false (structuralToTypeLayout sF64)
+      [structuralToTypeLayout sF64]).args = [.inTwoRegs (.xmm .xmm0) (.xmm .xmm1)] ∧
+    (classifyCall .win64Msvc .externC false (structuralToTypeLayout sF64)
+      [structuralToTypeLayout sF64]).ret = .retSret .rcx ∧
+    (classifyCall .sysvAmd64 .externC false (structuralToTypeLayout sU32)
+      [structuralToTypeLayout sU32]).args = [.inTwoRegs (.gpr .rdi) (.gpr .rsi)] ∧
+    (classifyCall .win64Msvc .externC false (structuralToTypeLayout sU32)
+      [structuralToTypeLayout sU32]).ret = .retSret .rcx := by
+  decide
+
+/-- **`i128` / `u128` totality on SysV AMD64**:
+always passed in two GPRs when `st.nextInt + 2 ≤ 6`, else spilled atomically as 16B on stack. -/
+theorem sysv_i128_arg_total (linkage : LinkageKind) (isVariadic : Bool) (st : AbiState) :
+    (st.nextInt + 2 ≤ 6 →
+      classifyArg .sysvAmd64 linkage isVariadic st tyI128 =
+        (.inTwoRegs (.gpr (sysvGpr st.nextInt)) (.gpr (sysvGpr (st.nextInt + 1))),
+          { st with nextInt := st.nextInt + 2 })) ∧
+    (¬ st.nextInt + 2 ≤ 6 →
+      classifyArg .sysvAmd64 linkage isVariadic st tyI128 =
+        (.byValStack st.outStackBytes 16, { st with outStackBytes := st.outStackBytes + 16 })) := by
+  have hne : (FermixFormal.NativeX86Lowering.EightbyteClass.integer ==
+      FermixFormal.NativeX86Lowering.EightbyteClass.memory) = false := rfl
+  constructor
+  · intro hfit; simp [classifyArg, tyI128, classifySysvTwoEightbytes, hfit, hne]
+  · intro hno; simp [classifyArg, tyI128, classifySysvTwoEightbytes, hno, hne, stackSlotSize]
+
+/-- **`i128` / `u128` return on SysV AMD64**: always `RAX:RDX`. -/
+theorem sysv_i128_return :
+    classifyReturn .sysvAmd64 tyI128 = .retInTwoRegs (.gpr .rax) (.gpr .rdx) ∧
+    classifyReturn .sysvAmd64 tyU128 = .retInTwoRegs (.gpr .rax) (.gpr .rdx) :=
+  ⟨rfl, rfl⟩
+
+/-- **`i128` / `u128` totality on Win64/MSVC**:
+always passed by hidden pointer (`byPtrInReg` or `byPtrOnStack`) and returned via `sret` `RCX`. -/
+theorem win64_i128_arg_and_return_total (linkage : LinkageKind) (isVariadic : Bool) (st : AbiState) :
+    classifyReturn .win64Msvc tyI128 = .retSret .rcx ∧
+    (st.nextSlot < 4 →
+      classifyArg .win64Msvc linkage isVariadic st tyI128 =
+        (.byPtrInReg (win64Gpr st.nextSlot), { st with nextSlot := st.nextSlot + 1 })) ∧
+    (¬ st.nextSlot < 4 →
+      classifyArg .win64Msvc linkage isVariadic st tyI128 =
+        (.byPtrOnStack st.outStackBytes,
+          { st with nextSlot := st.nextSlot + 1, outStackBytes := st.outStackBytes + 8 })) := by
+  refine ⟨rfl, ?_, ?_⟩
+  · intro hlt; simp [classifyArg, tyI128, win64AggByValueSize, hlt]
+  · intro hge; simp [classifyArg, tyI128, win64AggByValueSize, hge]
+
+/-- `tyI128` and `tyU128` are `AbiLayoutEquiv` to `tyPairVal` (16B, align 8 vs align 16)
+and therefore classify identically on both SysV AMD64 and Win64/MSVC. -/
+theorem i128_u128_layoutEquiv_pairVal :
+    AbiLayoutEquiv tyI128 tyPairVal ∧
+    AbiLayoutEquiv tyU128 tyPairVal ∧
+    classifyCall .sysvAmd64 .externC false tyI128 [tyU128] =
+      classifyCall .sysvAmd64 .externC false tyPairVal [tyPairVal] ∧
+    classifyCall .win64Msvc .externC false tyI128 [tyU128] =
+      classifyCall .win64Msvc .externC false tyPairVal [tyPairVal] := by
+  have hi : AbiLayoutEquiv tyI128 tyPairVal := ⟨rfl, ⟨rfl, rfl⟩⟩
+  have hu : AbiLayoutEquiv tyU128 tyPairVal := ⟨rfl, ⟨rfl, rfl⟩⟩
+  refine ⟨hi, hu, ?_, ?_⟩
+  · exact classifyCall_sysv_layoutEquiv .externC false hi (ListRel.cons hu .nil)
+  · exact classifyCall_win64_layoutEquiv .externC false hi (ListRel.cons hu .nil)
+
+/-- Concrete `i128` / `u128` witness under SysV AMD64 and Win64/MSVC (including SysV atomic spill
+when only 1 GPR slot remains: `5` `i64`s followed by `i128` spills whole 16B to stack offset 0). -/
+theorem witness_i128_u128_sysv_vs_win64 :
+    (classifyCall .sysvAmd64 .externC false tyI128 [tyI128, tyU128]).args =
+      [.inTwoRegs (.gpr .rdi) (.gpr .rsi), .inTwoRegs (.gpr .rdx) (.gpr .rcx)] ∧
+    (classifyCall .sysvAmd64 .externC false (.intScalar 8)
+      (List.replicate 5 (.intScalar 8) ++ [tyI128])).args.getLast? =
+      some (.byValStack 0 16) ∧
+    (classifyCall .win64Msvc .externC false tyI128 [tyU128]).ret = .retSret .rcx ∧
+    (classifyCall .win64Msvc .externC false tyI128 [tyU128]).args = [.byPtrInReg .rdx] := by
   decide
 
 end FermixFormal.AbiClassifier

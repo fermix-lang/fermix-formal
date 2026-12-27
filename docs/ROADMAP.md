@@ -93,8 +93,8 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 
 ### Completed Waves 5–11 — Verified Modules Landed (`fermix-formal`)
 
-The following wave deliverables are **landed and machine-checked** in the repository (46 modules
-total, 1346 theorems — 1191 public / 155 private helpers — 1115 definitions, 1161 `#print axioms` audit
+The following wave deliverables are **landed and machine-checked** in the repository (47 modules
+total, 1414 theorems — 1250 public / 164 private helpers — 1139 definitions, 1225 `#print axioms` audit
 entries, zero `sorry`, zero custom axioms):
 
 - [x] **Wave 5 — CFG dataflow & whole-function Core-IR lowering**:
@@ -143,7 +143,7 @@ The Phase 4 deliverables are now **landed and machine-checked** (not plans):
     and [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) are all audited in
     `AuditAxioms.lean`, locked in `SpecCheck.lean`, and replayed by `leanchecker`.
 
-### Verified Module Inventory (46 modules, 1346 theorems — 1191 public)
+### Verified Module Inventory (47 modules, 1414 theorems — 1250 public)
 
 - `FermixFormal/Types.lean`
 - `FermixFormal/MVS.lean`
@@ -179,6 +179,7 @@ The Phase 4 deliverables are now **landed and machine-checked** (not plans):
 - `FermixFormal/SimdVec.lean`
 - `FermixFormal/FCoreV2Lowering.lean`
 - `FermixFormal/FCoreV2C23Bridge.lean`, `FermixFormal/FCoreV2PureExprAnf.lean`, `FermixFormal/FCoreV2ControlExprAndCast.lean`, `FermixFormal/FCoreV2TrappingAndShortCircuit.lean`
+- `FermixFormal/AbiLayoutCore.lean`
 - `FermixFormal/AbiClassifier.lean`
 - `FermixFormal/X86IsaSubset.lean`
 - `FermixFormal/NativeX86Lowering.lean`
