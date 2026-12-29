@@ -8,9 +8,9 @@ import FermixFormal.ResilientABI
 import FermixFormal.EmitLean
 
 /-!
-# `FermixFormal.Basic` — Advertised theorem surface matching `Challenge.lean`
+# `FermixFormal.Basic` — Core advertised theorem surface
 
-Re-exports and proves, with **zero `sorry`**, every theorem advertised in `Challenge.lean`
+Re-exports and proves, with **zero `sorry`**, every core theorem locked in `SpecCheck.lean`
 under the exact same fully qualified `FermixFormal.*` names.  `Solution.lean` imports this
 module so Comparator checks `Challenge` against `Solution`.
 -/

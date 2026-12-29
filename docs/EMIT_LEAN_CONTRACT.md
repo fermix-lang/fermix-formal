@@ -23,7 +23,7 @@ This document specifies the two zero-external-dependency Lean 4 export contracts
 | Emitted artifact | Single standalone `.lean` file with header marker `-- fermix1 emit-lean schema: fmx-lean-v1`, zero `import`s, `#print axioms`. | Extracted `def`/`inductive`/`structure` block embedded between `-- BEGIN EXTRACTED` / `-- END EXTRACTED` markers inside a `FermixFormal/*` module. |
 | Producer / sync gate | `fermix1 emit-lean`; verified by [scripts/verify_emitted_lean.py](../scripts/verify_emitted_lean.py). | [bridge/fmx_to_lean.py](../bridge/fmx_to_lean.py) (`--sync` / `--check` drift gate); oracle via [bridge/verify_bridge.py](../bridge/verify_bridge.py). |
 | Trusted interface | Symbolic contract expression ↔ theorem statement `obligation_<id>` in `FermixObligation`. | Extracted Lean 4 definitions themselves (zero hand-transcribed gap); proofs live below the end marker. |
-| Kernel/axiom gate | `lean -D warningAsError=true`, zero `sorry`/`admit`/`native_decide`/custom `axiom`, axioms ⊆ `{propext, Quot.sound, Classical.choice}`. | Same zero-`sorry`/zero-custom-axiom discipline through `FermixFormalCore`, `AuditAxioms.lean`, `SpecCheck.lean`, and `nanoda`. |
+| Kernel/axiom gate | `lean -D warningAsError=true`, zero `sorry`/`admit`/`native_decide`/custom `axiom`, axioms ⊆ `{propext, Quot.sound, Classical.choice}`. | Same zero-`sorry`/zero-custom-axiom discipline through `FermixFormalCore`, `AuditEnv.lean`, `SpecCheck.lean`, and `nanoda`. |
 
 ## 1. Design Principles
 

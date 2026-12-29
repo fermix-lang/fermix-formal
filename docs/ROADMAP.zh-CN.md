@@ -61,7 +61,7 @@
 ## 三、分阶段联动路线图（`fermix-formal` ⇄ `fermix`）
 
 ### Phase 1 — 核心元理论与缺口固化（v0.1，**已完成**）
-- [x] 建立 `fermix-lang/fermix-formal` 仓库，接入 Comparator（`Challenge.lean` / `Solution.lean`）、`SpecCheck.lean`、`AuditAxioms.lean`、`verify_ssot.py`、`leanchecker` 与 `nanoda` 独立内核 CI。
+- [x] 建立 `fermix-lang/fermix-formal` 仓库，接入 `FermixFormalCore`、`Solution.lean`、`SpecCheck.lean`、`AuditEnv.lean`、`verify_ssot.py`、`leanchecker` 与 `nanoda` 独立内核 CI（旧 `Challenge.lean`、`comparator.json` 与 `AuditAxioms.lean` 已退役）。
 - [x] 完成五大内存安全支柱的核心定理证明（零 `sorry`、零自定义公理）。
 - [x] 给出对应当前编译器的机器校验缺口反例（`G1`–`G4`）。
 - [x] 在 `fermix-lang/fermix` 发布对应的编译器内存安全加固 Roadmap Issue。
@@ -132,7 +132,7 @@ Phase 4 成果已**真实落地并通过机器校验**（不再仅是规划）�
     [FermixFormal/PackageDeps.lean](../FermixFormal/PackageDeps.lean)、
     [FermixFormal/OsKernel.lean](../FermixFormal/OsKernel.lean) 与
     [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) 均已在
-    `AuditAxioms.lean` 审计、在 `SpecCheck.lean` 锁定并由 `leanchecker` 重放。
+    `AuditEnv.lean` 审计、在 `SpecCheck.lean` 锁定并由 `leanchecker` 重放。
 
 ### 已验证模块清单（48 个模块、1446 条定理——1278 条公有）
 

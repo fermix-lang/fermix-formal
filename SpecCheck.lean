@@ -3,7 +3,7 @@ import FermixFormalCore
 /-!
 # `SpecCheck` — Read-only definition lock, statement lock, and concrete anchors
 
-Compiled in CI with `-KwarningAsError=true`.  Every `example` below fails to typecheck if any
+Compiled in CI with `lake build --wfail` (`-DwarningAsError=true`).  Every `example` below fails to typecheck if any
 core definition is weakened, abstracted, or altered, or if any proved theorem drifts from its
 advertised statement.
 -/

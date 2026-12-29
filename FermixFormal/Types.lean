@@ -171,7 +171,7 @@ end Types
 /-! ## Scalar Type Granularity Layer (Fixed-Width Integers & IEEE-754 Floats)
 
 Refines the Core-Fermix `Ty.i64` primitive without altering `inductive Ty` (preserving
-100% definitional compatibility with `Challenge.lean`, `comparator.json`, and every
+100% definitional compatibility with `SpecCheck.lean` and every
 downstream module). Covers all ten exact scalar widths: `i8`, `i16`, `i32`, `i64`,
 `u8`, `u16`, `u32`, `u64`, `f32`, and `f64`.
 -/

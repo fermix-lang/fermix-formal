@@ -19,7 +19,7 @@ Zero external dependencies, zero `IO`, zero `sorry`, and zero custom axioms.
   - `fmx-tv-v2` (`kind: "bce"` — interval-guarded bounds-check elimination):
     `BceValidationResult` and `validateBceWitness : BceSurfStmt → BceCoreStmt → BceValidationResult`.
   All soundness, completeness, mismatch characterization, and regression-rejection theorems are
-  audited by `AuditAxioms.lean`, `SpecCheck.lean`, and `leanchecker FermixFormalCore`.
+  audited by `AuditEnv.lean`, `SpecCheck.lean`, and `leanchecker FermixFormalCore`.
 - **CLI & JSON I/O wrapper (`TvCli.lean`, built as `lake exe fmx-tv`)**:
   Decodes `fmx-tv-v1` and `fmx-tv-v2` JSON witness files (`docs/TRANSLATION_VALIDATION_SCHEMA.md`)
   and delegates directly to `validateWitness`, `validateDropWitness`, and `validateBceWitness`.
