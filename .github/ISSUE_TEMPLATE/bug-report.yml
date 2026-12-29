@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a broken proof, unsound specification, SSOT failure, or tooling bug
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal (Expected vs. Actual)
+      description: Describe what failed and what behavior or theorem statement is expected.
+      placeholder: "`verify_ssot.py` / `lake build` fails on..."
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria / Reproduction
+      description: Exact command, commit SHA, or counterexample that reproduces the issue and verifies the fix.
+      placeholder: |
+        - Commit:
+        - Command:
+        - Error output:
+        - Expected check passing after fix:
+    validations:
+      required: true
+  - type: textarea
+    id: forbidden_boundaries
+    attributes:
+      label: Forbidden Boundaries
+      description: Constraints for any fix PR addressing this bug.
+      value: |
+        - Do NOT modify `lean-toolchain` (toolchain version freeze: `leanprover/lean4:v4.36.0`).
+        - Do NOT weaken `SpecCheck.lean` locks or `AuditEnv.lean` hygiene rules to silence the failure.
+        - Do NOT add `sorry`, `admit`, `native_decide`, or custom axioms.
+    validations:
+      required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/fermix-lang/fermix-formal/security/advisories/new
+    about: Please report security issues privately instead of opening a public issue.
+  - name: Fermix Compiler & Language Issues
+    url: https://github.com/fermix-lang/fermix/issues
+    about: Report compiler bugs or language feature requests in the main fermix repository.
