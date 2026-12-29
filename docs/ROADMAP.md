@@ -66,7 +66,7 @@ theorems above uncovered **six concrete gaps** (key witnesses are machine-checke
 ## 3. Phased Joint Roadmap (`fermix-formal` ⇄ `fermix`)
 
 ### Phase 1 — Core Metatheory & Gap Exposure (v0.1, **DONE**)
-- [x] Establish `fermix-lang/fermix-formal` with Comparator (`Challenge.lean` / `Solution.lean`), `SpecCheck.lean`, `AuditAxioms.lean`, `verify_ssot.py`, `leanchecker`, and `nanoda` CI.
+- [x] Establish `fermix-lang/fermix-formal` with `FermixFormalCore`, `Solution.lean`, `SpecCheck.lean`, `AuditEnv.lean`, `verify_ssot.py`, `leanchecker`, and `nanoda` CI (retiring legacy `Challenge.lean`, `comparator.json`, and `AuditAxioms.lean`).
 - [x] Prove all 5 Core-Fermix memory-safety pillars (advertised Comparator theorems, zero `sorry`).
 - [x] Formalize concrete counterexample witnesses matching Stage-0/Stage-1 gaps (`G1`–`G4`).
 - [x] Publish the compiler hardening tracking roadmap in `fermix-lang/fermix`.
@@ -141,7 +141,7 @@ The Phase 4 deliverables are now **landed and machine-checked** (not plans):
     [FermixFormal/PackageDeps.lean](../FermixFormal/PackageDeps.lean),
     [FermixFormal/OsKernel.lean](../FermixFormal/OsKernel.lean),
     and [FermixFormal/CapAttenuation.lean](../FermixFormal/CapAttenuation.lean) are all audited in
-    `AuditAxioms.lean`, locked in `SpecCheck.lean`, and replayed by `leanchecker`.
+    `AuditEnv.lean`, locked in `SpecCheck.lean`, and replayed by `leanchecker`.
 
 ### Verified Module Inventory (48 modules, 1446 theorems — 1278 public)
 

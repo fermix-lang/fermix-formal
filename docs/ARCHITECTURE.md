@@ -2,13 +2,13 @@
 
 # `fermix-formal` 5-Layer Architecture Map（五层形式化模块架构图）
 
-> This document classifies all **48** `FermixFormal/*.lean` modules without moving or renaming any file (preserving `lakefile.lean`, `scripts/verify_ssot.py`, `TvCli.lean`, `comparator.json`, and downstream SHA pins).
-> 本文档在不移动、不重命名任何 `FermixFormal/*.lean` 文件的前提下（保持 `lakefile.lean`、`scripts/verify_ssot.py`、`TvCli.lean`、`comparator.json` 与下游 SHA 锁稳定），将全仓 **48** 个模块划分为五层架构并标注 `#139` 证明深度状态。
+> This document classifies all **48** `FermixFormal/*.lean` modules without moving or renaming any file (preserving `lakefile.lean`, `scripts/verify_ssot.py`, `TvCli.lean`, and downstream SHA pins).
+> 本文档在不移动、不重命名任何 `FermixFormal/*.lean` 文件的前提下（保持 `lakefile.lean`、`scripts/verify_ssot.py`、`TvCli.lean` 与下游 SHA 锁稳定），将全仓 **48** 个模块划分为五层架构并标注 `#139` 证明深度状态。
 
 ## `#139` Proof-Depth Legend（证明深度状态图例）
 
 - **Substantive**：直接对具体操作语义、位向量、字节内存、格理论或编解码器做实质性证明。
-- **Upgraded in `VerifiedPipeline.lean`**：原 `Challenge.lean` / 旧模块中的薄模型或断开命题，已在 [FermixFormal/VerifiedPipeline.lean](../FermixFormal/VerifiedPipeline.lean) 中补齐非平凡操作语义定理与负反例见证。
+- **Upgraded in `VerifiedPipeline.lean`**：旧模块中的薄模型或断开命题（原 `Challenge.lean` 已退役），已在 [FermixFormal/VerifiedPipeline.lean](../FermixFormal/VerifiedPipeline.lean) 中补齐非平凡操作语义定理与负反例见证。
 - **Deprecated bridge**：保留原签名以锁定 `SpecCheck.lean`，新代码与审计应以 `VerifiedPipeline.fcore_v2_pipeline_e2e_sound` 为准。
 - **Thin-model follow-up**：保留为结构化契约/见证校验层，后续可继续深化至更细粒度机器语义。
 

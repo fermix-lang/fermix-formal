@@ -6,7 +6,7 @@
 
 - **Rule injection**: Trae Cloud does **not** execute local desktop IDE hook configs. It automatically loads root `AGENTS.md`, which routes cloud sessions here (`docs/TRAE_CLOUD.md`).
 - **Hard enforcement**: GitHub Actions CI (`guards.yml`, `lean_build.yml`, `independent-kernel.yml`, and branch protection) is the hard enforcement backstop.
-- **Protected paths excluded from unattended cloud queues**: Never edit protected governance or toolchain paths (root `TODO.md`, `.github/workflows/**`, `lakefile.lean`, `lean-toolchain`, `scripts/**`) or weaken locks in `SpecCheck.lean` / `Challenge.lean` during unattended cloud runs; fix proof or model root causes instead.
+- **Protected paths excluded from unattended cloud queues**: Never edit protected governance or toolchain paths (root `TODO.md`, `.github/workflows/**`, `lakefile.lean`, `lean-toolchain`, `scripts/**`) or weaken locks in `SpecCheck.lean` / `AuditEnv.lean` during unattended cloud runs; fix proof or model root causes instead.
 
 ## 2. 4-Lane Claiming & Continuous Queueing Protocol
 
