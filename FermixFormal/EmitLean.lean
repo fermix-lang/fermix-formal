@@ -79,4 +79,88 @@ theorem emit_lean_unknown_needs_export :
     NeedsExport (Interval.evalCmp .lt (Interval.Interval.range 0 10) (Interval.Interval.range 5 15)) = true := by
   decide
 
+/-! ## Non-Vacuous Operational Soundness (`#139` Upgrade) -/
+
+/-- Looks up the interval hypothesis recorded for `vid` in `hyps`, defaulting to `Interval.top`. -/
+def lookupInterval (hyps : List VarBound) (vid : VarId) : Interval.Interval :=
+  match hyps with
+  | [] => Interval.Interval.top
+  | b :: rest => if b.varId == vid then b.interval else lookupInterval rest vid
+
+private theorem lookupInterval_sound (hyps : List VarBound) (ρ : VarId → Interval.I64)
+    (vid : VarId) (henv : EnvSatisfies hyps ρ) :
+    (lookupInterval hyps vid).contains (ρ vid) := by
+  induction hyps with
+  | nil => exact Interval.Interval.top_contains (ρ vid)
+  | cons b rest ih =>
+      unfold lookupInterval
+      by_cases h : b.varId = vid
+      · subst h
+        simp only [beq_self_eq_true, ↓reduceIte]
+        exact henv b (List.mem_cons_self ..)
+      · have hne : (b.varId == vid) = false := beq_false_of_ne h
+        simp only [hne, Bool.false_eq_true, ↓reduceIte]
+        exact ih (fun b' hb' => henv b' (List.mem_cons_of_mem b hb'))
+
+/-- Evaluates a `ProofObligation` in the compiler's `BitVec 64` interval abstract domain. -/
+def evalExportedVerdict (ob : ProofObligation) : Interval.ContractVerdict :=
+  Interval.evalCmp ob.op (lookupInterval ob.hyps ob.lhs) (lookupInterval ob.hyps ob.rhs)
+
+/-- Non-vacuous soundness connecting the executable interval checker (`evalExportedVerdict`)
+to concrete `BitVec 64` evaluation across every matching runtime environment. -/
+theorem stmt_emit_lean_verdict_sound (ob : ProofObligation)
+    (hprov : evalExportedVerdict ob = .proven)
+    (ρ : VarId → Interval.I64) (henv : EnvSatisfies ob.hyps ρ) :
+    ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = true := by
+  have hL := lookupInterval_sound ob.hyps ρ ob.lhs henv
+  have hR := lookupInterval_sound ob.hyps ρ ob.rhs henv
+  exact (Interval.eval_cmp_sound ob.op _ _ (ρ ob.lhs) (ρ ob.rhs) hL hR).1 hprov
+
+/-- Positive witness: non-overlapping intervals `x ∈ [0, 9]`, `y ∈ [10, 20]` cause
+`evalExportedVerdict` to return `.proven` for `x < y`, and concrete valuation `ρ = (5, 12)`
+satisfies both hypotheses and `evalConcrete`. -/
+theorem stmt_emit_lean_verdict_pos_witness :
+    ∃ (ob : ProofObligation) (ρ : VarId → Interval.I64),
+      ob.schemaVersion = OBLIGATION_SCHEMA_VERSION ∧
+      evalExportedVerdict ob = .proven ∧
+      EnvSatisfies ob.hyps ρ ∧
+      ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = true := by
+  let ob : ProofObligation := {
+    id := 1
+    schemaVersion := OBLIGATION_SCHEMA_VERSION
+    hyps := [⟨0, Interval.Interval.range 0 9⟩, ⟨1, Interval.Interval.range 10 20⟩]
+    op := .lt
+    lhs := 0
+    rhs := 1
+  }
+  let ρ : VarId → Interval.I64 := fun v => if v = 0 then (5 : Interval.I64) else (12 : Interval.I64)
+  have hprov : evalExportedVerdict ob = .proven := by decide
+  have henv : EnvSatisfies ob.hyps ρ := by
+    intro b hb
+    simp [ob] at hb
+    rcases hb with rfl | rfl <;> simp [ρ, Interval.Interval.range, Interval.Interval.contains]
+  exact ⟨ob, ρ, rfl, hprov, henv, stmt_emit_lean_verdict_sound ob hprov ρ henv⟩
+
+/-- Negative counterexample: removing the upper bound on `lhs` drops `evalExportedVerdict` to
+`.unknown` and admits a concrete valuation `(15, 12)` that falsifies `x < y`. -/
+theorem stmt_emit_lean_verdict_neg_witness :
+    ∃ (ob : ProofObligation) (ρ : VarId → Interval.I64),
+      evalExportedVerdict ob ≠ .proven ∧
+      EnvSatisfies ob.hyps ρ ∧
+      ob.op.evalConcrete (ρ ob.lhs) (ρ ob.rhs) = false := by
+  let ob : ProofObligation := {
+    id := 2
+    schemaVersion := OBLIGATION_SCHEMA_VERSION
+    hyps := [⟨1, Interval.Interval.range 10 20⟩]
+    op := .lt
+    lhs := 0
+    rhs := 1
+  }
+  let ρ : VarId → Interval.I64 := fun v => if v = 0 then (15 : Interval.I64) else (12 : Interval.I64)
+  refine ⟨ob, ρ, by decide, ?_, by decide⟩
+  intro b hb
+  simp [ob] at hb
+  subst hb
+  simp [ρ, Interval.Interval.range, Interval.Interval.contains]
+
 end FermixFormal.EmitLean
