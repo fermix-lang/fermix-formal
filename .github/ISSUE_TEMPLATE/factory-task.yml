@@ -1,0 +1,37 @@
+name: Factory Task
+description: Scoped formalization, governance, or docs task for contributors and agents
+title: "[factory] "
+labels: ["factory-task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One crisp outcome this task should achieve.
+      placeholder: Prove X invariant in FermixFormal/Module.lean or update Y governance doc.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete checks that define done.
+      placeholder: |
+        - `python3 scripts/check_no_secrets.py --tree` passes
+        - `python3 scripts/verify_ssot.py` passes
+        - `lake build --wfail FermixFormalCore Solution SpecCheck fmx-tv` passes
+        - Zero `sorry`, `admit`, `native_decide`, or custom `axiom`
+    validations:
+      required: true
+  - type: textarea
+    id: forbidden_boundaries
+    attributes:
+      label: Forbidden Boundaries
+      description: Files, invariants, or changes this task must NOT touch.
+      value: |
+        - Do NOT modify `lean-toolchain` (toolchain version freeze: `leanprover/lean4:v4.36.0`).
+        - Do NOT weaken locks in `SpecCheck.lean` or relax checks in `AuditEnv.lean`.
+        - Do NOT introduce external Lean dependencies, `sorry`, `admit`, `native_decide`, or custom axioms.
+        - Do NOT touch unrelated `.github/workflows/` or `scripts/` files unless explicitly scoped above.
+    validations:
+      required: true
