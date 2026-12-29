@@ -12,14 +12,15 @@ Formalizes Fermix's ABI 1.0 pre-freeze `"FMX1"` Monotonic-Prefix Protocol Witnes
   - offset `20..24`: `_pad : u32` (MUST be `0U`)
   - offset `24..56`: `interface_hash[4] : u64[4]` (32B, full 256-bit SHA-256 of
     `<pkg>::<module>::<Interface>` + canonical prefix slot signatures, 4 big-endian 64-bit limbs)
-  - offset `56..64`: `reserved : u64` (MUST be `0`)
+  - offset `56..64`: `reserved : u64` (MBZ-on-write, ignore-unless-flagged-on-read per `docs/abi.md`)
 - Fixed `drop_fn` slot at offset `64` (`64 + 0 * ptrSize`).
 - Method slot `i` at offset `64 + (1 + i) * ptrSize` with exclusive end `64 + (2 + i) * ptrSize`.
 - Minimum table bytes: `pwtTableBytes slotCount ptrSize = 64 + (1 + slotCount) * ptrSize`.
 - Cold/hot validation split:
   - Cold path validates full `FmxAbiHeader`, `_pad == 0`, 256-bit `interface_hash[4]`,
-    `header.struct_bytes ≥ pwtTableBytes slot_count ptrSize` (monotonic tail-append safe),
-    and `reserved == 0`.
+    and `header.struct_bytes ≥ pwtTableBytes slot_count ptrSize` (monotonic tail-append safe);
+    `reserved` is ignored on read unless an `INCOMPAT` flag bit is set.
+  - Producer invariant (`PwtProducerHeaderValid`) enforces `reserved = 0` (MBZ-on-write).
   - Hot path checks only `i < slot_count` and nullable slot fallback (`none` → default thunk).
 - Monotonic-prefix subtyping `PrefixSub ptrSize v1 v2` (reflexive, transitive, slot-refining,
   and closed under append-only trailing slot additions).
@@ -146,29 +147,32 @@ structure PwtTable where
 
 /-- Cold-path validation run once when binding a PWT handle:
 checks full `FmxAbiHeader` (`struct_bytes ≥ pwtTableBytes slot_count ptrSize`, monotonic
-tail-append safe), `_pad == 0`, all 4 limbs of the 256-bit `interface_hash[4]`, and
-`reserved == 0`. -/
+tail-append safe), `_pad == 0`, and all 4 limbs of the 256-bit `interface_hash[4]`.
+Matches `docs/abi.md` and `abi_ir.fmx` (`fmx_pwt_header_is_valid` in C and Rust):
+`reserved` is MBZ-on-write and MUST be ignored on read unless an incompatible flag is set. -/
 def pwtColdValidate (ptrSize : Nat) (expH0 expH1 expH2 expH3 : Nat) (h : PwtHeader) : Bool :=
   abiHeaderValid (pwtTableBytes h.slot_count ptrSize) h.header &&
   (h.pad == 0) &&
   (h.interface_hash0 == expH0) &&
   (h.interface_hash1 == expH1) &&
   (h.interface_hash2 == expH2) &&
-  (h.interface_hash3 == expH3) &&
-  (h.reserved == 0)
+  (h.interface_hash3 == expH3)
 
-/-- Structural validity of `FmxPwtHeader` for pointer width `ptrSize`:
+/-- Structural read/cold validity of `FmxPwtHeader` for pointer width `ptrSize`:
 exact `"FMX1"` magic, major version `1`, 16-bit `abi_minor`, zero `INCOMPAT` flags,
 `header.struct_bytes ≥ pwtTableBytes slot_count ptrSize` (monotonic tail-append safe),
-`_pad = 0`, and `reserved = 0`. -/
+and `_pad = 0`. `reserved` is ignored on read unless an `INCOMPAT` flag bit is set. -/
 def PwtHeaderValid (ptrSize : Nat) (h : PwtHeader) : Prop :=
   h.header.abi_magic = PWT_MAGIC ∧
   h.header.abi_major = PWT_ABI_MAJOR ∧
   h.header.abi_minor < 65536 ∧
   incompatFlags h.header.flags = 0 ∧
   h.header.struct_bytes ≥ pwtTableBytes h.slot_count ptrSize ∧
-  h.pad = 0 ∧
-  h.reserved = 0
+  h.pad = 0
+
+/-- Producer-side MBZ-on-write validity: read validity plus `reserved = 0`. -/
+def PwtProducerHeaderValid (ptrSize : Nat) (h : PwtHeader) : Prop :=
+  PwtHeaderValid ptrSize h ∧ h.reserved = 0
 
 /-- Exact equivalence between `pwtColdValidate` and `PwtHeaderValid` plus hash equality. -/
 theorem pwtColdValidate_iff (ptrSize expH0 expH1 expH2 expH3 : Nat) (h : PwtHeader) :
@@ -283,9 +287,9 @@ theorem prefixSub_append_valid {ptrSize : Nat} {v : PwtTable}
     (hMinorGe : v.header.header.abi_minor ≤ newMinor) (hMinorLt : newMinor < 65536)
     (newSlots : List (Option Nat)) :
     PrefixSub ptrSize v (appendPwtSlots ptrSize v newMinor newSlots) := by
-  have ⟨⟨hMag, hMaj, _, hFlags, _, _, _⟩, hLen⟩ := hv
+  have ⟨⟨hMag, hMaj, _, hFlags, _, _⟩, hLen⟩ := hv
   have hvNew : PwtTableValid ptrSize (appendPwtSlots ptrSize v newMinor newSlots) := by
-    refine ⟨⟨hMag, hMaj, hMinorLt, hFlags, Nat.le_max_right _ _, rfl, rfl⟩, ?_⟩
+    refine ⟨⟨hMag, hMaj, hMinorLt, hFlags, Nat.le_max_right _ _, rfl⟩, ?_⟩
     simp [appendPwtSlots, List.length_append, hLen]
   refine ⟨hv, hvNew, rfl, rfl, rfl, rfl, hMinorGe, Nat.le_add_right _ _, Nat.le_max_left _ _, ?_⟩
   intro i hi1 hi2 sig hsig
@@ -486,19 +490,38 @@ theorem pwt_nullable_slot_fallback_witness :
     pwtDispatch 8 (examplePwtV1_1 8) provNull 2 = some (.defaultFallback 2 103) := by
   decide
 
-/-- Theorem (`pwt_cold_rejects_bad_pad_reserved_or_hash_witness`): cold validation rejects
-non-zero `_pad`, non-zero `reserved`, mismatched 256-bit hash limb, or truncated `struct_bytes`. -/
-theorem pwt_cold_rejects_bad_pad_reserved_or_hash_witness :
+/-- Theorem (`pwt_cold_rejects_bad_pad_incompat_hash_or_trunc_witness`): cold validation rejects
+non-zero `_pad`, non-zero `INCOMPAT` flag bit, mismatched 256-bit hash limb, or truncated `struct_bytes`. -/
+theorem pwt_cold_rejects_bad_pad_incompat_hash_or_trunc_witness :
     let h := (examplePwtV1_0 8).header
     pwtColdValidate 8 h.interface_hash0 h.interface_hash1 h.interface_hash2 h.interface_hash3
       { h with pad := 1 } = false ∧
     pwtColdValidate 8 h.interface_hash0 h.interface_hash1 h.interface_hash2 h.interface_hash3
-      { h with reserved := 1 } = false ∧
+      { h with header := { h.header with flags := 0x00010000 } } = false ∧
     pwtColdValidate 8 h.interface_hash0 h.interface_hash1 h.interface_hash2 h.interface_hash3
       { h with interface_hash3 := 0 } = false ∧
     pwtColdValidate 8 h.interface_hash0 h.interface_hash1 h.interface_hash2 h.interface_hash3
       { h with header := { h.header with struct_bytes := 87 } } = false := by
   decide
+
+/-- Theorem (`pwt_cold_accepts_nonzero_reserved_without_incompat_flag`): per `docs/abi.md`
+(MBZ-on-write, ignore-unless-flagged-on-read), a consumer accepts a provider whose `reserved`
+field is non-zero when no `INCOMPAT` flag bit is set. -/
+theorem pwt_cold_accepts_nonzero_reserved_without_incompat_flag :
+    let h := (examplePwtV1_0 8).header
+    pwtColdValidate 8 h.interface_hash0 h.interface_hash1 h.interface_hash2 h.interface_hash3
+      { h with reserved := 1 } = true := by
+  decide
+
+/-- Theorem (`pwt_producer_enforces_reserved_zero_mbz`): producers still MUST emit `reserved = 0`. -/
+theorem pwt_producer_enforces_reserved_zero_mbz :
+    let h := (examplePwtV1_0 8).header
+    PwtProducerHeaderValid 8 h ∧
+    ¬ PwtProducerHeaderValid 8 { h with reserved := 1 } := by
+  constructor
+  · exact ⟨⟨rfl, rfl, by decide, rfl, by decide, rfl⟩, rfl⟩
+  · intro ⟨_, hRes⟩
+    simp at hRes
 
 /-- Theorem (`pwt_rejects_reordered_or_mutated_slot_witness`): reordering existing slots
 (`[some 101, some 102] -> [some 102, some 101]`) or mutating an existing slot signature
@@ -525,7 +548,7 @@ theorem pwt_rejects_reordered_or_mutated_slot_witness :
 /-- Theorem (`pwt_v1_0_consumer_accepts_v1_1_provider`):
 Under monotonic prefix evolution from `v1_0` to `v1_1` (non-decreasing `slot_count`,
 tail growth of `struct_bytes`, unchanged root-prefix `interface_hash[4]`, `_pad = 0`,
-`reserved = 0`, `abi_minor < 65536`, and zero `INCOMPAT` flags):
+`abi_minor < 65536`, and zero `INCOMPAT` flags; `reserved` ignored on read):
 1. The `v1.0` consumer's cold validator accepts the `v1.1` provider header.
 2. Every slot index `i < v1_0.header.slot_count` stays strictly in bounds inside `v1_1`.
 3. Every non-null `v1.0` method slot dispatches identically to `.providerSlot i sig`. -/
