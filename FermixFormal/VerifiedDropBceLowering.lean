@@ -965,4 +965,179 @@ theorem buggy_direct_field_overwrite_leaks_old_value_witness :
     evalDropCore (buggyLowerFieldDropProgramDirectOverwrite prog) ≠ evalFieldDropSurfProgram prog := by
   decide
 
+/-! ## Section D: `errdefer` + Local Drops on `fail` & Async Cancellation (Batch-2 `P0-6`) -/
+
+/-- Exit path of a lexical resource scope (`CORE_DROP_ERRDEFER`). -/
+inductive ScopeExitKind where
+  | normal
+  | failExit
+  | cancelExit
+  deriving Repr, DecidableEq
+
+/-- Resource lifecycle operation recorded on the lexical scope stack. -/
+inductive ErrDeferOp where
+  | acquire (id : LocalId)
+  | regErrDefer (id : LocalId)
+  | dropLocal (id : LocalId)
+  deriving Repr, DecidableEq
+
+/-- Observable cleanup event emitted during scope unwinding. -/
+inductive CleanupEvent where
+  | evDrop (id : LocalId)
+  | evErrDefer (id : LocalId)
+  deriving Repr, DecidableEq
+
+/-- Resource id referenced by a `CleanupEvent`. -/
+def CleanupEvent.id : CleanupEvent → LocalId
+  | .evDrop id => id
+  | .evErrDefer id => id
+
+/-- Entry stored on the runtime LIFO unwind stack. -/
+inductive StackEntry where
+  | res (id : LocalId)
+  | errHandler (id : LocalId)
+  deriving Repr, DecidableEq
+
+def StackEntry.id : StackEntry → LocalId
+  | .res id => id
+  | .errHandler id => id
+
+/-- Remove the first occurrence of resource `id` when explicitly dropped before exit. -/
+def removeLiveRes (id : LocalId) : List StackEntry → List StackEntry
+  | [] => []
+  | .res r :: rest => if r == id then rest else .res r :: removeLiveRes id rest
+  | e :: rest => e :: removeLiveRes id rest
+
+/-- Collect the LIFO stack of still-live resources and registered `errdefer` handlers. -/
+def buildUnwindStack : List ErrDeferOp → List StackEntry → List StackEntry
+  | [], stk => stk
+  | .acquire id :: rest, stk => buildUnwindStack rest (.res id :: stk)
+  | .regErrDefer id :: rest, stk => buildUnwindStack rest (.errHandler id :: stk)
+  | .dropLocal id :: rest, stk => buildUnwindStack rest (removeLiveRes id stk)
+
+/-- Unwind a LIFO stack according to `ScopeExitKind`. -/
+def unwindErrDeferStack (exit : ScopeExitKind) : List StackEntry → List CleanupEvent
+  | [] => []
+  | .res id :: rest => .evDrop id :: unwindErrDeferStack exit rest
+  | .errHandler id :: rest =>
+      match exit with
+      | .normal => unwindErrDeferStack exit rest
+      | .failExit | .cancelExit => .evErrDefer id :: unwindErrDeferStack exit rest
+
+/-- All live resource ids acquired and not yet dropped on the unwind stack. -/
+def liveResourceIds (stk : List StackEntry) : List LocalId :=
+  stk.filterMap fun
+    | .res id => some id
+    | .errHandler _ => none
+
+/-- All ids present on the unwind stack in LIFO order. -/
+def expectedLifoIds (exit : ScopeExitKind) (stk : List StackEntry) : List LocalId :=
+  stk.filterMap fun
+    | .res id => some id
+    | .errHandler id =>
+        match exit with
+        | .normal => none
+        | .failExit | .cancelExit => some id
+
+/-- Zero leaks: every live resource id appears in the cleanup trace. -/
+def ZeroLeaks (stk : List StackEntry) (trace : List CleanupEvent) : Prop :=
+  ∀ id ∈ liveResourceIds stk, id ∈ trace.map CleanupEvent.id
+
+/-- Zero double-drops: no resource/handler id is released more than once. -/
+def ZeroDoubleDrops (trace : List CleanupEvent) : Prop :=
+  (trace.map CleanupEvent.id).Nodup
+
+private theorem unwind_map_eq_expected_on_err :
+    ∀ (exit : ScopeExitKind) (stk : List StackEntry),
+      (exit = .failExit ∨ exit = .cancelExit) →
+      (unwindErrDeferStack exit stk).map CleanupEvent.id = expectedLifoIds exit stk
+  | _, [], _ => rfl
+  | exit, .res id :: rest, hex => by
+      have ih := unwind_map_eq_expected_on_err exit rest hex
+      simp [unwindErrDeferStack, expectedLifoIds, CleanupEvent.id] at ih ⊢
+      exact ih
+  | exit, .errHandler id :: rest, hex => by
+      have ih := unwind_map_eq_expected_on_err exit rest hex
+      rcases hex with rfl | rfl <;>
+        (simp only [unwindErrDeferStack, expectedLifoIds, List.map_cons, List.filterMap_cons, CleanupEvent.id]; exact congrArg (id :: ·) ih)
+
+private theorem expected_eq_map_id_on_err :
+    ∀ (exit : ScopeExitKind) (stk : List StackEntry),
+      (exit = .failExit ∨ exit = .cancelExit) →
+      expectedLifoIds exit stk = stk.map StackEntry.id
+  | _, [], _ => rfl
+  | exit, .res id :: rest, hex => by
+      have ih := expected_eq_map_id_on_err exit rest hex
+      simp only [expectedLifoIds, List.filterMap_cons, List.map_cons, StackEntry.id]
+      exact congrArg (id :: ·) ih
+  | exit, .errHandler id :: rest, hex => by
+      have ih := expected_eq_map_id_on_err exit rest hex
+      rcases hex with rfl | rfl <;>
+        (simp only [expectedLifoIds, List.filterMap_cons, List.map_cons, StackEntry.id]; exact congrArg (id :: ·) ih)
+
+private theorem liveResourceIds_subset_map_id :
+    ∀ (stk : List StackEntry) {id : LocalId},
+      id ∈ liveResourceIds stk → id ∈ stk.map StackEntry.id
+  | [], _, h => by simp [liveResourceIds] at h
+  | .res r :: rest, id, h => by
+      simp only [liveResourceIds, List.filterMap_cons, List.mem_cons] at h
+      simp only [List.map_cons, StackEntry.id, List.mem_cons]
+      rcases h with rfl | hrest
+      · exact Or.inl rfl
+      · exact Or.inr (liveResourceIds_subset_map_id rest hrest)
+  | .errHandler _ :: rest, id, h => by
+      simp only [liveResourceIds, List.filterMap_cons] at h
+      simp only [List.map_cons, List.mem_cons]
+      exact Or.inr (liveResourceIds_subset_map_id rest h)
+
+/-- **Batch-2 `P0-6`**: Formalizes `errdefer` + local ownership drops on `fail` early-exit and
+async cancellation paths: strict LIFO order, zero leaks, zero double-drops. -/
+theorem stmt_fcore_v2_errdefer_lifo_cancel_e2e_sound
+    (ops : List ErrDeferOp) (exit : ScopeExitKind) :
+    let stk := buildUnwindStack ops []
+    let trace := unwindErrDeferStack exit stk
+    (stk.map StackEntry.id).Nodup →
+    (exit = .failExit ∨ exit = .cancelExit) →
+    trace.map CleanupEvent.id = expectedLifoIds exit stk ∧
+    ZeroLeaks stk trace ∧
+    ZeroDoubleDrops trace := by
+  intro stk trace hnodup hex
+  have h1 := unwind_map_eq_expected_on_err exit stk hex
+  have h2 := expected_eq_map_id_on_err exit stk hex
+  have heq : trace.map CleanupEvent.id = stk.map StackEntry.id := h1.trans h2
+  refine ⟨h1, ?_, ?_⟩
+  · intro id hmem
+    rw [heq]
+    exact liveResourceIds_subset_map_id stk hmem
+  · unfold ZeroDoubleDrops
+    rw [heq]
+    exact hnodup
+
+/-- **Batch-2 `P0-6` positive witness**: multi-resource block with `errdefer` exiting via
+both `failExit` and `cancelExit` in strict LIFO order. -/
+theorem stmt_fcore_v2_errdefer_lifo_cancel_e2e_pos_witness :
+    let ops : List ErrDeferOp := [.acquire 0, .regErrDefer 1, .acquire 2]
+    let stk := buildUnwindStack ops []
+    (stk.map StackEntry.id).Nodup ∧
+    (unwindErrDeferStack .failExit stk = [.evDrop 2, .evErrDefer 1, .evDrop 0]) ∧
+    (unwindErrDeferStack .cancelExit stk = [.evDrop 2, .evErrDefer 1, .evDrop 0]) ∧
+    ZeroLeaks stk (unwindErrDeferStack .failExit stk) ∧
+    ZeroDoubleDrops (unwindErrDeferStack .failExit stk) := by
+  refine ⟨by decide, rfl, rfl, ?_, by unfold ZeroDoubleDrops; decide⟩
+  intro id hmem
+  simp [buildUnwindStack, liveResourceIds, unwindErrDeferStack, CleanupEvent.id] at hmem ⊢
+  rcases hmem with rfl | rfl <;> simp
+
+/-- **Batch-2 `P0-6` negative witness**: omitting a release leaks, duplicating violates `ZeroDoubleDrops`. -/
+theorem stmt_fcore_v2_errdefer_lifo_cancel_e2e_neg_witness :
+    let ops : List ErrDeferOp := [.acquire 0, .regErrDefer 1, .acquire 2]
+    let stk := buildUnwindStack ops []
+    let leakedTrace : List CleanupEvent := [.evDrop 2, .evErrDefer 1]
+    let doubleDropTrace : List CleanupEvent := [.evDrop 2, .evErrDefer 1, .evDrop 0, .evDrop 0]
+    ¬ ZeroLeaks stk leakedTrace ∧ ¬ ZeroDoubleDrops doubleDropTrace := by
+  refine ⟨?_, by unfold ZeroDoubleDrops; decide⟩
+  intro hzl
+  have h0 := hzl 0 (by simp [buildUnwindStack, liveResourceIds])
+  simp [CleanupEvent.id] at h0
+
 end FermixFormal.VerifiedDropBceLowering

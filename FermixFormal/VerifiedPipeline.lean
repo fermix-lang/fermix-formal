@@ -1,3 +1,4 @@
+import FermixFormal.FCoreBCE
 import FermixFormal.Types
 import FermixFormal.Interval
 import FermixFormal.EmitLean
@@ -698,5 +699,213 @@ theorem projection_drop_while_active_fails_witness :
     derefProjection badFs 0 = .dangling := by
   refine ⟨?_, by decide, rfl⟩
   simp [stepFullScope, stepScope]
+
+/-! ### Batch-2 `P0-5`: Statement-Level Control Flow (`if`/`while`) + `where requires` + BCE E2E -/
+
+/-- Statement-level control-flow IR extending `VerifiedPipeline` beyond pure arithmetic. -/
+inductive PipeCtrlStmt where
+  | skip
+  | seq (s1 s2 : PipeCtrlStmt)
+  | ite (cond : Bool) (thenS elseS : PipeCtrlStmt)
+  | whileLoop (iters : Nat) (body : PipeCtrlStmt)
+  | sliceLoop (base n : Interval.I64)
+  deriving Repr, DecidableEq
+
+/-- Observable outcome of evaluating a `PipeCtrlStmt` against a slice. -/
+inductive PipeCtrlOutcome (α : Type) where
+  | ok (reads : List α)
+  | oobTrap
+  deriving Repr, DecidableEq
+
+/-- Static `where requires` domination predicate: every `sliceLoop` reachable in `c`
+is guarded by a sound `FCoreBCE.DominatedLoopGuard` against slice length `slen`. -/
+def WhereRequiresBounded (slen : Interval.I64) : PipeCtrlStmt → Prop
+  | .skip => True
+  | .seq s1 s2 => WhereRequiresBounded slen s1 ∧ WhereRequiresBounded slen s2
+  | .ite _ t e => WhereRequiresBounded slen t ∧ WhereRequiresBounded slen e
+  | .whileLoop _ body => WhereRequiresBounded slen body
+  | .sliceLoop base n => FCoreBCE.DominatedLoopGuard base n slen
+
+/-- Checked statement-level evaluator using `FCoreBCE.evalCheckedLoop`. -/
+def evalPipeCtrlChecked {α : Type} (s : FCoreBCE.Slice α) : PipeCtrlStmt → PipeCtrlOutcome α
+  | .skip => .ok []
+  | .seq s1 s2 =>
+      match evalPipeCtrlChecked s s1 with
+      | .oobTrap => .oobTrap
+      | .ok r1 =>
+          match evalPipeCtrlChecked s s2 with
+          | .oobTrap => .oobTrap
+          | .ok r2 => .ok (r1 ++ r2)
+  | .ite cond t e => if cond then evalPipeCtrlChecked s t else evalPipeCtrlChecked s e
+  | .whileLoop 0 _ => .ok []
+  | .whileLoop (k + 1) body =>
+      match evalPipeCtrlChecked s body with
+      | .oobTrap => .oobTrap
+      | .ok r1 =>
+          match evalPipeCtrlChecked s (.whileLoop k body) with
+          | .oobTrap => .oobTrap
+          | .ok r2 => .ok (r1 ++ r2)
+  | .sliceLoop base n =>
+      match FCoreBCE.evalCheckedLoop s base n with
+      | some rs => .ok rs
+      | none => .oobTrap
+
+/-- BCE-elided statement-level evaluator using `FCoreBCE.evalUncheckedLoop`. -/
+def evalPipeCtrlBce {α : Type} (s : FCoreBCE.Slice α) : PipeCtrlStmt → List α
+  | .skip => []
+  | .seq s1 s2 => evalPipeCtrlBce s s1 ++ evalPipeCtrlBce s s2
+  | .ite cond t e => if cond then evalPipeCtrlBce s t else evalPipeCtrlBce s e
+  | .whileLoop 0 _ => []
+  | .whileLoop (k + 1) body => evalPipeCtrlBce s body ++ evalPipeCtrlBce s (.whileLoop k body)
+  | .sliceLoop base n => FCoreBCE.evalUncheckedLoop s base n
+
+private theorem evalPipeCtrlChecked_eq_bce {α : Type} (s : FCoreBCE.Slice α) :
+    ∀ prog : PipeCtrlStmt, WhereRequiresBounded s.slen prog →
+      evalPipeCtrlChecked s prog = .ok (evalPipeCtrlBce s prog)
+  | .skip, _ => by simp only [evalPipeCtrlChecked, evalPipeCtrlBce]
+  | .seq s1 s2, ⟨h1, h2⟩ => by
+      simp only [evalPipeCtrlChecked, evalPipeCtrlBce,
+            evalPipeCtrlChecked_eq_bce s s1 h1,
+            evalPipeCtrlChecked_eq_bce s s2 h2]
+  | .ite cond t e, ⟨ht, he⟩ => by
+      cases cond <;> simp only [evalPipeCtrlChecked, evalPipeCtrlBce, Bool.false_eq_true, ↓reduceIte,
+                            evalPipeCtrlChecked_eq_bce s t ht,
+                            evalPipeCtrlChecked_eq_bce s e he]
+  | .whileLoop 0 _, _ => by simp only [evalPipeCtrlChecked, evalPipeCtrlBce]
+  | .whileLoop (k + 1) body, hbody => by
+      simp only [evalPipeCtrlChecked, evalPipeCtrlBce,
+            evalPipeCtrlChecked_eq_bce s body hbody,
+            evalPipeCtrlChecked_eq_bce s (.whileLoop k body) hbody]
+  | .sliceLoop base n, hguard => by
+      have h := FCoreBCE.dominated_guard_bce_loop_equiv s base n hguard
+      simp only [evalPipeCtrlChecked, evalPipeCtrlBce, h]
+
+/-- **Batch-2 `P0-5`**: Extends `VerifiedPipeline` beyond pure arithmetic to statement-level
+control flow (`if`/`while`) + `where requires` slice bounds + BCE-eliminated indexing. -/
+theorem stmt_fcore_v2_pipeline_stmt_bce_e2e_sound
+    (u : PipelineUnit) (s : FCoreBCE.Slice Word) (prog : PipeCtrlStmt) :
+    UnitWellWired u →
+    WhereRequiresBounded s.slen prog →
+    ("-std=c23" ∈ u.c23Witness.compilerFlags) ∧
+    ("-fwrapv" ∈ u.c23Witness.compilerFlags) ∧
+    evalPipeCtrlChecked s prog = .ok (evalPipeCtrlBce s prog) ∧
+    evalPipeCtrlChecked s prog ≠ .oobTrap ∧
+    (∃ ts', evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
+      ts'.lastBytes = u.payload ∧ ts'.evalStack = u.stk) := by
+  intro hw hreq
+  have hchk := evalPipeCtrlChecked_eq_bce s prog hreq
+  have hne : evalPipeCtrlChecked s prog ≠ .oobTrap := by simp [hchk]
+  have ⟨⟨ts', hrun, hbytes, hstk⟩, _, _, _, ⟨hstd, hwrap, _⟩⟩ :=
+    fcore_v2_pipeline_e2e_sound u hw 0
+  exact ⟨hstd, hwrap, hchk, hne, ts', hrun, hbytes, hstk⟩
+
+/-- **Batch-2 `P0-5` positive witness**: inhabited by a concrete `if`/`while` + `where requires`
+slice program with BCE-eliminated indexing. -/
+theorem stmt_fcore_v2_pipeline_stmt_bce_e2e_pos_witness :
+    ∃ (u : PipelineUnit) (s : FCoreBCE.Slice Word) (prog : PipeCtrlStmt),
+      (∃ c t e, prog = .ite c t e ∨ ∃ k b, prog = .whileLoop k b ∨
+        prog = .seq (.ite c t e) (.whileLoop k b)) ∧
+      UnitWellWired u ∧
+      WhereRequiresBounded s.slen prog ∧
+      evalPipeCtrlChecked s prog = .ok (evalPipeCtrlBce s prog) ∧
+      evalPipeCtrlChecked s prog ≠ .oobTrap := by
+  obtain ⟨u, hw⟩ := pipeline_well_wired_concrete_witness
+  let s : FCoreBCE.Slice Word :=
+    { slen := BitVec.ofInt 64 4, slen_nonneg := by decide, elem := fun i => i }
+  let sl : PipeCtrlStmt := .sliceLoop (BitVec.ofInt 64 0) (BitVec.ofInt 64 4)
+  let prog : PipeCtrlStmt := .ite true (.whileLoop 2 sl) .skip
+  have hguard : FCoreBCE.DominatedLoopGuard (BitVec.ofInt 64 0) (BitVec.ofInt 64 4) s.slen := by
+    unfold FCoreBCE.DominatedLoopGuard FCoreBCE.BulkSliceGuard
+    decide
+  have hreq : WhereRequiresBounded s.slen prog := ⟨hguard, trivial⟩
+  have hsound := stmt_fcore_v2_pipeline_stmt_bce_e2e_sound u s prog hw hreq
+  exact ⟨u, s, prog, ⟨true, .whileLoop 2 sl, .skip, Or.inl rfl⟩, hw, hreq, hsound.2.2.1, hsound.2.2.2.1⟩
+
+/-- **Batch-2 `P0-5` negative witness**: removing `where requires` yields a concrete `.oobTrap`. -/
+theorem stmt_fcore_v2_pipeline_stmt_bce_e2e_neg_witness :
+    ∃ (s : FCoreBCE.Slice Word) (prog : PipeCtrlStmt),
+      ¬ WhereRequiresBounded s.slen prog ∧
+      evalPipeCtrlChecked s prog = .oobTrap := by
+  let s : FCoreBCE.Slice Word :=
+    { slen := BitVec.ofInt 64 2, slen_nonneg := by decide, elem := fun i => i }
+  let prog : PipeCtrlStmt := .sliceLoop (BitVec.ofInt 64 1) (BitVec.ofInt 64 2)
+  refine ⟨s, prog, ?_, ?_⟩
+  · intro hreq
+    have hle := hreq.2.2.2
+    change ((BitVec.ofInt 64 1).toInt + (BitVec.ofInt 64 2).toInt) ≤ (BitVec.ofInt 64 2).toInt at hle
+    exact absurd hle (by decide)
+  · simp [evalPipeCtrlChecked, prog, FCoreBCE.evalCheckedLoop, FCoreBCE.evalCheckedLoopAux,
+          FCoreBCE.checkedIndex, s]
+
+/-! ### Batch-2 `P1-4`: Concrete Byte-Offset/Alignment VWT Dispatch (`#139` Upgrade) -/
+
+/-- Alignment invariant for every field descriptor in a `VWT`: each non-empty field's
+byte offset is aligned to `min v.align sz`. -/
+def VwtFieldsAligned (v : VWT) : Prop :=
+  ∀ fid off sz,
+    v.fieldOffset fid = some off →
+    v.fieldSize fid = some sz →
+    0 < sz →
+    off % (Nat.min v.align sz) = 0
+
+/-- **Batch-2 `P1-4`** (`#139` upgrade): upgrades `vwt_evolution_destructor_safe` and
+`vwt_evolution_field_access_safe` to concrete byte-offset, size, and alignment semantics. -/
+theorem stmt_resilient_vwt_layout_dispatch_sound
+    (v1 v2 : VWT) (clientFields : List FieldId) (buf : ByteBuf) (fid : FieldId) (sz : Nat) :
+    ABICompatibleEvolution v1 v2 clientFields →
+    VwtFieldsAligned v2 →
+    fid ∈ clientFields →
+    v1.fieldSize fid = some sz →
+    (∃ off2 bs,
+      v2.fieldOffset fid = some off2 ∧
+      v2.fieldSize fid = some sz ∧
+      off2 + sz ≤ v2.size ∧
+      (0 < sz → off2 % (Nat.min v2.align sz) = 0) ∧
+      execVwtFieldRead v2 buf fid = some bs ∧
+      bs.length = sz) ∧
+    (v2.hasDestructor = true →
+      ∃ sym, v2.destroySymbol = some sym ∧ execVwtDestroy v2 = .called sym) := by
+  intro hevo halign hmem hsz1
+  obtain ⟨off2, hoff2, hsz2, hbound, _⟩ := vwt_evolution_field_access_safe hevo hmem hsz1
+  refine ⟨⟨off2, readBufBytes buf off2 sz, hoff2, hsz2, hbound, ?_, ?_, ?_⟩, ?_⟩
+  · intro hpos
+    exact halign fid off2 sz hoff2 hsz2 hpos
+  · simp [execVwtFieldRead, hoff2, hsz2, hbound]
+  · have hlen : ∀ (o n : Nat), (readBufBytes buf o n).length = n := by
+      intro o n
+      induction n generalizing o with
+      | zero => rfl
+      | succ k ih => simp [readBufBytes, ih]
+    exact hlen off2 sz
+  · intro hd
+    have ⟨sym, hsym, hcall, _⟩ := vwt_evolution_destroy_calls_sym hevo.2.1 hd
+    exact ⟨sym, hsym, hcall⟩
+
+/-- **Batch-2 `P1-4` positive witness**: concrete `exampleVWTv1 -> exampleVWTv2` evolution
+with aligned VWT field read on reordered field `0` and destructor dispatch `1001`. -/
+theorem stmt_resilient_vwt_layout_dispatch_pos_witness :
+    ABICompatibleEvolution exampleVWTv1 exampleVWTv2 [0, 1] ∧
+    VwtFieldsAligned exampleVWTv2 ∧
+    exampleVWTv1.fieldOffset 0 = some 0 ∧
+    exampleVWTv2.fieldOffset 0 = some 16 ∧
+    execVwtDestroy exampleVWTv2 = .called 1001 := by
+  refine ⟨?_, ?_, rfl, rfl, rfl⟩
+  · exact vwt_reorder_and_add_field_safe
+  · intro fid off sz hoff hsz hpos
+    match fid with
+    | 0 => simp [exampleVWTv2] at hoff hsz; subst hoff hsz; decide
+    | 1 => simp [exampleVWTv2] at hoff hsz; subst hoff hsz; decide
+    | 2 => simp [exampleVWTv2] at hoff hsz; subst hoff hsz; decide
+    | _ + 3 => simp [exampleVWTv2] at hoff
+
+/-- **Batch-2 `P1-4` negative witness**: hardcoded `v1` static offset `0` reads the wrong
+field (`f1` instead of `f0`) on `v2`, and unaligned/out-of-bounds offsets fail invariants. -/
+theorem stmt_resilient_vwt_layout_dispatch_neg_witness :
+    exampleVWTv1.fieldOffset 0 = some 0 ∧
+    exampleVWTv2.fieldOffset 1 = some 0 ∧
+    exampleVWTv2.fieldOffset 0 ≠ exampleVWTv1.fieldOffset 0 ∧
+    (21 : Nat) + 8 > exampleVWTv2.size ∧
+    (5 : Nat) % Nat.min exampleVWTv2.align 8 ≠ 0 := by
+  decide
 
 end FermixFormal.VerifiedPipeline

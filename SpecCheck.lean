@@ -4397,3 +4397,106 @@ example :
   DagArena.stmt_adr10_flat_arena_dag_acyclic_and_bounds_neg_witness
 
 end SpecCheck.Batch2Queue
+
+/-! ## Batch-2 Proof-Queue Locks (`P0-5`, `P0-6`, `P1-4`) -/
+
+namespace SpecCheck.Batch2QueueRest
+
+open FermixFormal
+
+example (u : VerifiedPipeline.PipelineUnit) (s : FCoreBCE.Slice Interval.I64)
+    (prog : VerifiedPipeline.PipeCtrlStmt) :
+    VerifiedPipeline.UnitWellWired u →
+    VerifiedPipeline.WhereRequiresBounded s.slen prog →
+    ("-std=c23" ∈ u.c23Witness.compilerFlags) ∧
+    ("-fwrapv" ∈ u.c23Witness.compilerFlags) ∧
+    VerifiedPipeline.evalPipeCtrlChecked s prog = .ok (VerifiedPipeline.evalPipeCtrlBce s prog) ∧
+    VerifiedPipeline.evalPipeCtrlChecked s prog ≠ .oobTrap ∧
+    (∃ ts', FCoreV2Lowering.evalTargetProg u.proven
+        (FCoreV2Lowering.liftState u.st u.stk) (FCoreV2Lowering.lowerV2Stmt u.body) = some ts' ∧
+      ts'.lastBytes = u.payload ∧ ts'.evalStack = u.stk) :=
+  @VerifiedPipeline.stmt_fcore_v2_pipeline_stmt_bce_e2e_sound u s prog
+
+example :
+    ∃ (u : VerifiedPipeline.PipelineUnit) (s : FCoreBCE.Slice Interval.I64)
+      (prog : VerifiedPipeline.PipeCtrlStmt),
+      (∃ c t e, prog = .ite c t e ∨ ∃ k b, prog = .whileLoop k b ∨
+        prog = .seq (.ite c t e) (.whileLoop k b)) ∧
+      VerifiedPipeline.UnitWellWired u ∧
+      VerifiedPipeline.WhereRequiresBounded s.slen prog ∧
+      VerifiedPipeline.evalPipeCtrlChecked s prog = .ok (VerifiedPipeline.evalPipeCtrlBce s prog) ∧
+      VerifiedPipeline.evalPipeCtrlChecked s prog ≠ .oobTrap :=
+  VerifiedPipeline.stmt_fcore_v2_pipeline_stmt_bce_e2e_pos_witness
+
+example :
+    ∃ (s : FCoreBCE.Slice Interval.I64) (prog : VerifiedPipeline.PipeCtrlStmt),
+      ¬ VerifiedPipeline.WhereRequiresBounded s.slen prog ∧
+      VerifiedPipeline.evalPipeCtrlChecked s prog = .oobTrap :=
+  VerifiedPipeline.stmt_fcore_v2_pipeline_stmt_bce_e2e_neg_witness
+
+example (ops : List VerifiedDropBceLowering.ErrDeferOp)
+    (exit : VerifiedDropBceLowering.ScopeExitKind) :
+    let stk := VerifiedDropBceLowering.buildUnwindStack ops []
+    let trace := VerifiedDropBceLowering.unwindErrDeferStack exit stk
+    (stk.map VerifiedDropBceLowering.StackEntry.id).Nodup →
+    (exit = .failExit ∨ exit = .cancelExit) →
+    trace.map VerifiedDropBceLowering.CleanupEvent.id =
+      VerifiedDropBceLowering.expectedLifoIds exit stk ∧
+    VerifiedDropBceLowering.ZeroLeaks stk trace ∧
+    VerifiedDropBceLowering.ZeroDoubleDrops trace :=
+  @VerifiedDropBceLowering.stmt_fcore_v2_errdefer_lifo_cancel_e2e_sound ops exit
+
+example :
+    let ops : List VerifiedDropBceLowering.ErrDeferOp := [.acquire 0, .regErrDefer 1, .acquire 2]
+    let stk := VerifiedDropBceLowering.buildUnwindStack ops []
+    (stk.map VerifiedDropBceLowering.StackEntry.id).Nodup ∧
+    (VerifiedDropBceLowering.unwindErrDeferStack .failExit stk = [.evDrop 2, .evErrDefer 1, .evDrop 0]) ∧
+    (VerifiedDropBceLowering.unwindErrDeferStack .cancelExit stk = [.evDrop 2, .evErrDefer 1, .evDrop 0]) ∧
+    VerifiedDropBceLowering.ZeroLeaks stk (VerifiedDropBceLowering.unwindErrDeferStack .failExit stk) ∧
+    VerifiedDropBceLowering.ZeroDoubleDrops (VerifiedDropBceLowering.unwindErrDeferStack .failExit stk) :=
+  VerifiedDropBceLowering.stmt_fcore_v2_errdefer_lifo_cancel_e2e_pos_witness
+
+example :
+    let ops : List VerifiedDropBceLowering.ErrDeferOp := [.acquire 0, .regErrDefer 1, .acquire 2]
+    let stk := VerifiedDropBceLowering.buildUnwindStack ops []
+    let leakedTrace : List VerifiedDropBceLowering.CleanupEvent := [.evDrop 2, .evErrDefer 1]
+    let doubleDropTrace : List VerifiedDropBceLowering.CleanupEvent :=
+      [.evDrop 2, .evErrDefer 1, .evDrop 0, .evDrop 0]
+    ¬ VerifiedDropBceLowering.ZeroLeaks stk leakedTrace ∧
+    ¬ VerifiedDropBceLowering.ZeroDoubleDrops doubleDropTrace :=
+  VerifiedDropBceLowering.stmt_fcore_v2_errdefer_lifo_cancel_e2e_neg_witness
+
+example (v1 v2 : ResilientABI.VWT) (clientFields : List FieldId)
+    (buf : VerifiedPipeline.ByteBuf) (fid : FieldId) (sz : Nat) :
+    ResilientABI.ABICompatibleEvolution v1 v2 clientFields →
+    VerifiedPipeline.VwtFieldsAligned v2 →
+    fid ∈ clientFields →
+    v1.fieldSize fid = some sz →
+    (∃ off2 bs,
+      v2.fieldOffset fid = some off2 ∧
+      v2.fieldSize fid = some sz ∧
+      off2 + sz ≤ v2.size ∧
+      (0 < sz → off2 % (Nat.min v2.align sz) = 0) ∧
+      VerifiedPipeline.execVwtFieldRead v2 buf fid = some bs ∧
+      bs.length = sz) ∧
+    (v2.hasDestructor = true →
+      ∃ sym, v2.destroySymbol = some sym ∧ VerifiedPipeline.execVwtDestroy v2 = .called sym) :=
+  @VerifiedPipeline.stmt_resilient_vwt_layout_dispatch_sound v1 v2 clientFields buf fid sz
+
+example :
+    ResilientABI.ABICompatibleEvolution ResilientABI.exampleVWTv1 ResilientABI.exampleVWTv2 [0, 1] ∧
+    VerifiedPipeline.VwtFieldsAligned ResilientABI.exampleVWTv2 ∧
+    ResilientABI.exampleVWTv1.fieldOffset 0 = some 0 ∧
+    ResilientABI.exampleVWTv2.fieldOffset 0 = some 16 ∧
+    VerifiedPipeline.execVwtDestroy ResilientABI.exampleVWTv2 = .called 1001 :=
+  VerifiedPipeline.stmt_resilient_vwt_layout_dispatch_pos_witness
+
+example :
+    ResilientABI.exampleVWTv1.fieldOffset 0 = some 0 ∧
+    ResilientABI.exampleVWTv2.fieldOffset 1 = some 0 ∧
+    ResilientABI.exampleVWTv2.fieldOffset 0 ≠ ResilientABI.exampleVWTv1.fieldOffset 0 ∧
+    (21 : Nat) + 8 > ResilientABI.exampleVWTv2.size ∧
+    (5 : Nat) % Nat.min ResilientABI.exampleVWTv2.align 8 ≠ 0 :=
+  VerifiedPipeline.stmt_resilient_vwt_layout_dispatch_neg_witness
+
+end SpecCheck.Batch2QueueRest
