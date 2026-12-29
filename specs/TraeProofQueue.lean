@@ -14,7 +14,7 @@ import FermixFormal.DagArena
 This file declares the exact, non-degenerate `Prop` signatures for the next 8 proof obligations
 derived from the `fermix-formal#139` proof-depth audit and `fermix` ABI 1.0 closeout.
 Because every obligation is written as a pure `Prop` definition (not a `sorry` theorem):
-1. This file compiles cleanly under `lake env lean -KwarningAsError=true specs/TraeProofQueue.lean`
+1. This file compiles cleanly under `lake env lean -DwarningAsError=true specs/TraeProofQueue.lean`
    with **zero** `sorry`, **zero** `admit`, **zero** `native_decide`, and **zero** custom axioms.
 2. When Trae proves an obligation inside `FermixFormal/*.lean`, Trae **MUST** lock its proved
    theorem verbatim against the exact `stmt_*` definition below (no weakening premises,
