@@ -212,7 +212,11 @@ class VerifyFileStaticTests(unittest.TestCase):
             "public axiom cheat : False\n",
             "scoped axiom cheat : False\n",
             "local axiom cheat : False\n",
+            "meta axiom cheat : False\n",
             "private unsafe axiom cheat : False\n",
+            "private meta axiom cheat : False\n",
+            "open Nat in axiom cheat : False\n",
+            "def x := 1; axiom cheat : False\n",
             "@[implemented_by foo] axiom bar : False\n",
             "@[simp] @[implemented_by foo] axiom bar : False\n",
             "@[implemented_by foo]\naxiom bar : False\n",
@@ -230,7 +234,9 @@ class VerifyFileStaticTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 run_mock.assert_not_called()
 
-        self.assertIsNone(verifier.AXIOM_DECL_RE.search("def axiom_count := 1\n"))
+        for ok_decl in ("def axiom_count := 1\n", "let axiom1 := 0\n"):
+            with self.subTest(ok_decl=ok_decl):
+                self.assertIsNone(verifier.AXIOM_DECL_RE.search(ok_decl))
         with tempfile.TemporaryDirectory() as td:
             path = self._write(
                 Path(td),
@@ -279,15 +285,25 @@ class VerifyFileStaticTests(unittest.TestCase):
             run_mock.assert_called_once()
 
     def test_import_statement_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            path = self._write(
-                Path(td),
-                "import.lean",
-                f"{verifier.SCHEMA_MARKER}\nimport Mathlib\n",
-            )
-            code, run_mock = self._run_verify(path)
-            self.assertEqual(code, 1)
-            run_mock.assert_not_called()
+        imports = [
+            "import Mathlib\n",
+            "public import Lean\n",
+            "meta import Lean\n",
+            "public meta import Lean\n",
+            "private import Lean\n",
+            "private meta import Lean\n",
+            "import all Lean\n",
+        ]
+        for stmt in imports:
+            with self.subTest(stmt=stmt), tempfile.TemporaryDirectory() as td:
+                path = self._write(
+                    Path(td),
+                    "import.lean",
+                    f"{verifier.SCHEMA_MARKER}\n{stmt}",
+                )
+                code, run_mock = self._run_verify(path)
+                self.assertEqual(code, 1)
+                run_mock.assert_not_called()
 
     def test_forbidden_tokens_in_comments_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as td:

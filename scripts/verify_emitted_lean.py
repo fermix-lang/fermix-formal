@@ -38,7 +38,7 @@ AXIOM_LINE = re.compile(
 
 AXIOM_DECL_RE = re.compile(
     r"(?:^[ \t]*|;\s*|\bin\s+|\bwhere\s+|\bmutual\s+|\)\s*|\]\s*)"
-    r"(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|unsafe|scoped|local)\s+)*"
+    r"(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|unsafe|scoped|local|meta)\s+)*"
     r"axiom\b",
     re.MULTILINE,
 )
