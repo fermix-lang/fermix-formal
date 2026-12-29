@@ -431,4 +431,151 @@ theorem lifo_drop_sound {env : MoveEnv} {locals : List VarId}
         have hnotin' : y ∉ xs := fun h => hnotin (by simp [h])
         rw [hOther y hnotin', hσ1other y hne]
 
+/-! ## Part 4: Concrete Heap Semantics for Law of Exclusivity (Batch-2 `P0-7`, `#139` Upgrade) -/
+
+/-- Concrete byte/word heap address and integer cell value. -/
+abbrev HeapAddr := Nat
+abbrev HeapVal := Int
+abbrev ConcreteHeap := HeapAddr → HeapVal
+
+/-- Address layout assigning each projected `Place` to a concrete `HeapAddr`. -/
+abbrev PlaceLayout := Place → HeapAddr
+
+/-- A concrete heap layout separates all non-overlapping places onto distinct addresses. -/
+def LayoutSeparatesDisjoint (layout : PlaceLayout) : Prop :=
+  ∀ p q : Place, Place.overlaps p q = false → layout p ≠ layout q
+
+/-- Single concrete heap update at address `a`. -/
+def writeHeapAddr (h : ConcreteHeap) (a : HeapAddr) (v : HeapVal) : ConcreteHeap :=
+  fun x => if x = a then v else h x
+
+/-- **Batch-2 `P0-7`** (`#139` upgrade): upgrades `exclusivity_forbids_rw_and_ww_alias` to
+concrete heap address semantics (`HeapAddr → HeapVal`). -/
+theorem stmt_mvs_exclusivity_heap_semantics_sound
+    (args : List CallArg) (layout : PlaceLayout) (h : ConcreteHeap) (v : HeapVal)
+    (i j : Nat) (hi : i < args.length) (hj : j < args.length) :
+    CallArgsExclusive args →
+    LayoutSeparatesDisjoint layout →
+    i ≠ j →
+    (args[i].mode = .inoutMode ∨ args[j].mode = .inoutMode) →
+    let ai := layout args[i].place
+    let aj := layout args[j].place
+    ai ≠ aj ∧
+    writeHeapAddr h ai v aj = h aj ∧
+    writeHeapAddr h ai v ai = v := by
+  intro hex hsep hne hmode
+  have hdisj : Place.overlaps args[i].place args[j].place = false :=
+    hex i j hi hj hne hmode
+  have haddr_ne : layout args[i].place ≠ layout args[j].place :=
+    hsep args[i].place args[j].place hdisj
+  have hrev_ne : layout args[j].place ≠ layout args[i].place := Ne.symm haddr_ne
+  exact ⟨haddr_ne, by simp [writeHeapAddr, hrev_ne], by simp [writeHeapAddr]⟩
+
+/-- **Batch-2 `P0-7` positive witness**: valid disjoint `in`/`inout` call sequence on a
+concrete heap layout with non-interfering updates. -/
+theorem stmt_mvs_exclusivity_heap_semantics_pos_witness :
+    ∃ (args : List CallArg) (layout : PlaceLayout) (h : ConcreteHeap) (v : HeapVal),
+      CallArgsExclusive args ∧
+      LayoutSeparatesDisjoint layout ∧
+      args.length = 2 ∧
+      (∃ (h0 : 0 < args.length) (h1 : 1 < args.length),
+        layout args[0].place ≠ layout args[1].place ∧
+        writeHeapAddr h (layout args[0].place) v (layout args[1].place) =
+          h (layout args[1].place)) := by
+  let p0 : Place := ⟨0, []⟩
+  let p1 : Place := ⟨1, []⟩
+  let args : List CallArg := [⟨.inoutMode, p0⟩, ⟨.letMode, p1⟩]
+  let pairEnc : Nat → Nat → Nat := fun a b => (a + b) * (a + b + 1) + 2 * b
+  let encList : List FieldId → Nat := List.foldr (fun x acc => pairEnc (x + 1) acc + 1) 0
+  let layout : PlaceLayout := fun p => pairEnc p.root (encList p.fields)
+  let h : ConcreteHeap := fun _ => 10
+  have hpairInj : ∀ a1 b1 a2 b2, pairEnc a1 b1 = pairEnc a2 b2 → a1 = a2 ∧ b1 = b2 := by
+    intro a1 b1 a2 b2 heq
+    have htri : ∀ x y, (x + y) * (x + y + 1) ≤ pairEnc x y ∧
+        pairEnc x y < (x + y + 1) * (x + y + 2) := by
+      intro x y
+      simp only [pairEnc]
+      have hexp : (x + y + 1) * (x + y + 2) = (x + y) * (x + y + 1) + 2 * (x + y + 1) := by
+        simp only [Nat.add_mul, Nat.mul_add, Nat.one_mul, Nat.mul_one]
+        omega
+      omega
+    have hsum : a1 + b1 = a2 + b2 := by
+      rcases Nat.lt_trichotomy (a1 + b1) (a2 + b2) with hlt | hEq | hgt
+      · have hle : a1 + b1 + 1 ≤ a2 + b2 := hlt
+        have hstep : (a1 + b1 + 1) * (a1 + b1 + 2) ≤ (a2 + b2) * (a2 + b2 + 1) :=
+          Nat.mul_le_mul hle (Nat.succ_le_succ hle)
+        have h1 := (htri a1 b1).2
+        have h2 := (htri a2 b2).1
+        omega
+      · exact hEq
+      · have hle : a2 + b2 + 1 ≤ a1 + b1 := hgt
+        have hstep : (a2 + b2 + 1) * (a2 + b2 + 2) ≤ (a1 + b1) * (a1 + b1 + 1) :=
+          Nat.mul_le_mul hle (Nat.succ_le_succ hle)
+        have h1 := (htri a2 b2).2
+        have h2 := (htri a1 b1).1
+        omega
+    simp only [pairEnc, hsum] at heq
+    have hb : b1 = b2 := by omega
+    exact ⟨by omega, hb⟩
+  have hencListInj : ∀ xs ys, encList xs = encList ys → xs = ys := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro ys hy
+      cases ys with
+      | nil => rfl
+      | cons y ys' => simp [encList] at hy
+    | cons x xs' ih =>
+      intro ys hy
+      cases ys with
+      | nil => simp [encList] at hy
+      | cons y ys' =>
+        have hpe : pairEnc (x + 1) (encList xs') = pairEnc (y + 1) (encList ys') :=
+          Nat.succ.inj (by simpa [encList] using hy)
+        obtain ⟨hx, hxs⟩ := hpairInj _ _ _ _ hpe
+        have hx' : x = y := Nat.succ.inj hx
+        rw [hx', ih ys' hxs]
+  have hex : CallArgsExclusive args := by
+    intro i j hi hj hne _
+    simp only [args, List.length_cons, List.length_nil] at hi hj
+    have hi2 : i = 0 ∨ i = 1 := by omega
+    have hj2 : j = 0 ∨ j = 1 := by omega
+    rcases hi2 with rfl | rfl <;> rcases hj2 with rfl | rfl
+    · exact absurd rfl hne
+    · simp [args, p0, p1, Place.overlaps, Place.isPrefix]
+    · simp [args, p0, p1, Place.overlaps, Place.isPrefix]
+    · exact absurd rfl hne
+  have hsep : LayoutSeparatesDisjoint layout := by
+    intro p q hdisj heq
+    obtain ⟨hr, hfl⟩ := hpairInj p.root (encList p.fields) q.root (encList q.fields) heq
+    have hfs : p.fields = q.fields := hencListInj p.fields q.fields hfl
+    have hpq : p = q := by
+      cases p; cases q; simp_all
+    subst hpq
+    simp [Place.overlaps, Place.isPrefix] at hdisj
+    have hself : ∀ l : List FieldId, l.isPrefixOf l = true := by
+      intro l; induction l with
+      | nil => rfl
+      | cons _ tl ih => simp [List.isPrefixOf, ih]
+    rw [hself p.fields] at hdisj
+    cases hdisj
+  have h0 : 0 < args.length := by decide
+  have h1 : 1 < args.length := by decide
+  have hsound := stmt_mvs_exclusivity_heap_semantics_sound args layout h 99 0 1 h0 h1 hex hsep
+    (by decide) (Or.inl rfl)
+  exact ⟨args, layout, h, 99, hex, hsep, rfl, h0, h1, hsound.1, hsound.2.1⟩
+
+/-- **Batch-2 `P0-7` negative witness**: dual `inout` aliases to the same concrete address
+yield an observable dirty overwrite. -/
+theorem stmt_mvs_exclusivity_heap_semantics_neg_witness :
+    ∃ (p : Place) (layout : PlaceLayout) (h : ConcreteHeap) (v1 v2 : HeapVal),
+      let args : List CallArg := [⟨.inoutMode, p⟩, ⟨.inoutMode, p⟩]
+      ¬ CallArgsExclusive args ∧
+      v1 ≠ v2 ∧
+      writeHeapAddr (writeHeapAddr h (layout p) v1) (layout p) v2 (layout p) ≠ v1 := by
+  refine ⟨⟨0, []⟩, fun _ => 0, fun _ => 0, 1, 2, ?_, by decide, by decide⟩
+  intro hex
+  have hbad := hex 0 1 (by decide) (by decide) (by decide) (Or.inl rfl)
+  simp [Place.overlaps, Place.isPrefix] at hbad
+
 end FermixFormal.MVS
