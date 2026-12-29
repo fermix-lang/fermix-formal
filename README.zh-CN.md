@@ -33,7 +33,7 @@
 2. **进程外独立内核验证（Layer 2）**：
    - Lean 4 主内核（`lake build --wfail`）
    - 独立工具链内核重放（`leanchecker` 逐模块校验）
-   - 独立 Rust 内核复核（[.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml) 运行 `lean4export` + `nanoda_bin`，硬锁公理白名单）
+   - 独立 Rust 内核复核（[.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml) 运行 `lean4export` + `nanoda_bin`，硬锁公理白名单；触发时机：每日定时 `0 3 * * *`、`tags: v*`、`pull_request: labeled`（`run-independent-kernel`）及 `workflow_dispatch`）
 3. **SSOT 双向强联动**：[scripts/verify_ssot.py](scripts/verify_ssot.py) 与 [scripts/check_no_secrets.py](scripts/check_no_secrets.py) 机械校验工具链版本、模块清单、CI 动作 40 位（SHA-1）/ 64 位（SHA-256）SHA 锁与仓库链接。
 
 ---
@@ -106,6 +106,14 @@ lake env lean -DwarningAsError=true AuditEnv.lean
 lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```
+
+## 发布与版本规范
+
+版本发布采用 **CalVer 日历版本 + 自由兼容性后缀**：**`vYYYY.MM.DD-<compat>`**（匹配
+[.github/workflows/release.yml](.github/workflows/release.yml) 中的 `tags: ["v*.*.*"]`）。
+
+- 首个发布标签：**`v2026.12.29-lean4.36`**
+- 独立内核（`nanoda`）CI（[.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)）在每日定时 `0 3 * * *`、`tags: v*`、`pull_request: labeled`（`run-independent-kernel`）及 `workflow_dispatch` 时触发。
 
 ## 开源协议
 

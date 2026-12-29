@@ -39,7 +39,7 @@ This repository enforces a two-layer verification architecture:
 Verification layers in CI:
 1. **Lean 4 kernel + Layer 1 hygiene**: `lake build --wfail FermixFormal FermixFormalCore Solution SpecCheck fmx-tv` and `lake env lean -DwarningAsError=true AuditEnv.lean`
 2. **Standalone `leanchecker` (Layer 2)**: per-module `.olean` kernel replay
-3. **Independent Rust kernel (`nanoda`, Layer 2)**: `lean4export` + `nanoda_bin` from-scratch type checking with strict axiom whitelist in [.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)
+3. **Independent Rust kernel (`nanoda`, Layer 2)**: `lean4export` + `nanoda_bin` from-scratch type checking with strict axiom whitelist in [.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml) (runs on daily schedule `0 3 * * *`, `tags: v*`, `pull_request: labeled` with `run-independent-kernel`, and `workflow_dispatch`)
 4. **SSOT & Secret gates**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py), [scripts/verify_ssot.py](scripts/verify_ssot.py)
 
 ---
@@ -118,6 +118,16 @@ lake env lean -DwarningAsError=true AuditEnv.lean
 lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```
+
+---
+
+## Releases & Versioning
+
+Releases use **CalVer with a free compatibility suffix**: **`vYYYY.MM.DD-<compat>`** (matching
+`tags: ["v*.*.*"]` in [.github/workflows/release.yml](.github/workflows/release.yml)).
+
+- First release tag: **`v2026.12.29-lean4.36`**
+- Independent kernel (`nanoda`) CI ([.github/workflows/independent-kernel.yml](.github/workflows/independent-kernel.yml)) runs on daily schedule (`0 3 * * *`), `tags: v*`, `pull_request: labeled` (`run-independent-kernel`), and `workflow_dispatch`.
 
 ---
 
