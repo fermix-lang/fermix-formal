@@ -383,4 +383,137 @@ theorem dagArena_concrete_witness :
     r1.2 = 0 ∧ r2.2 = 1 ∧ r3.2 = 0 ∧ r3.1.size = 2 ∧ r4.2 = 2 ∧ r4.1.size = 3 := by
   decide
 
+/-! ## 3. ADR-10 Flat 4-`i64` Arena Monotone Append Acyclicity (Batch-2 `P1-5`) -/
+
+/-- ADR-10 flat 4-`i64` arena node encoding (`tag`, `payload`, `child0`, `child1`
+with `-1` representing an absent child). -/
+structure Flat4I64Node where
+  tag : Int
+  payload : Int
+  child0 : Int
+  child1 : Int
+  deriving Repr, DecidableEq
+
+/-- Decode a `Flat4I64Node` into a `DagNode` keeping non-negative child handles. -/
+def Flat4I64Node.toDagNode (n : Flat4I64Node) : DagNode :=
+  let c0 := if n.child0 ≥ 0 then [n.child0.toNat] else []
+  let c1 := if n.child1 ≥ 0 then [n.child1.toNat] else []
+  { tag := n.tag.toNat, payload := n.payload.toNat, children := c0 ++ c1 }
+
+/-- Monotone append step: accepts a new node only if every child index is strictly `< a.nodes.length`. -/
+def monotoneAppendStep (a : DagArena) (node : DagNode) : Option DagArena :=
+  if node.children.all (fun c => decide (c < a.nodes.length)) then
+    some ⟨a.nodes ++ [node]⟩
+  else
+    none
+
+/-- Build an arena sequentially via checked monotone append steps. -/
+def execMonotoneAppends (a : DagArena) : List DagNode → Option DagArena
+  | [] => some a
+  | n :: rest =>
+      match monotoneAppendStep a n with
+      | some a' => execMonotoneAppends a' rest
+      | none => none
+
+private theorem monotoneAppendStep_preserves_topoOrdered
+    {a a' : DagArena} {node : DagNode}
+    (htopo : a.TopoOrdered) (hstep : monotoneAppendStep a node = some a') :
+    a'.TopoOrdered := by
+  unfold monotoneAppendStep at hstep
+  split at hstep
+  · next hall =>
+    simp only [Option.some.injEq] at hstep
+    subst hstep
+    have hchildren : ∀ c ∈ node.children, c < a.nodes.length := by
+      intro c hc
+      have h := List.all_eq_true.mp hall c hc
+      exact of_decide_eq_true h
+    intro h n hget c hc
+    simp only [DagArena.get?] at hget
+    rcases get?_append_singleton_cases hget with ⟨_, hold⟩ | ⟨heq, hn⟩
+    · exact htopo h n hold c hc
+    · subst heq; subst hn
+      exact hchildren c hc
+  · cases hstep
+
+private theorem execMonotoneAppends_preserves_topoOrdered :
+    ∀ (nodes : List DagNode) {a a' : DagArena},
+      a.TopoOrdered → execMonotoneAppends a nodes = some a' → a'.TopoOrdered
+  | [], _, _, htopo, hex => by
+      simp only [execMonotoneAppends, Option.some.injEq] at hex
+      subst hex; exact htopo
+  | n :: rest, a, a', htopo, hex => by
+      unfold execMonotoneAppends at hex
+      cases hstep : monotoneAppendStep a n with
+      | none => simp [hstep] at hex
+      | some a1 =>
+        simp only [hstep] at hex
+        exact execMonotoneAppends_preserves_topoOrdered rest
+          (monotoneAppendStep_preserves_topoOrdered htopo hstep) hex
+
+/-- **Batch-2 `P1-5`**: Any ADR-10 arena constructed from `DagArena.empty` by valid monotone
+append steps is strictly topologically ordered, strictly acyclic, and every child handle is
+strictly `< a'.nodes.length`. -/
+theorem stmt_adr10_flat_arena_dag_acyclic_and_bounds_sound
+    (nodes : List DagNode) (a' : DagArena) :
+    execMonotoneAppends DagArena.empty nodes = some a' →
+    a'.TopoOrdered ∧
+    a'.Acyclic ∧
+    (∀ h node c, a'.get? h = some node → c ∈ node.children → c < a'.nodes.length) := by
+  intro hex
+  have htopo : a'.TopoOrdered := execMonotoneAppends_preserves_topoOrdered nodes empty_topoOrdered hex
+  refine ⟨htopo, acyclic_of_topoOrdered htopo, ?_⟩
+  intro h node c hget hc
+  exact Nat.lt_trans (htopo h node hget c hc) (get?_some_lt hget)
+
+/-- **Batch-2 `P1-5` positive witness**: concrete multi-node DAG built from ADR-10 flat
+4-`i64` nodes via valid monotone appends. -/
+theorem stmt_adr10_flat_arena_dag_acyclic_and_bounds_pos_witness :
+    let raw : List Flat4I64Node := [
+      ⟨1, 10, -1, -1⟩,
+      ⟨1, 20, -1, -1⟩,
+      ⟨2, 0, 0, 1⟩,
+      ⟨3, 0, 2, 0⟩
+    ]
+    ∃ a' : DagArena,
+      execMonotoneAppends DagArena.empty (raw.map Flat4I64Node.toDagNode) = some a' ∧
+      a'.nodes.length = 4 ∧
+      a'.TopoOrdered ∧
+      a'.Acyclic := by
+  let raw : List Flat4I64Node := [
+    ⟨1, 10, -1, -1⟩,
+    ⟨1, 20, -1, -1⟩,
+    ⟨2, 0, 0, 1⟩,
+    ⟨3, 0, 2, 0⟩
+  ]
+  let a' : DagArena := ⟨raw.map Flat4I64Node.toDagNode⟩
+  have hex : execMonotoneAppends DagArena.empty (raw.map Flat4I64Node.toDagNode) = some a' := by
+    decide
+  have hsound := stmt_adr10_flat_arena_dag_acyclic_and_bounds_sound _ a' hex
+  exact ⟨a', hex, by decide, hsound.1, hsound.2.1⟩
+
+/-- **Batch-2 `P1-5` negative witness**: self-loop and forward-edge nodes are rejected by
+`monotoneAppendStep`, and bypassing it violates `TopoOrdered` and `Acyclic`. -/
+theorem stmt_adr10_flat_arena_dag_acyclic_and_bounds_neg_witness :
+    let selfLoopNode : DagNode := { tag := 1, payload := 0, children := [0] }
+    let fwdEdgeNode : DagNode := { tag := 1, payload := 0, children := [1] }
+    let badSelfLoopArena : DagArena := ⟨[selfLoopNode]⟩
+    let badFwdArena : DagArena := ⟨[fwdEdgeNode]⟩
+    monotoneAppendStep DagArena.empty selfLoopNode = none ∧
+    monotoneAppendStep DagArena.empty fwdEdgeNode = none ∧
+    ¬ badSelfLoopArena.TopoOrdered ∧
+    ¬ badSelfLoopArena.Acyclic ∧
+    ¬ badFwdArena.TopoOrdered := by
+  refine ⟨by decide, by decide, ?_, ?_, ?_⟩
+  · intro htopo
+    have hlt := htopo 0 { tag := 1, payload := 0, children := [0] } rfl 0 (by decide)
+    exact Nat.lt_irrefl 0 hlt
+  · intro hacyc
+    have hself : (DagArena.mk [{ tag := 1, payload := 0, children := [0] }]).HasEdge 0 0 :=
+      ⟨{ tag := 1, payload := 0, children := [0] }, rfl, by decide⟩
+    exact hacyc 0 (DagArena.Reaches.step hself)
+  · intro htopo
+    have hlt := htopo 0 { tag := 1, payload := 0, children := [1] } rfl 1 (by decide)
+    exact absurd hlt (by decide)
+
 end FermixFormal.DagArena

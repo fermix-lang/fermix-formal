@@ -4291,3 +4291,109 @@ example :
   FermixFormal.VerifiedPipeline.projection_drop_while_active_fails_witness
 
 end SpecCheck.VerifiedPipeline
+
+/-! ## Batch-2 `#139` & ADR-10 Proof-Queue Locks (`P0-7`, `P0-8`, `P1-5`) -/
+
+namespace SpecCheck.Batch2Queue
+
+open FermixFormal
+
+example (args : List MVS.CallArg) (layout : MVS.PlaceLayout)
+    (h : MVS.ConcreteHeap) (v : MVS.HeapVal)
+    (i j : Nat) (hi : i < args.length) (hj : j < args.length) :
+    MVS.CallArgsExclusive args →
+    MVS.LayoutSeparatesDisjoint layout →
+    i ≠ j →
+    (args[i].mode = .inoutMode ∨ args[j].mode = .inoutMode) →
+    let ai := layout args[i].place
+    let aj := layout args[j].place
+    ai ≠ aj ∧
+    MVS.writeHeapAddr h ai v aj = h aj ∧
+    MVS.writeHeapAddr h ai v ai = v :=
+  @MVS.stmt_mvs_exclusivity_heap_semantics_sound args layout h v i j hi hj
+
+example :
+    ∃ (args : List MVS.CallArg) (layout : MVS.PlaceLayout)
+      (h : MVS.ConcreteHeap) (v : MVS.HeapVal),
+      MVS.CallArgsExclusive args ∧
+      MVS.LayoutSeparatesDisjoint layout ∧
+      args.length = 2 ∧
+      (∃ (h0 : 0 < args.length) (h1 : 1 < args.length),
+        layout args[0].place ≠ layout args[1].place ∧
+        MVS.writeHeapAddr h (layout args[0].place) v (layout args[1].place) =
+          h (layout args[1].place)) :=
+  MVS.stmt_mvs_exclusivity_heap_semantics_pos_witness
+
+example :
+    ∃ (p : MVS.Place) (layout : MVS.PlaceLayout)
+      (h : MVS.ConcreteHeap) (v1 v2 : MVS.HeapVal),
+      let args : List MVS.CallArg := [⟨.inoutMode, p⟩, ⟨.inoutMode, p⟩]
+      ¬ MVS.CallArgsExclusive args ∧
+      v1 ≠ v2 ∧
+      MVS.writeHeapAddr (MVS.writeHeapAddr h (layout p) v1) (layout p) v2 (layout p) ≠ v1 :=
+  MVS.stmt_mvs_exclusivity_heap_semantics_neg_witness
+
+example (st st' : Projection.HeapProjState) (trace : List Projection.HeapProjOp) :
+    Projection.HeapProjLive st →
+    Projection.execHeapProjTrace st trace = some st' →
+    Projection.HeapProjLive st' ∧
+    (∀ owner ∈ st'.scope.activeProjections,
+      ∃ blk : Projection.AllocBlock, st'.heap owner = some blk ∧ blk.live = true ∧
+        Projection.accessHeapProj st' owner 0 = .ok blk.base ∧
+        Projection.accessHeapProj st' owner 0 ≠ .danglingFault) :=
+  @Projection.stmt_projection_heap_liveness_sound st st' trace
+
+example :
+    let st0 : Projection.HeapProjState :=
+      { scope := { liveOwners := fun _ => false, activeProjections := [] }, heap := fun _ => none }
+    ∃ st1 st2 : Projection.HeapProjState,
+      Projection.execHeapProjTrace st0 [.alloc 0 1024 16, .enterProj 0, .readProj 0 8] = some st1 ∧
+      Projection.accessHeapProj st1 0 8 = .ok 1032 ∧
+      Projection.execHeapProjTrace st1 [.exitProj 0, .freeOwner 0] = some st2 :=
+  Projection.stmt_projection_heap_liveness_pos_witness
+
+example :
+    let stLive : Projection.HeapProjState :=
+      { scope := { liveOwners := fun v => v == 0, activeProjections := [0] }
+      , heap := fun v => if v = 0 then some ⟨1024, 16, true⟩ else none }
+    let stFreed : Projection.HeapProjState :=
+      { scope := stLive.scope, heap := fun _ => none }
+    Projection.stepHeapProj stLive (.freeOwner 0) = none ∧
+    Projection.stepHeapProj stLive (.reallocOwner 0 2048 32) = none ∧
+    Projection.accessHeapProj stFreed 0 0 = .danglingFault :=
+  Projection.stmt_projection_heap_liveness_neg_witness
+
+example (nodes : List DagArena.DagNode) (a' : DagArena.DagArena) :
+    DagArena.execMonotoneAppends DagArena.DagArena.empty nodes = some a' →
+    a'.TopoOrdered ∧
+    a'.Acyclic ∧
+    (∀ h node c, a'.get? h = some node → c ∈ node.children → c < a'.nodes.length) :=
+  @DagArena.stmt_adr10_flat_arena_dag_acyclic_and_bounds_sound nodes a'
+
+example :
+    let raw : List DagArena.Flat4I64Node := [
+      ⟨1, 10, -1, -1⟩,
+      ⟨1, 20, -1, -1⟩,
+      ⟨2, 0, 0, 1⟩,
+      ⟨3, 0, 2, 0⟩
+    ]
+    ∃ a' : DagArena.DagArena,
+      DagArena.execMonotoneAppends DagArena.DagArena.empty (raw.map DagArena.Flat4I64Node.toDagNode) = some a' ∧
+      a'.nodes.length = 4 ∧
+      a'.TopoOrdered ∧
+      a'.Acyclic :=
+  DagArena.stmt_adr10_flat_arena_dag_acyclic_and_bounds_pos_witness
+
+example :
+    let selfLoopNode : DagArena.DagNode := { tag := 1, payload := 0, children := [0] }
+    let fwdEdgeNode : DagArena.DagNode := { tag := 1, payload := 0, children := [1] }
+    let badSelfLoopArena : DagArena.DagArena := ⟨[selfLoopNode]⟩
+    let badFwdArena : DagArena.DagArena := ⟨[fwdEdgeNode]⟩
+    DagArena.monotoneAppendStep DagArena.DagArena.empty selfLoopNode = none ∧
+    DagArena.monotoneAppendStep DagArena.DagArena.empty fwdEdgeNode = none ∧
+    ¬ badSelfLoopArena.TopoOrdered ∧
+    ¬ badSelfLoopArena.Acyclic ∧
+    ¬ badFwdArena.TopoOrdered :=
+  DagArena.stmt_adr10_flat_arena_dag_acyclic_and_bounds_neg_witness
+
+end SpecCheck.Batch2Queue
