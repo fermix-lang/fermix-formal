@@ -581,5 +581,57 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self._run([str(tmp / "missing.json")]), 2)
 
 
+class CombinatorSiblingTests(unittest.TestCase):
+    def test_oneof_evaluates_sibling_constraints(self) -> None:
+        schema = {
+            "oneOf": [{"required": ["a"]}, {"required": ["b"]}],
+            "type": "object",
+            "required": ["kind"],
+            "properties": {"kind": {"const": "ok"}},
+        }
+        self.assertEqual(validator.validate_schema({"a": 1, "kind": "ok"}, schema), [])
+        errors_missing_req = validator.validate_schema({"a": 1}, schema)
+        self.assertTrue(any("missing required field `kind`" in e for e in errors_missing_req))
+        errors_bad_const = validator.validate_schema({"a": 1, "kind": "bad"}, schema)
+        self.assertTrue(any("expected const 'ok'" in e for e in errors_bad_const))
+
+    def test_anyof_evaluates_sibling_constraints(self) -> None:
+        schema = {
+            "anyOf": [{"minimum": 0}, {"minimum": 10}],
+            "type": "integer",
+            "enum": [2, 12],
+        }
+        self.assertEqual(validator.validate_schema(2, schema), [])
+        errors = validator.validate_schema(3, schema)
+        self.assertTrue(any("not in enum" in e for e in errors))
+
+    def test_allof_evaluates_sibling_constraints(self) -> None:
+        schema = {
+            "allOf": [{"required": ["a"]}, {"type": "object"}],
+            "required": ["b"],
+            "properties": {"b": {"const": True}},
+        }
+        self.assertEqual(validator.validate_schema({"a": 1, "b": True}, schema), [])
+        errors_missing = validator.validate_schema({"a": 1}, schema)
+        self.assertTrue(any("missing required field `b`" in e for e in errors_missing))
+        errors_bad_prop = validator.validate_schema({"a": 1, "b": False}, schema)
+        self.assertTrue(any("expected const True" in e for e in errors_bad_prop))
+
+    def test_not_evaluates_sibling_constraints(self) -> None:
+        schema = {
+            "not": {"const": "forbidden"},
+            "type": "string",
+            "enum": ["allowed", "also_ok"],
+        }
+        self.assertEqual(validator.validate_schema("allowed", schema), [])
+        errors_forbidden = validator.validate_schema("forbidden", schema)
+        self.assertTrue(any("must not match forbidden schema" in e for e in errors_forbidden))
+        self.assertTrue(any("not in enum" in e for e in errors_forbidden))
+        errors_enum = validator.validate_schema("other", schema)
+        self.assertTrue(any("not in enum" in e for e in errors_enum))
+        errors_type = validator.validate_schema(123, schema)
+        self.assertTrue(any("expected type string" in e for e in errors_type))
+
+
 if __name__ == "__main__":
     unittest.main()

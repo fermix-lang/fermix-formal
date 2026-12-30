@@ -92,22 +92,18 @@ def validate_schema(
         ]
         if len(matches) != 1:
             errors.append(f"{path}: expected exactly one oneOf branch match, got {len(matches)}")
-        return errors
 
-    if "anyOf" in schema:
-        if not any(not validate_schema(instance, branch, root, path) for branch in schema["anyOf"]):
-            errors.append(f"{path}: no anyOf branch matched")
-        return errors
+    if "anyOf" in schema and not any(
+        not validate_schema(instance, branch, root, path) for branch in schema["anyOf"]
+    ):
+        errors.append(f"{path}: no anyOf branch matched")
 
     if "allOf" in schema:
         for branch in schema["allOf"]:
             errors.extend(validate_schema(instance, branch, root, path))
-        return errors
 
-    if "not" in schema:
-        if not validate_schema(instance, schema["not"], root, path):
-            errors.append(f"{path}: must not match forbidden schema")
-        return errors
+    if "not" in schema and not validate_schema(instance, schema["not"], root, path):
+        errors.append(f"{path}: must not match forbidden schema")
 
     if "const" in schema and not _json_equal(instance, schema["const"]):
         errors.append(f"{path}: expected const {schema['const']!r}, got {instance!r}")
