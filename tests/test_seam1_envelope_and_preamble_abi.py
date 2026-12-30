@@ -150,6 +150,27 @@ class PreambleAbiManifestTests(unittest.TestCase):
             any("forbiddenCDefine" in e for e in seam.validate_preamble_manifest(audited_collision, ["hot"]))
         )
 
+    def test_rejects_duplicate_macro_names(self) -> None:
+        distinct = seam.mk_preamble_manifest(
+            "1.0.0-beta.2",
+            [
+                seam.PreambleMacroEntry(name="FMX_MACRO_A", rhs=(("ident", "a"),)),
+                seam.PreambleMacroEntry(name="FMX_MACRO_B", rhs=(("ident", "b"),)),
+            ],
+        )
+        self.assertEqual(seam.validate_preamble_manifest(distinct), [])
+
+        dup = seam.mk_preamble_manifest(
+            "1.0.0-beta.2",
+            [
+                seam.PreambleMacroEntry(name="FMX_MACRO_A", rhs=(("ident", "a"),)),
+                seam.PreambleMacroEntry(name="FMX_MACRO_B", rhs=(("ident", "b"),)),
+                seam.PreambleMacroEntry(name="FMX_MACRO_A", rhs=(("ident", "c"),)),
+            ],
+        )
+        errs = seam.validate_preamble_manifest(dup)
+        self.assertEqual(errs, ["preambleManifestDuplicateMacro: 'FMX_MACRO_A'"])
+
     @unittest.skipUnless(_has_lake(), "requires Lean/lake toolchain")
     def test_fmx_tv_cli_consumes_manifest_fail_closed(self) -> None:
         m = seam.build_fermix_62fd733_reference_manifest()
