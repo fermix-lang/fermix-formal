@@ -144,6 +144,68 @@ class MainCliTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(guard.main([]), 2)
 
+    def test_paths_mode_no_args_fails_closed(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(guard.main(["--paths"]), 2)
+        self.assertTrue(err.getvalue().strip())
+
+    def test_paths_mode_empty_path_fails_closed(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(guard.main(["--paths", ""]), 2)
+        self.assertTrue(err.getvalue().strip())
+
+    def test_paths_mode_nonexistent_file_fails_closed(self) -> None:
+        with TempCwd():
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(guard.main(["--paths", "missing.txt"]), 2)
+            self.assertIn("missing.txt", err.getvalue())
+
+    def test_paths_mode_directory_fails_closed(self) -> None:
+        with TempCwd() as tmp:
+            (tmp / "subdir").mkdir()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(guard.main(["--paths", "subdir"]), 2)
+            self.assertIn("subdir", err.getvalue())
+
+    def test_paths_mode_flag_like_token_fails_closed(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(guard.main(["--paths", "--unknown-flag"]), 2)
+        self.assertIn("--unknown-flag", err.getvalue())
+
+    def test_paths_mode_mixed_valid_and_nonexistent_fails_closed(self) -> None:
+        with TempCwd() as tmp:
+            (tmp / "clean.txt").write_text("ok\n", encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(guard.main(["--paths", "clean.txt", "missing.txt"]), 2)
+            self.assertIn("missing.txt", err.getvalue())
+
+    def test_paths_mode_valid_clean_files_pass(self) -> None:
+        with TempCwd() as tmp:
+            (tmp / "a.txt").write_text("alpha\n", encoding="utf-8")
+            (tmp / "b.txt").write_text("beta\n", encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(guard.main(["--paths", "a.txt", "b.txt"]), 0)
+            self.assertIn("2 given file(s) clean", out.getvalue())
+
+    def test_paths_mode_broken_symlink_caught_as_symlink(self) -> None:
+        with TempCwd() as tmp:
+            link = tmp / "broken.txt"
+            try:
+                link.symlink_to("does-not-exist.txt")
+            except OSError:
+                self.skipTest("symlinks unavailable in this environment")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(guard.main(["--paths", "broken.txt"]), 1)
+            self.assertIn("symlink", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
