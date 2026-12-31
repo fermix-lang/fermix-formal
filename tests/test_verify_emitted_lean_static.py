@@ -243,6 +243,41 @@ class VerifyFileStaticTests(unittest.TestCase):
             self.assertEqual(code, 0)
             run_mock.assert_called_once()
 
+    def test_non_line_start_axiom_and_modified_import_rejected(self) -> None:
+        bad_snippets = [
+            "def ok := 1; axiom cheat : False\n",
+            "set_option pp.all true in axiom cheat : False\n",
+            "set_option pp.all true in private unsafe axiom cheat : False\n",
+            "def ok := 1; @[simp] axiom cheat : False\n",
+            "private import Mathlib\n",
+            "meta import Lean\n",
+            "public meta import Lean\n",
+            "def ok := 1; import Mathlib\n",
+        ]
+        for snippet in bad_snippets:
+            with self.subTest(snippet=snippet), tempfile.TemporaryDirectory() as td:
+                path = self._write(
+                    Path(td),
+                    "bypass.lean",
+                    f"{verifier.SCHEMA_MARKER}\n{snippet}theorem obligation_0 : True := trivial\n",
+                )
+                code, run_mock = self._run_verify(path)
+                self.assertEqual(code, 1)
+                run_mock.assert_not_called()
+
+        safe_body = (
+            "-- ; axiom cheat : False\n"
+            'def msg := "in axiom cheat; meta import Mathlib"\n'
+            "def my_axiom := 1\n"
+            "def import_val := 2\n"
+            "theorem obligation_0 : True := trivial\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(Path(td), "safe.lean", f"{verifier.SCHEMA_MARKER}\n{safe_body}")
+            code, run_mock = self._run_verify(path)
+            self.assertEqual(code, 0)
+            run_mock.assert_called_once()
+
     def test_import_statement_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = self._write(

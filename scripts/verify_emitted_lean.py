@@ -37,7 +37,15 @@ AXIOM_LINE = re.compile(
 
 
 AXIOM_DECL_RE = re.compile(
-    r"^[ \t]*(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|unsafe|scoped|local)\s+)*axiom\b",
+    r"(?:^[ \t]*|;\s*|\bin\s+)"
+    r"(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|unsafe|scoped|local)\s+)*"
+    r"axiom\b",
+    re.MULTILINE,
+)
+IMPORT_DECL_RE = re.compile(
+    r"(?:^[ \t]*|;\s*|\bin\s+)"
+    r"(?:(?:public|private|meta|all)\s+)*"
+    r"import\b",
     re.MULTILINE,
 )
 _CHAR_LITERAL_RE = re.compile(
@@ -156,7 +164,7 @@ def verify_file(path: Path) -> int:
         return 1
 
     code = strip_comments(raw)
-    if re.search(r"^\s*(?:public\s+)?import\b", code, re.MULTILINE):
+    if IMPORT_DECL_RE.search(code):
         print(f"ERROR: emitted obligation {path} must not contain `import` statements", file=sys.stderr)
         return 1
 
