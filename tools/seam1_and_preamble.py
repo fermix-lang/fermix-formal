@@ -323,10 +323,16 @@ def validate_preamble_manifest(
         return [
             f"preambleManifestBadChecksum: declared={manifest.checksum!r}, computed={computed!r}"
         ]
+    seen_names: set[str] = set()
     for entry in manifest.macros:
         if not entry.name or not entry.rhs or "\n" in entry.name or "\r" in entry.name:
             errors.append(f"preambleManifestInvalidEntry: {entry.name!r}")
-        elif (
+            continue
+        if entry.name in seen_names:
+            errors.append(f"preambleManifestDuplicateMacro: {entry.name!r}")
+        else:
+            seen_names.add(entry.name)
+        if (
             entry.name in FORBIDDEN_DEFINE_NAMES
             or entry.name in audited
             or any(f"fmx_{fn}" == entry.name for fn in audited)
