@@ -1953,4 +1953,504 @@ theorem buggy_skip_match_arm_defer_unsound_witness :
     evalCore buggyCore ≠ evalMatchSurfProgram prog := by
   decide
 
+/-! ## HIR CFG Read-Only Views & Sealed-Block Terminator Soundness (Phase 2 `#1227`)
+
+Models the three arena tables of `HirCfgArena` (`stmts`, `bbSeals`, `edges`), bounds-checked
+fail-closed read-only views (`HirStmtView`, `HirBbSealView`, `HirEdgeView`), canonical
+Stage-1 `CFG_TERM_*` / `CFG_EDGE_*` / `HIR_STMT_*` tag classifications (`1..7`), and
+sealed-block well-formedness (`SealedBlocksWellFormed`), aligned 1:1 with
+`fermix/bootstrap/stage1/src/hir_cfg.fmx`.
+
+Guarantees (zero `sorry`, standard axioms only):
+1. Exact 1:1 tag classification (`CFG_TERM_*` 1..7, `CFG_EDGE_*` 1..7, `HIR_STMT_*` 1..7).
+2. Bounds-checked projection soundness (`valid = true ↔ idx < len`) and fail-closed
+   `-1`/`0` sentinels on out-of-bounds indices for all three view projections.
+3. Cross-table non-interference across `appendHirStmt`, `appendHirBbSeal`, and `appendHirEdge`.
+4. Monotonic append stability: appending to any table preserves all previously valid
+   projections on that table verbatim.
+5. Sealed-block well-formedness (`0 ≤ a ≤ b ≤ stmts.length` and valid `CFG_TERM_*` tag)
+   preservation under `appendHirStmt` and `appendHirEdge`.
+6. Kernel-checked `decide` witnesses covering tag classification, valid projections,
+   OOB fail-closed sentinels, cross-table non-interference, and well-formedness preservation.
+-/
+
+/-- Canonical HIR statement kind classification matching `HIR_STMT_*` (`1..7`). -/
+inductive HirStmtKind where
+  | invalid
+  | decl     -- HIR_STMT_DECL = 1
+  | assign   -- HIR_STMT_ASSIGN = 2
+  | expr     -- HIR_STMT_EXPR = 3
+  | bufFill  -- HIR_STMT_BUF_FILL = 4
+  | bufWrite -- HIR_STMT_BUF_WRITE = 5
+  | cond     -- HIR_STMT_COND = 6
+  | ret      -- HIR_STMT_RETURN = 7
+  deriving Repr, DecidableEq
+
+/-- Classifies a raw `HIR_STMT_*` tag (`i64`) into `HirStmtKind`. -/
+def classifyHirStmtTag : Int → HirStmtKind
+  | 1 => .decl
+  | 2 => .assign
+  | 3 => .expr
+  | 4 => .bufFill
+  | 5 => .bufWrite
+  | 6 => .cond
+  | 7 => .ret
+  | _ => .invalid
+
+/-- Canonical CFG terminator classification matching `CFG_TERM_*` (`1..7`). -/
+inductive HirTermKind where
+  | nonTerm
+  | jump        -- CFG_TERM_JUMP = 1
+  | branch      -- CFG_TERM_BRANCH = 2
+  | switch      -- CFG_TERM_SWITCH = 3
+  | ret         -- CFG_TERM_RETURN = 4
+  | brk         -- CFG_TERM_BREAK = 5
+  | cont        -- CFG_TERM_CONTINUE = 6
+  | unreachable -- CFG_TERM_UNREACHABLE = 7
+  deriving Repr, DecidableEq
+
+/-- Returns `true` iff the classification represents a valid `CFG_TERM_*` terminator (`1..7`). -/
+def HirTermKind.isTerminator : HirTermKind → Bool
+  | .nonTerm => false
+  | .jump => true
+  | .branch => true
+  | .switch => true
+  | .ret => true
+  | .brk => true
+  | .cont => true
+  | .unreachable => true
+
+/-- Classifies a raw `CFG_TERM_*` tag (`i64`) into `HirTermKind`. -/
+def classifyCfgTermTag : Int → HirTermKind
+  | 1 => .jump
+  | 2 => .branch
+  | 3 => .switch
+  | 4 => .ret
+  | 5 => .brk
+  | 6 => .cont
+  | 7 => .unreachable
+  | _ => .nonTerm
+
+/-- `classifyCfgTermTag t` is a valid terminator iff `1 ≤ t ≤ 7`. -/
+theorem classifyCfgTermTag_isTerminator_iff (t : Int) :
+    (classifyCfgTermTag t).isTerminator = true ↔ 1 ≤ t ∧ t ≤ 7 := by
+  cases t with
+  | ofNat n =>
+    match n with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide
+    | n + 8 =>
+      simp only [classifyCfgTermTag, HirTermKind.isTerminator]
+      constructor
+      · intro hf; exact Bool.noConfusion hf
+      · intro ⟨_, hle⟩
+        have hle' : n + 8 ≤ 7 := Int.ofNat_le.mp hle
+        omega
+  | negSucc n =>
+    simp only [classifyCfgTermTag, HirTermKind.isTerminator]
+    constructor
+    · intro hf; exact Bool.noConfusion hf
+    · intro ⟨hge, _⟩; omega
+
+/-- Canonical CFG edge classification matching `CFG_EDGE_*` (`1..7`). -/
+inductive CfgEdgeKind where
+  | invalid
+  | fallthrough -- CFG_EDGE_FALLTHROUGH = 1
+  | trueEdge    -- CFG_EDGE_TRUE = 2
+  | falseEdge   -- CFG_EDGE_FALSE = 3
+  | switchArm   -- CFG_EDGE_SWITCH_ARM = 4
+  | back        -- CFG_EDGE_BACK = 5
+  | brk         -- CFG_EDGE_BREAK = 6
+  | cont        -- CFG_EDGE_CONTINUE = 7
+  deriving Repr, DecidableEq
+
+/-- Returns `true` iff the classification represents a valid `CFG_EDGE_*` edge kind (`1..7`). -/
+def CfgEdgeKind.isValid : CfgEdgeKind → Bool
+  | .invalid => false
+  | .fallthrough => true
+  | .trueEdge => true
+  | .falseEdge => true
+  | .switchArm => true
+  | .back => true
+  | .brk => true
+  | .cont => true
+
+/-- Classifies a raw `CFG_EDGE_*` tag (`i64`) into `CfgEdgeKind`. -/
+def classifyCfgEdgeTag : Int → CfgEdgeKind
+  | 1 => .fallthrough
+  | 2 => .trueEdge
+  | 3 => .falseEdge
+  | 4 => .switchArm
+  | 5 => .back
+  | 6 => .brk
+  | 7 => .cont
+  | _ => .invalid
+
+/-- `classifyCfgEdgeTag t` is valid iff `1 ≤ t ≤ 7`. -/
+theorem classifyCfgEdgeTag_isValid_iff (t : Int) :
+    (classifyCfgEdgeTag t).isValid = true ↔ 1 ≤ t ∧ t ≤ 7 := by
+  cases t with
+  | ofNat n =>
+    match n with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide
+    | n + 8 =>
+      simp only [classifyCfgEdgeTag, CfgEdgeKind.isValid]
+      constructor
+      · intro hf; exact Bool.noConfusion hf
+      · intro ⟨_, hle⟩
+        have hle' : n + 8 ≤ 7 := Int.ofNat_le.mp hle
+        omega
+  | negSucc n =>
+    simp only [classifyCfgEdgeTag, CfgEdgeKind.isValid]
+    constructor
+    · intro hf; exact Bool.noConfusion hf
+    · intro ⟨hge, _⟩; omega
+
+/-- Entry in the HIR statement table (`stmts`), aligned 1:1 with `HirStmtView`. -/
+structure HirStmtEntry where
+  kind : Int  -- HIR_STMT_* (1..7)
+  a : Int
+  b : Int
+  c : Int
+  extra : Int
+  deriving Repr, DecidableEq
+
+/-- Entry in the HIR sealed basic-block table (`bbSeals`), aligned 1:1 with `HirBbSealView`. -/
+structure HirBbSealEntry where
+  tag : Int -- bb_id
+  a : Int   -- stmt_start
+  b : Int   -- stmt_end
+  c : Int   -- term_kind (CFG_TERM_* 1..7)
+  deriving Repr, DecidableEq
+
+/-- Entry in the HIR CFG edge table (`edges`), aligned 1:1 with `HirEdgeView`. -/
+structure HirEdgeEntry where
+  tag : Int -- edge_kind (CFG_EDGE_* 1..7)
+  a : Int   -- from_bb
+  b : Int   -- to_bb
+  c : Int   -- aux
+  deriving Repr, DecidableEq
+
+/-- Three-table arena backing HIR CFG read-only view snapshots. -/
+structure HirCfgArena where
+  stmts : List HirStmtEntry
+  bbSeals : List HirBbSealEntry
+  edges : List HirEdgeEntry
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked read-only view matching Stage-1 `HirStmtView` 1:1.
+Fail-closed sentinels on OOB: `valid = false, kind = -1, a = -1, b = -1, c = -1, extra = -1`. -/
+structure HirStmtView where
+  valid : Bool
+  kind : Int  -- OOB -1
+  a : Int     -- OOB -1
+  b : Int     -- OOB -1
+  c : Int     -- OOB -1
+  extra : Int -- OOB -1
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked read-only view matching Stage-1 `HirBbSealView` 1:1.
+Fail-closed sentinels on OOB: `valid = false, tag = -1, a = -1, b = -1, c = -1`. -/
+structure HirBbSealView where
+  valid : Bool
+  tag : Int -- bb_id, OOB -1
+  a : Int   -- stmt_start, OOB -1
+  b : Int   -- stmt_end, OOB -1
+  c : Int   -- term_kind (CFG_TERM_* 1..7), OOB -1
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked read-only view matching Stage-1 `HirEdgeView` 1:1.
+Fail-closed sentinels on OOB: `valid = false, tag = -1, a = -1, b = -1, c = 0`. -/
+structure HirEdgeView where
+  valid : Bool
+  tag : Int -- edge_kind (CFG_EDGE_* 1..7), OOB -1
+  a : Int   -- from_bb, OOB -1
+  b : Int   -- to_bb, OOB -1
+  c : Int   -- aux, OOB 0
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked fail-closed projection for `HirStmtView`. -/
+def projectHirStmtView (arena : HirCfgArena) (idx : Nat) : HirStmtView :=
+  match arena.stmts[idx]? with
+  | some e =>
+      { valid := true
+        kind := e.kind
+        a := e.a
+        b := e.b
+        c := e.c
+        extra := e.extra }
+  | none =>
+      { valid := false
+        kind := -1
+        a := -1
+        b := -1
+        c := -1
+        extra := -1 }
+
+/-- Bounds-checked fail-closed projection for `HirBbSealView`. -/
+def projectHirBbSealView (arena : HirCfgArena) (idx : Nat) : HirBbSealView :=
+  match arena.bbSeals[idx]? with
+  | some e =>
+      { valid := true
+        tag := e.tag
+        a := e.a
+        b := e.b
+        c := e.c }
+  | none =>
+      { valid := false
+        tag := -1
+        a := -1
+        b := -1
+        c := -1 }
+
+/-- Bounds-checked fail-closed projection for `HirEdgeView`. -/
+def projectHirEdgeView (arena : HirCfgArena) (idx : Nat) : HirEdgeView :=
+  match arena.edges[idx]? with
+  | some e =>
+      { valid := true
+        tag := e.tag
+        a := e.a
+        b := e.b
+        c := e.c }
+  | none =>
+      { valid := false
+        tag := -1
+        a := -1
+        b := -1
+        c := 0 }
+
+/-- Append a statement entry to `arena.stmts`. -/
+def appendHirStmt (arena : HirCfgArena) (entry : HirStmtEntry) : HirCfgArena :=
+  { arena with stmts := arena.stmts ++ [entry] }
+
+/-- Append a sealed basic-block entry to `arena.bbSeals`. -/
+def appendHirBbSeal (arena : HirCfgArena) (entry : HirBbSealEntry) : HirCfgArena :=
+  { arena with bbSeals := arena.bbSeals ++ [entry] }
+
+/-- Append a CFG edge entry to `arena.edges`. -/
+def appendHirEdge (arena : HirCfgArena) (entry : HirEdgeEntry) : HirCfgArena :=
+  { arena with edges := arena.edges ++ [entry] }
+
+/-- 1a. Bounds-checked projection soundness for `HirStmtView`. -/
+theorem projectHirStmtView_valid_iff (arena : HirCfgArena) (idx : Nat) :
+    (projectHirStmtView arena idx).valid = true ↔ idx < arena.stmts.length := by
+  unfold projectHirStmtView
+  cases h : arena.stmts[idx]? with
+  | some e =>
+      have hlt : idx < arena.stmts.length := (List.getElem?_eq_some_iff.mp h).1
+      exact ⟨fun _ => hlt, fun _ => rfl⟩
+  | none =>
+      have hge : ¬ idx < arena.stmts.length :=
+        Nat.not_lt_of_ge (List.getElem?_eq_none_iff.mp h)
+      exact ⟨fun hv => Bool.noConfusion hv, fun hlt => False.elim (hge hlt)⟩
+
+/-- 1b. Fail-closed OOB sentinel theorem for `HirStmtView`. -/
+theorem projectHirStmtView_oob_sentinel (arena : HirCfgArena) (idx : Nat)
+    (hOob : ¬ idx < arena.stmts.length) :
+    projectHirStmtView arena idx =
+      { valid := false, kind := -1, a := -1, b := -1, c := -1, extra := -1 } := by
+  unfold projectHirStmtView
+  have hNone : arena.stmts[idx]? = none := List.getElem?_eq_none (Nat.le_of_not_lt hOob)
+  simp [hNone]
+
+/-- 1c. Bounds-checked projection soundness for `HirBbSealView`. -/
+theorem projectHirBbSealView_valid_iff (arena : HirCfgArena) (idx : Nat) :
+    (projectHirBbSealView arena idx).valid = true ↔ idx < arena.bbSeals.length := by
+  unfold projectHirBbSealView
+  cases h : arena.bbSeals[idx]? with
+  | some e =>
+      have hlt : idx < arena.bbSeals.length := (List.getElem?_eq_some_iff.mp h).1
+      exact ⟨fun _ => hlt, fun _ => rfl⟩
+  | none =>
+      have hge : ¬ idx < arena.bbSeals.length :=
+        Nat.not_lt_of_ge (List.getElem?_eq_none_iff.mp h)
+      exact ⟨fun hv => Bool.noConfusion hv, fun hlt => False.elim (hge hlt)⟩
+
+/-- 1d. Fail-closed OOB sentinel theorem for `HirBbSealView`. -/
+theorem projectHirBbSealView_oob_sentinel (arena : HirCfgArena) (idx : Nat)
+    (hOob : ¬ idx < arena.bbSeals.length) :
+    projectHirBbSealView arena idx =
+      { valid := false, tag := -1, a := -1, b := -1, c := -1 } := by
+  unfold projectHirBbSealView
+  have hNone : arena.bbSeals[idx]? = none := List.getElem?_eq_none (Nat.le_of_not_lt hOob)
+  simp [hNone]
+
+/-- 1e. Bounds-checked projection soundness for `HirEdgeView`. -/
+theorem projectHirEdgeView_valid_iff (arena : HirCfgArena) (idx : Nat) :
+    (projectHirEdgeView arena idx).valid = true ↔ idx < arena.edges.length := by
+  unfold projectHirEdgeView
+  cases h : arena.edges[idx]? with
+  | some e =>
+      have hlt : idx < arena.edges.length := (List.getElem?_eq_some_iff.mp h).1
+      exact ⟨fun _ => hlt, fun _ => rfl⟩
+  | none =>
+      have hge : ¬ idx < arena.edges.length :=
+        Nat.not_lt_of_ge (List.getElem?_eq_none_iff.mp h)
+      exact ⟨fun hv => Bool.noConfusion hv, fun hlt => False.elim (hge hlt)⟩
+
+/-- 1f. Fail-closed OOB sentinel theorem for `HirEdgeView`. -/
+theorem projectHirEdgeView_oob_sentinel (arena : HirCfgArena) (idx : Nat)
+    (hOob : ¬ idx < arena.edges.length) :
+    projectHirEdgeView arena idx =
+      { valid := false, tag := -1, a := -1, b := -1, c := 0 } := by
+  unfold projectHirEdgeView
+  have hNone : arena.edges[idx]? = none := List.getElem?_eq_none (Nat.le_of_not_lt hOob)
+  simp [hNone]
+
+/-- 2a. Cross-table non-interference: appending to `edges` never changes `projectHirStmtView`. -/
+theorem projectHirStmtView_appendEdge_invariant (arena : HirCfgArena) (e : HirEdgeEntry) (idx : Nat) :
+    projectHirStmtView (appendHirEdge arena e) idx = projectHirStmtView arena idx := rfl
+
+/-- 2b. Cross-table non-interference: appending to `bbSeals` never changes `projectHirStmtView`. -/
+theorem projectHirStmtView_appendBbSeal_invariant (arena : HirCfgArena) (b : HirBbSealEntry) (idx : Nat) :
+    projectHirStmtView (appendHirBbSeal arena b) idx = projectHirStmtView arena idx := rfl
+
+/-- 2c. Cross-table non-interference: appending to `stmts` never changes `projectHirEdgeView`. -/
+theorem projectHirEdgeView_appendStmt_invariant (arena : HirCfgArena) (s : HirStmtEntry) (idx : Nat) :
+    projectHirEdgeView (appendHirStmt arena s) idx = projectHirEdgeView arena idx := rfl
+
+/-- 2d. Cross-table non-interference: appending to `stmts` never changes `projectHirBbSealView`. -/
+theorem projectHirBbSealView_appendStmt_invariant (arena : HirCfgArena) (s : HirStmtEntry) (idx : Nat) :
+    projectHirBbSealView (appendHirStmt arena s) idx = projectHirBbSealView arena idx := rfl
+
+/-- 3a. Monotonic append stability for `HirStmtView`. -/
+theorem projectHirStmtView_appendStmt_stable (arena : HirCfgArena) (s : HirStmtEntry) (idx : Nat)
+    (hValid : (projectHirStmtView arena idx).valid = true) :
+    projectHirStmtView (appendHirStmt arena s) idx = projectHirStmtView arena idx := by
+  have hlt : idx < arena.stmts.length := (projectHirStmtView_valid_iff arena idx).mp hValid
+  unfold projectHirStmtView appendHirStmt
+  simp [List.getElem?_append_left hlt]
+
+/-- 3b. Monotonic append stability for `HirBbSealView`. -/
+theorem projectHirBbSealView_appendBbSeal_stable (arena : HirCfgArena) (b : HirBbSealEntry) (idx : Nat)
+    (hValid : (projectHirBbSealView arena idx).valid = true) :
+    projectHirBbSealView (appendHirBbSeal arena b) idx = projectHirBbSealView arena idx := by
+  have hlt : idx < arena.bbSeals.length := (projectHirBbSealView_valid_iff arena idx).mp hValid
+  unfold projectHirBbSealView appendHirBbSeal
+  simp [List.getElem?_append_left hlt]
+
+/-- 3c. Monotonic append stability for `HirEdgeView`. -/
+theorem projectHirEdgeView_appendEdge_stable (arena : HirCfgArena) (e : HirEdgeEntry) (idx : Nat)
+    (hValid : (projectHirEdgeView arena idx).valid = true) :
+    projectHirEdgeView (appendHirEdge arena e) idx = projectHirEdgeView arena idx := by
+  have hlt : idx < arena.edges.length := (projectHirEdgeView_valid_iff arena idx).mp hValid
+  unfold projectHirEdgeView appendHirEdge
+  simp [List.getElem?_append_left hlt]
+
+/-- Sealed-block well-formedness: every sealed basic block entry has a valid projection,
+in-bounds statement span `0 ≤ a ≤ b ≤ stmts.length`, and a valid `CFG_TERM_*` (`1..7`)
+terminator classification `classifyCfgTermTag c`. -/
+def SealedBlocksWellFormed (arena : HirCfgArena) : Prop :=
+  ∀ i : Nat, i < arena.bbSeals.length →
+    let sv := projectHirBbSealView arena i
+    sv.valid = true ∧
+    0 ≤ sv.a ∧
+    sv.a ≤ sv.b ∧
+    sv.b ≤ Int.ofNat arena.stmts.length ∧
+    (classifyCfgTermTag sv.c).isTerminator = true
+
+/-- Decidable Boolean checker matching `SealedBlocksWellFormed` for a single seal entry. -/
+def checkSealedBlockEntry (arena : HirCfgArena) (se : HirBbSealEntry) : Bool :=
+  (0 ≤ se.a) &&
+  (se.a ≤ se.b) &&
+  (se.b ≤ Int.ofNat arena.stmts.length) &&
+  (classifyCfgTermTag se.c).isTerminator
+
+/-- Decidable Boolean checker over all sealed basic blocks in `arena`. -/
+def sealedBlocksWellFormedBool (arena : HirCfgArena) : Bool :=
+  arena.bbSeals.all (checkSealedBlockEntry arena)
+
+/-- 4a. Appending a new statement preserves `SealedBlocksWellFormed`. -/
+theorem sealedBlocksWellFormed_appendStmt (arena : HirCfgArena) (s : HirStmtEntry)
+    (hWF : SealedBlocksWellFormed arena) :
+    SealedBlocksWellFormed (appendHirStmt arena s) := by
+  intro i hi
+  have hi' : i < arena.bbSeals.length := hi
+  have hPrev := hWF i hi'
+  rcases hPrev with ⟨hSvValid, hNonNeg, hSpan, hEndLe, hIsTerm⟩
+  have hSvEq : projectHirBbSealView (appendHirStmt arena s) i = projectHirBbSealView arena i :=
+    projectHirBbSealView_appendStmt_invariant arena s i
+  have hEndLe' : (projectHirBbSealView arena i).b ≤ Int.ofNat (appendHirStmt arena s).stmts.length := by
+    simp only [appendHirStmt, List.length_append, List.length_singleton]
+    exact Int.le_trans hEndLe (Int.ofNat_le.mpr (Nat.le_succ _))
+  simp only [hSvEq]
+  exact ⟨hSvValid, hNonNeg, hSpan, hEndLe', hIsTerm⟩
+
+/-- 4b. Appending a new edge preserves `SealedBlocksWellFormed`. -/
+theorem sealedBlocksWellFormed_appendEdge (arena : HirCfgArena) (e : HirEdgeEntry)
+    (hWF : SealedBlocksWellFormed arena) :
+    SealedBlocksWellFormed (appendHirEdge arena e) := by
+  intro i hi
+  exact hWF i hi
+
+/-- Sample HIR CFG arena used by kernel-checked `decide` witnesses. -/
+def sampleHirCfgArena : HirCfgArena :=
+  { stmts :=
+      [ { kind := 1, a := 0, b := 10, c := 0, extra := 0 } -- HIR_STMT_DECL
+      , { kind := 6, a := 10, b := 1, c := 2, extra := 0 } -- HIR_STMT_COND
+      , { kind := 7, a := 10, b := 0, c := 0, extra := 0 } ] -- HIR_STMT_RETURN
+    bbSeals :=
+      [ { tag := 0, a := 0, b := 2, c := 2 } -- bb_id=0, [0..2), CFG_TERM_BRANCH
+      , { tag := 1, a := 2, b := 3, c := 4 } ] -- bb_id=1, [2..3), CFG_TERM_RETURN
+    edges :=
+      [ { tag := 2, a := 0, b := 1, c := 0 } ] } -- CFG_EDGE_TRUE
+
+/-- 5a. Kernel-checked witness: 1:1 `HIR_STMT_*`, `CFG_TERM_*`, and `CFG_EDGE_*` classifications. -/
+theorem hirCfg_tag_classification_witness :
+    classifyHirStmtTag 1 = .decl ∧
+    classifyHirStmtTag 7 = .ret ∧
+    classifyHirStmtTag 0 = .invalid ∧
+    classifyCfgTermTag 1 = .jump ∧
+    classifyCfgTermTag 2 = .branch ∧
+    classifyCfgTermTag 3 = .switch ∧
+    classifyCfgTermTag 4 = .ret ∧
+    classifyCfgTermTag 5 = .brk ∧
+    classifyCfgTermTag 6 = .cont ∧
+    classifyCfgTermTag 7 = .unreachable ∧
+    classifyCfgTermTag 0 = .nonTerm ∧
+    classifyCfgTermTag 8 = .nonTerm ∧
+    classifyCfgEdgeTag 1 = .fallthrough ∧
+    classifyCfgEdgeTag 2 = .trueEdge ∧
+    classifyCfgEdgeTag 3 = .falseEdge ∧
+    classifyCfgEdgeTag 4 = .switchArm ∧
+    classifyCfgEdgeTag 5 = .back ∧
+    classifyCfgEdgeTag 6 = .brk ∧
+    classifyCfgEdgeTag 7 = .cont ∧
+    classifyCfgEdgeTag 0 = .invalid := by
+  decide
+
+/-- 5b. Kernel-checked witness: valid projections across all three HIR CFG views. -/
+theorem hirCfg_valid_projections_witness :
+    projectHirStmtView sampleHirCfgArena 1 =
+      { valid := true, kind := 6, a := 10, b := 1, c := 2, extra := 0 } ∧
+    projectHirBbSealView sampleHirCfgArena 0 =
+      { valid := true, tag := 0, a := 0, b := 2, c := 2 } ∧
+    projectHirEdgeView sampleHirCfgArena 0 =
+      { valid := true, tag := 2, a := 0, b := 1, c := 0 } := by
+  decide
+
+/-- 5c. Kernel-checked witness: fail-closed `-1`/`0` sentinels on OOB indices. -/
+theorem hirCfg_oob_sentinels_witness :
+    projectHirStmtView sampleHirCfgArena 9 =
+      { valid := false, kind := -1, a := -1, b := -1, c := -1, extra := -1 } ∧
+    projectHirBbSealView sampleHirCfgArena 9 =
+      { valid := false, tag := -1, a := -1, b := -1, c := -1 } ∧
+    projectHirEdgeView sampleHirCfgArena 9 =
+      { valid := false, tag := -1, a := -1, b := -1, c := 0 } := by
+  decide
+
+/-- 5d. Kernel-checked witness: cross-table non-interference and sealed-block
+well-formedness preservation after appending a statement and an edge. -/
+theorem hirCfg_noninterference_and_wf_witness :
+    let sNew : HirStmtEntry := { kind := 2, a := 1, b := 2, c := 0, extra := 0 }
+    let eNew : HirEdgeEntry := { tag := 3, a := 0, b := 2, c := 0 }
+    let a1 := appendHirStmt sampleHirCfgArena sNew
+    let a2 := appendHirEdge a1 eNew
+    sealedBlocksWellFormedBool sampleHirCfgArena = true ∧
+    sealedBlocksWellFormedBool a1 = true ∧
+    sealedBlocksWellFormedBool a2 = true ∧
+    projectHirBbSealView a1 0 = projectHirBbSealView sampleHirCfgArena 0 ∧
+    projectHirEdgeView a1 0 = projectHirEdgeView sampleHirCfgArena 0 ∧
+    projectHirStmtView a2 1 = projectHirStmtView sampleHirCfgArena 1 := by
+  decide
+
 end FermixFormal.VerifiedLowering
