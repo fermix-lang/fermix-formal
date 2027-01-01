@@ -26,7 +26,12 @@ Checks per target constant:
 Only two compiler-generated Lean v4.36.0 helpers are narrowly exempted (and counted):
 - `<Inductive>.ctorIdx` / `<Inductive>.ctorIdx._impl` emitted for every `inductive`.
 - `*.instRepr*.repr[_N]` emitted by `deriving Repr` for recursive inductives,
-  strictly constrained to declarations whose codomain head type is `Std.Format`.
+  pinned by an explicit allowlist of the exact constant names currently
+  present in audited modules (and still requiring codomain head `Std.Format`).
+
+`TvCli` (`lean_exe «fmx-tv»` in `lakefile.lean`) is intentionally NOT
+imported or audited here: it imports `Lean.Data.Json`, uses `IO`, and contains
+`partial def` JSON decoders outside the zero-axiom proof kernel boundary.
 
 Asserts `seen > 0` so an empty audit can never silently pass.
 
@@ -73,20 +78,34 @@ private def codomainHeadName : Expr → Option Name
   | .mdata _ e => codomainHeadName e
   | e => e.getAppFn.constName?
 
-/-- Lean 4.36.0 `deriving Repr` emits `opaque` helpers named `*instRepr*.repr[_N]`
-    whose return codomain is strictly `Std.Format`. -/
+/-- Explicit pinned allowlist of Lean 4.36.0 `deriving Repr` opaque helpers
+    currently emitted in the audited proof modules. Wildcard `instRepr*.repr*`
+    matching is intentionally forbidden so forged names such as
+    `opaque instReprEvil.repr : Unit → Std.Format` are rejected. -/
+private def allowedAutoReprOpaques : Array Name := #[
+  `FermixFormal.AbiClassifier.instReprStructuralLayout.repr,
+  `FermixFormal.CoreIrLowering.instReprSurfBranchExpr.repr_1,
+  `FermixFormal.CoreIrLowering.instReprSurfBranchExpr.repr_2,
+  `FermixFormal.CoreIrLowering.instReprSurfMatchArms.repr_1,
+  `FermixFormal.CoreIrLowering.instReprSurfMatchArms.repr_2,
+  `FermixFormal.FCoreV2ControlExprAndCast.instReprCtrlArms.repr_1,
+  `FermixFormal.FCoreV2ControlExprAndCast.instReprCtrlArms.repr_2,
+  `FermixFormal.FCoreV2ControlExprAndCast.instReprCtrlExpr.repr_1,
+  `FermixFormal.FCoreV2ControlExprAndCast.instReprCtrlExpr.repr_2,
+  `FermixFormal.VerifiedLowering.instReprMatchArms.repr_1,
+  `FermixFormal.VerifiedLowering.instReprMatchArms.repr_2,
+  `FermixFormal.VerifiedLowering.instReprMatchSurfStmt.repr_1,
+  `FermixFormal.VerifiedLowering.instReprMatchSurfStmt.repr_2,
+  `FermixFormal.instReprTy.repr
+]
+
 private def isAutoReprOpaque (env : Environment) (n : Name) : Bool :=
-  match n with
-  | .str p s =>
-      let parentStr := p.toString
-      let isReprParent := (parentStr.splitOn ".instRepr").length > 1 || parentStr.startsWith "instRepr"
-      let isReprFn := s == "repr" || (s.startsWith "repr_" && (s.drop 5).all Char.isDigit)
-      let hasFormatCodomain :=
-        match env.find? n with
-        | some ci => codomainHeadName ci.type == some ``Std.Format
-        | none => false
-      isReprParent && isReprFn && hasFormatCodomain
-  | _ => false
+  let isAllowed := allowedAutoReprOpaques.contains n
+  let hasFormatCodomain :=
+    match env.find? n with
+    | some ci => codomainHeadName ci.type == some ``Std.Format
+    | none => false
+  isAllowed && hasFormatCodomain
 
 private def isNonTotalUnsafeRec (env : Environment) (n : Name) : Bool :=
   match n with
