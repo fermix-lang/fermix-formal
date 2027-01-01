@@ -140,6 +140,25 @@ theorem stackSlotSize_mod8 (sz : Nat) : stackSlotSize sz % 8 = 0 := by
 
 /-! ## 3. ISA-Agnostic Type Layout Algebra & `LayoutEquiv` -/
 
+/-- Target data-model parameters governing pointer size, pointer alignment, and `u64` alignment. -/
+structure TargetDataModel where
+  ptrSize : Nat
+  ptrAlign : Nat
+  u64Align : Nat
+  deriving DecidableEq, Repr, BEq
+
+/-- Canonical LP64 / LLP64 data model (x86_64 SysV, Win64, AAPCS64): 8-byte pointers, 8-byte `u64`. -/
+def TargetDataModel.lp64 : TargetDataModel :=
+  { ptrSize := 8, ptrAlign := 8, u64Align := 8 }
+
+/-- Canonical wasm32 data model: 4-byte pointers, 8-byte `u64` alignment. -/
+def TargetDataModel.wasm32 : TargetDataModel :=
+  { ptrSize := 4, ptrAlign := 4, u64Align := 8 }
+
+/-- Canonical x86-32 SysV (ILP32) data model: 4-byte pointers, 4-byte `u64` alignment. -/
+def TargetDataModel.x86_32SysV : TargetDataModel :=
+  { ptrSize := 4, ptrAlign := 4, u64Align := 4 }
+
 /-- Minimal ISA-agnostic ABI type layout covering scalars, aggregates, arrays, slices,
 HFAs, and zero-sized `void`. Carries no target register or eightbyte-class annotations. -/
 inductive TypeLayout where
@@ -152,15 +171,66 @@ inductive TypeLayout where
   | hfaAgg (elemSize count : Nat)
   deriving DecidableEq, Repr, BEq
 
-/-- Logical byte size of an ISA-agnostic `TypeLayout` (assuming 64-bit pointer/len for `sliceAgg`). -/
-def TypeLayout.byteSize : TypeLayout → Nat
+/-- Logical byte size of an ISA-agnostic `TypeLayout` parameterized by `TargetDataModel`. -/
+def TypeLayout.byteSizeFor (dm : TargetDataModel) : TypeLayout → Nat
   | .voidTy => 0
   | .intScalar sz => sz
   | .floatScalar sz => sz
   | .structAgg sz _ => sz
   | .arrayAgg sz _ => sz
-  | .sliceAgg => 16
+  | .sliceAgg => 2 * dm.ptrSize
   | .hfaAgg esz cnt => esz * cnt
+
+/-- Logical byte size of an ISA-agnostic `TypeLayout` (defaulting to LP64 64-bit pointer/len). -/
+def TypeLayout.byteSize (ty : TypeLayout) : Nat :=
+  ty.byteSizeFor TargetDataModel.lp64
+
+/-- Parameterized fat-slice layout `{ ptr, len }` under target data model `dm`
+(`size = 2 * dm.ptrSize`, `align = dm.ptrAlign`). -/
+def sliceAggFor (dm : TargetDataModel) : TypeLayout :=
+  .structAgg (2 * dm.ptrSize) dm.ptrAlign
+
+/-- Compute `(totalSize, aggAlign)` for `struct { ptr; u64 }` under target data model `dm`. -/
+def ptrU64Layout (dm : TargetDataModel) : Nat × Nat :=
+  let offU64 := alignUp dm.ptrSize dm.u64Align
+  let aggAlign := max dm.ptrAlign dm.u64Align
+  let totalSize := alignUp (offU64 + 8) aggAlign
+  (totalSize, aggAlign)
+
+/-- `TypeLayout` representation of `struct { ptr; u64 }` under target data model `dm`. -/
+def ptrU64StructFor (dm : TargetDataModel) : TypeLayout :=
+  let (sz, al) := ptrU64Layout dm
+  .structAgg sz al
+
+theorem sliceAggFor_byteSize (dm : TargetDataModel) :
+    (sliceAggFor dm).byteSize = 2 * dm.ptrSize := rfl
+
+theorem sliceAggFor_byteSizeFor (dm dm' : TargetDataModel) :
+    (sliceAggFor dm).byteSizeFor dm' = 2 * dm.ptrSize := rfl
+
+theorem sliceAgg_byteSize_lp64 :
+    TypeLayout.byteSize .sliceAgg = 16 := rfl
+
+theorem sliceAgg_byteSizeFor_eq_sliceAggFor (dm : TargetDataModel) :
+    TypeLayout.byteSizeFor dm .sliceAgg = (sliceAggFor dm).byteSizeFor dm := rfl
+
+theorem ptrU64_x86_32SysV_size :
+    (ptrU64Layout TargetDataModel.x86_32SysV).1 = 12 := by decide
+
+theorem ptrU64_wasm32_size :
+    (ptrU64Layout TargetDataModel.wasm32).1 = 16 := by decide
+
+theorem ptrU64_lp64_size :
+    (ptrU64Layout TargetDataModel.lp64).1 = 16 := by decide
+
+theorem ptrU64_data_model_sizes :
+    (ptrU64Layout TargetDataModel.x86_32SysV).1 = 12 ∧
+    (ptrU64Layout TargetDataModel.wasm32).1 = 16 ∧
+    (ptrU64Layout TargetDataModel.lp64).1 = 16 ∧
+    (ptrU64StructFor TargetDataModel.x86_32SysV).byteSize = 12 ∧
+    (ptrU64StructFor TargetDataModel.wasm32).byteSize = 16 ∧
+    (ptrU64StructFor TargetDataModel.lp64).byteSize = 16 := by
+  decide
 
 /-- True iff the logical byte size of `ty` is zero (ZST). -/
 def TypeLayout.isZst (ty : TypeLayout) : Bool :=
@@ -217,7 +287,8 @@ theorem layoutEquiv_trans {a b c : TypeLayout}
 
 theorem byteSize_eq_of_layoutEquiv {a b : TypeLayout} (h : LayoutEquiv a b) :
     a.byteSize = b.byteSize := by
-  cases a <;> cases b <;> simp only [LayoutEquiv, TypeLayout.byteSize] at h ⊢
+  cases a <;> cases b <;>
+    simp only [LayoutEquiv, TypeLayout.byteSize, TypeLayout.byteSizeFor] at h ⊢
   · exact h
   · exact h
   · exact h
