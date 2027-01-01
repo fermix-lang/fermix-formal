@@ -1,4 +1,5 @@
 import FermixFormal.Types
+import FermixFormal.AbiLayoutCore
 
 /-!
 # `FermixFormal.ResilientABI` — `"FMX1"` `resilient struct` Value Witness Table Layout Safety & ABI v1.0
@@ -194,6 +195,9 @@ def minVwtSize : Nat := minVwtSizeLP64
 
 /-- Low-16-bit COMPAT flag indicating trivial bitwise copyability and no-op drop. -/
 def FERMIX_VWT_FLAG_TRIVIAL : Nat := 1
+
+/-- Low-16-bit COMPAT flag indicating bitwise relocatability (take via `memcpy`/`memmove`). -/
+def FERMIX_VWT_FLAG_BITWISE_TAKABLE : Nat := 2
 
 /-- Extract the low 16-bit `COMPAT` flag half (older consumers may safely ignore unknown bits). -/
 def compatFlags (flags : Nat) : Nat := flags % 65536
@@ -1387,10 +1391,50 @@ theorem stmt_fmx_str_view_bounds_sound_null_wraparound_witness :
 
 /-! ## FMX1 Tier 1 PR 4: Bounded `FmxExtHeader` Chain, `fmx_v128_t`, & `REQUIRES_SIMD` Polarity -/
 
+/-! ### `fermix_trap_code` Partition Ranges & Validator Status Codes -/
+
+def FMX_TRAP_RANGE_CORE_BASE   : Nat := 0x0000
+def FMX_TRAP_RANGE_CORE_END    : Nat := 0x00FF
+def FMX_TRAP_RANGE_ABI_BASE    : Nat := 0x0100
+def FMX_TRAP_RANGE_ABI_END     : Nat := 0x01FF
+def FMX_TRAP_RANGE_KERNEL_BASE : Nat := 0x0200
+def FMX_TRAP_RANGE_KERNEL_END  : Nat := 0x02FF
+def FMX_TRAP_RANGE_FPGA_BASE   : Nat := 0x0300
+def FMX_TRAP_RANGE_FPGA_END    : Nat := 0x03FF
+def FMX_TRAP_RANGE_EXP_BASE    : Nat := 0x8000
+def FMX_TRAP_RANGE_EXP_END     : Nat := 0xFFFF
+
+/-- Validator status codes matching `runtime/fermix_abi.h` (`0` .. `-8`). -/
+def FMX_ABI_OK                  : Int := 0
+def FMX_ABI_ERR_NULL            : Int := -1
+def FMX_ABI_ERR_SIZE            : Int := -2
+def FMX_ABI_ERR_MAGIC           : Int := -3
+def FMX_ABI_ERR_OVERFLOW        : Int := -4
+def FMX_ABI_ERR_TOO_MANY_NODES  : Int := -5
+def FMX_ABI_ERR_CYCLE           : Int := -6
+def FMX_ABI_ERR_DUPLICATE_ID    : Int := -7
+def FMX_ABI_ERR_UNKNOWN_CRIT    : Int := -8
+
 /-! ### Bounded `FmxExtHeader` Extension Chain Model -/
 
-/-- Minimum byte size of a single `FmxExtHeader` node (`4 + 4 + 4 + 4 = 16` bytes, align 4). -/
-def FMX_EXT_HEADER_BYTES : Nat := 16
+/-- Little-endian `'F','M','X','E'` magic tag (`0x45584D46`) required on every `FmxExtHeader`. -/
+def FMX_EXT_MAGIC : Nat := 0x45584D46
+
+/-- Critical flag bit (`bit 31 = 0x80000000`) in `FmxExtHeader.ext_id`. -/
+def FMX_EXT_CRITICAL_BIT : Nat := 0x80000000
+
+/-- Exact byte size of `FmxExtHeader` on LP64/LLP64 (`16 + 8 = 24` bytes, align 8). -/
+def FMX_EXT_HEADER_BYTES_LP64 : Nat := 24
+
+/-- Exact byte size of `FmxExtHeader` on ILP32 (`16 + 4 = 20` bytes, align 4). -/
+def FMX_EXT_HEADER_BYTES_ILP32 : Nat := 20
+
+/-- Exact byte size of `FmxExtHeader` parameterized by `TargetDataModel`. -/
+def fmxExtHeaderBytesFor (dm : FermixFormal.AbiLayoutCore.TargetDataModel) : Nat :=
+  16 + dm.ptrSize
+
+/-- Canonical LP64 byte size of a single `FmxExtHeader` node (`24` bytes). -/
+def FMX_EXT_HEADER_BYTES : Nat := FMX_EXT_HEADER_BYTES_LP64
 
 /-- Maximum number of extension nodes permitted in a single `"FMX1"` extension chain. -/
 def FMX_EXT_MAX_NODES : Nat := 16
@@ -1398,140 +1442,321 @@ def FMX_EXT_MAX_NODES : Nat := 16
 /-- Maximum cumulative byte budget permitted across an `"FMX1"` extension chain. -/
 def FMX_EXT_MAX_TOTAL_BYTES : Nat := 4096
 
-/-- Provenance-safe `"FMX1"` extension chain node header:
-- `ext_type : u32` (tag identifying extension payload)
-- `ext_bytes : u32` (total node bytes including this 16B header; must be `≥ 16` and 4B-aligned)
-- `flags : u32` (dual-half `COMPAT`/`INCOMPAT` flags)
-- `next_offset : u32` (offset of next node, or `0` for chain terminator) -/
+/-- Reserved post-1.0 extension IDs (`1..8`) matching `runtime/fermix_abi.h`. -/
+def FMX_EXT_ID_SIMD_DISPATCH : Nat := 1
+def FMX_EXT_ID_ASSOC_VWT     : Nat := 2
+def FMX_EXT_ID_ENUM_LAYOUT   : Nat := 3
+def FMX_EXT_ID_CAP_WITNESS   : Nat := 4
+def FMX_EXT_ID_ALLOC_VTABLE  : Nat := 5
+def FMX_EXT_ID_ASYNC_SHIM    : Nat := 6
+def FMX_EXT_ID_DMA_DESC      : Nat := 7
+def FMX_EXT_ID_TRAP_EX       : Nat := 8
+
+/-- Provenance-safe `"FMX1"` extension chain node header (5-field ABI 1.0 model):
+- offset `0..4`: `magic : u32 = FMX_EXT_MAGIC` (`0x45584D46`)
+- offset `4..8`: `ext_id : u32` (low 31 bits = base ID, bit 31 = `FMX_EXT_CRITICAL_BIT`)
+- offset `8..12`: `ext_bytes : u32` (total node bytes including this header; `>= sizeof(FmxExtHeader)`)
+- offset `12..16`: `flags : u32` (dual-half `COMPAT`/`INCOMPAT` flags)
+- offset `16..16+ptrSize`: `next : Option Nat` (abstract native pointer / node index, `none` for NULL) -/
 structure FmxExtHeader where
-  ext_type : Nat
+  magic : Nat := FMX_EXT_MAGIC
+  ext_id : Nat
   ext_bytes : Nat
   flags : Nat := 0
-  next_offset : Nat := 0
+  next : Option Nat := none
   deriving DecidableEq, Repr
 
-/-- Per-node well-formedness check for `FmxExtHeader`:
-minimum 16-byte size, 4-byte aligned size, and zero `INCOMPAT` flag bits. -/
-def fmxExtNodeValid (node : FmxExtHeader) : Bool :=
-  (node.ext_bytes ≥ FMX_EXT_HEADER_BYTES) &&
-  (node.ext_bytes % 4 == 0) &&
-  (incompatFlags node.flags == 0)
+/-- Exact `FmxExtHeader` field-offset and LP64/ILP32 size theorem matching `runtime/fermix_abi.h`. -/
+theorem fmx_ext_header_layout :
+    let offMagic := 0
+    let offExtId := offMagic + 4
+    let offExtBytes := offExtId + 4
+    let offFlags := offExtBytes + 4
+    let offNext := offFlags + 4
+    offMagic = 0 ∧ offMagic % 4 = 0 ∧
+    offExtId = 4 ∧ offExtId % 4 = 0 ∧
+    offExtBytes = 8 ∧ offExtBytes % 4 = 0 ∧
+    offFlags = 12 ∧ offFlags % 4 = 0 ∧
+    offNext = 16 ∧ offNext % 4 = 0 ∧ offNext % 8 = 0 ∧
+    fmxExtHeaderBytesFor FermixFormal.AbiLayoutCore.TargetDataModel.lp64 = FMX_EXT_HEADER_BYTES_LP64 ∧
+    fmxExtHeaderBytesFor FermixFormal.AbiLayoutCore.TargetDataModel.lp64 = 24 ∧
+    fmxExtHeaderBytesFor FermixFormal.AbiLayoutCore.TargetDataModel.wasm32 = FMX_EXT_HEADER_BYTES_ILP32 ∧
+    fmxExtHeaderBytesFor FermixFormal.AbiLayoutCore.TargetDataModel.x86_32SysV = FMX_EXT_HEADER_BYTES_ILP32 ∧
+    FMX_EXT_HEADER_BYTES_ILP32 = 20 := by
+  decide
+
+/-- Strip `FMX_EXT_CRITICAL_BIT` (bit 31) to extract the base extension ID. -/
+def extBaseId (ext_id : Nat) : Nat :=
+  ext_id &&& 0x7FFFFFFF
+
+/-- True iff `FMX_EXT_CRITICAL_BIT` (bit 31) is set on `ext_id`. -/
+def extIsCritical (ext_id : Nat) : Bool :=
+  (ext_id &&& FMX_EXT_CRITICAL_BIT) != 0
+
+/-- True iff `baseId < 32` and its corresponding bit is set in `knownCriticalMask`. -/
+def isKnownCritical (knownCriticalMask baseId : Nat) : Bool :=
+  (baseId < 32) && ((knownCriticalMask &&& (1 <<< baseId)) != 0)
+
+/-- Per-node well-formedness check for `FmxExtHeader` against `minHeaderBytes` and
+`knownCriticalMask`:
+- exact `magic == FMX_EXT_MAGIC`
+- `ext_bytes >= minHeaderBytes`
+- zero `INCOMPAT` flag bits
+- if `FMX_EXT_CRITICAL_BIT` is set, the base ID must be `< 32` and present in `knownCriticalMask`. -/
+def fmxExtNodeValid
+    (minHeaderBytes : Nat := FMX_EXT_HEADER_BYTES)
+    (knownCriticalMask : Nat := 0)
+    (node : FmxExtHeader) : Bool :=
+  (node.magic == FMX_EXT_MAGIC) &&
+  (node.ext_bytes ≥ minHeaderBytes) &&
+  (incompatFlags node.flags == 0) &&
+  (!(extIsCritical node.ext_id) || isKnownCritical knownCriticalMask (extBaseId node.ext_id))
 
 /-- Fuel-bounded recursive validator for a linearized `"FMX1"` extension chain.
-Tracks cumulative `nodesSeen` and `bytesSeen` and enforces:
-- `nodesSeen < maxNodes` (node count strictly capped at `maxNodes`)
-- `bytesSeen + node.ext_bytes ≤ maxTotalBytes` (cumulative bytes capped at `maxTotalBytes`)
-- `fmxExtNodeValid node = true` (header size ≥ 16, 4-byte aligned, no `INCOMPAT` flags)
-- strictly terminating fuel recursion (returns `none` on cap overflow or invalid node). -/
-def validateFmxExtChainAux (maxNodes maxTotalBytes : Nat) (nodesSeen bytesSeen : Nat) :
+Tracks cumulative `nodesSeen`, `bytesSeen`, `visitedPtrs` (for cycle detection on `next`),
+and `visitedIds` (for duplicate base `ext_id` rejection ignoring `FMX_EXT_CRITICAL_BIT`).
+Mirrors `fmx_abi_validate_ext_chain` in `runtime/fermix_abi.h`. -/
+def validateFmxExtChainAux
+    (maxNodes maxTotalBytes minHeaderBytes knownCriticalMask : Nat)
+    (nodesSeen bytesSeen : Nat)
+    (visitedPtrs visitedIds : List Nat) :
     List FmxExtHeader → Option (Nat × Nat)
   | [] => some (nodesSeen, bytesSeen)
   | node :: rest =>
+      let baseId := extBaseId node.ext_id
+      let cycleOk := match node.next with
+        | none => true
+        | some ptr => !visitedPtrs.contains ptr
+      let nextVisitedPtrs := match node.next with
+        | none => visitedPtrs
+        | some ptr => ptr :: visitedPtrs
       if nodesSeen < maxNodes &&
+         cycleOk &&
          bytesSeen + node.ext_bytes ≤ maxTotalBytes &&
-         fmxExtNodeValid node then
-        validateFmxExtChainAux maxNodes maxTotalBytes (nodesSeen + 1) (bytesSeen + node.ext_bytes) rest
+         !(visitedIds.contains baseId) &&
+         fmxExtNodeValid minHeaderBytes knownCriticalMask node then
+        validateFmxExtChainAux maxNodes maxTotalBytes minHeaderBytes knownCriticalMask
+          (nodesSeen + 1) (bytesSeen + node.ext_bytes)
+          nextVisitedPtrs (baseId :: visitedIds) rest
       else
         none
 
-/-- Canonical `"FMX1"` extension chain validator (`maxNodes = 16`, `maxTotalBytes = 4096`). -/
-def validateFmxExtChain (chain : List FmxExtHeader) : Option (Nat × Nat) :=
-  validateFmxExtChainAux FMX_EXT_MAX_NODES FMX_EXT_MAX_TOTAL_BYTES 0 0 chain
+/-- Canonical `"FMX1"` extension chain validator (`maxNodes = 16`, `maxTotalBytes = 4096`,
+parameterized by `knownCriticalMask` and `TargetDataModel`). -/
+def validateFmxExtChain
+    (chain : List FmxExtHeader)
+    (knownCriticalMask : Nat := 0)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel := FermixFormal.AbiLayoutCore.TargetDataModel.lp64) :
+    Option (Nat × Nat) :=
+  validateFmxExtChainAux FMX_EXT_MAX_NODES FMX_EXT_MAX_TOTAL_BYTES
+    (fmxExtHeaderBytesFor dm) knownCriticalMask 0 0 [] [] chain
 
 private theorem validateFmxExtChainAux_spec
-    (maxNodes maxTotalBytes nodesSeen bytesSeen : Nat) (chain : List FmxExtHeader)
+    (maxNodes maxTotalBytes minHeaderBytes knownCriticalMask nodesSeen bytesSeen : Nat)
+    (visitedPtrs visitedIds : List Nat)
+    (chain : List FmxExtHeader)
     (outNodes outBytes : Nat)
     (hSeenN : nodesSeen ≤ maxNodes) (hSeenB : bytesSeen ≤ maxTotalBytes)
-    (hOk : validateFmxExtChainAux maxNodes maxTotalBytes nodesSeen bytesSeen chain =
-      some (outNodes, outBytes)) :
+    (hOk : validateFmxExtChainAux maxNodes maxTotalBytes minHeaderBytes knownCriticalMask
+      nodesSeen bytesSeen visitedPtrs visitedIds chain = some (outNodes, outBytes)) :
     outNodes = nodesSeen + chain.length ∧
     outNodes ≤ maxNodes ∧
     outBytes ≤ maxTotalBytes ∧
-    ∀ node ∈ chain, fmxExtNodeValid node = true := by
-  induction chain generalizing nodesSeen bytesSeen with
+    (∀ node ∈ chain, fmxExtNodeValid minHeaderBytes knownCriticalMask node = true) ∧
+    ((chain.map (fun n => extBaseId n.ext_id)).Nodup) ∧
+    (∀ node ∈ chain, extBaseId node.ext_id ∉ visitedIds) := by
+  induction chain generalizing nodesSeen bytesSeen visitedPtrs visitedIds with
   | nil =>
       simp [validateFmxExtChainAux] at hOk
       rcases hOk with ⟨rfl, rfl⟩
-      exact ⟨by simp, hSeenN, hSeenB, by simp⟩
+      exact ⟨by simp, hSeenN, hSeenB, by simp, by simp, by simp⟩
   | cons node rest ih =>
-      unfold validateFmxExtChainAux at hOk
-      split at hOk
-      · next hcond =>
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
-          rcases hcond with ⟨⟨hLtN, hLeB⟩, hNode⟩
-          have hSub := ih (nodesSeen + 1) (bytesSeen + node.ext_bytes)
-            (by omega) hLeB hOk
-          refine ⟨?_, hSub.2.1, hSub.2.2.1, ?_⟩
-          · simp [List.length_cons]; omega
-          · intro n hn
-            rcases List.mem_cons.mp hn with rfl | hmem
-            · exact hNode
-            · exact hSub.2.2.2 n hmem
-      · simp at hOk
+      cases hNext : node.next <;>
+        simp [validateFmxExtChainAux, hNext, Bool.and_eq_true, decide_eq_true_eq,
+          List.contains_eq_mem, decide_eq_false_iff_not] at hOk
+      · rcases hOk with ⟨⟨⟨⟨hLtN, hLeB⟩, hNotDup⟩, hNode⟩, hRest⟩
+        have hSub := ih (nodesSeen + 1) (bytesSeen + node.ext_bytes)
+          visitedPtrs (extBaseId node.ext_id :: visitedIds)
+          (by omega) hLeB hRest
+        refine ⟨?_, hSub.2.1, hSub.2.2.1, ?_, ?_, ?_⟩
+        · simp [List.length_cons]; omega
+        · intro n hn
+          rcases List.mem_cons.mp hn with rfl | hmem
+          · exact hNode
+          · exact hSub.2.2.2.1 n hmem
+        · rw [List.map_cons, List.nodup_cons]
+          refine ⟨?_, hSub.2.2.2.2.1⟩
+          intro hmem
+          rcases List.mem_map.mp hmem with ⟨m, hm, hEq⟩
+          have hNotMem := hSub.2.2.2.2.2 m hm
+          rw [hEq] at hNotMem
+          exact hNotMem (List.mem_cons_self ..)
+        · intro n hn
+          rcases List.mem_cons.mp hn with rfl | hmem
+          · exact hNotDup
+          · intro hIn
+            exact hSub.2.2.2.2.2 n hmem (List.mem_cons_of_mem _ hIn)
+      · rename_i ptr
+        rcases hOk with ⟨⟨⟨⟨⟨hLtN, _hNotCyc⟩, hLeB⟩, hNotDup⟩, hNode⟩, hRest⟩
+        have hSub := ih (nodesSeen + 1) (bytesSeen + node.ext_bytes)
+          (ptr :: visitedPtrs) (extBaseId node.ext_id :: visitedIds)
+          (by omega) hLeB hRest
+        refine ⟨?_, hSub.2.1, hSub.2.2.1, ?_, ?_, ?_⟩
+        · simp [List.length_cons]; omega
+        · intro n hn
+          rcases List.mem_cons.mp hn with rfl | hmem
+          · exact hNode
+          · exact hSub.2.2.2.1 n hmem
+        · rw [List.map_cons, List.nodup_cons]
+          refine ⟨?_, hSub.2.2.2.2.1⟩
+          intro hmem
+          rcases List.mem_map.mp hmem with ⟨m, hm, hEq⟩
+          have hNotMem := hSub.2.2.2.2.2 m hm
+          rw [hEq] at hNotMem
+          exact hNotMem (List.mem_cons_self ..)
+        · intro n hn
+          rcases List.mem_cons.mp hn with rfl | hmem
+          · exact hNotDup
+          · intro hIn
+            exact hSub.2.2.2.2.2 n hmem (List.mem_cons_of_mem _ hIn)
 
 /-- Theorem (`fmxExtChain_terminates_and_bounded`): any extension chain accepted by
 `validateFmxExtChain` terminates with exact node count `chain.length ≤ 16`, total bytes `≤ 4096`,
-and every node valid (`ext_bytes ≥ 16`, 4-byte aligned, zero `INCOMPAT` bits). -/
+every node valid (`magic = FMX_EXT_MAGIC`, `ext_bytes ≥ fmxExtHeaderBytesFor dm`,
+no unknown critical bit, zero `INCOMPAT` bits), and pairwise distinct base `ext_id`s. -/
 theorem fmxExtChain_terminates_and_bounded
-    (chain : List FmxExtHeader) (outNodes outBytes : Nat)
-    (hOk : validateFmxExtChain chain = some (outNodes, outBytes)) :
+    (chain : List FmxExtHeader)
+    (knownCriticalMask : Nat)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel)
+    (outNodes outBytes : Nat)
+    (hOk : validateFmxExtChain chain knownCriticalMask dm = some (outNodes, outBytes)) :
     outNodes = chain.length ∧
     outNodes ≤ FMX_EXT_MAX_NODES ∧
     outBytes ≤ FMX_EXT_MAX_TOTAL_BYTES ∧
-    ∀ node ∈ chain, fmxExtNodeValid node = true := by
-  have h := validateFmxExtChainAux_spec FMX_EXT_MAX_NODES FMX_EXT_MAX_TOTAL_BYTES 0 0 chain
-    outNodes outBytes (Nat.zero_le _) (Nat.zero_le _) hOk
-  simpa using h
+    (∀ node ∈ chain, fmxExtNodeValid (fmxExtHeaderBytesFor dm) knownCriticalMask node = true) ∧
+    (chain.map (fun n => extBaseId n.ext_id)).Nodup := by
+  have h := validateFmxExtChainAux_spec FMX_EXT_MAX_NODES FMX_EXT_MAX_TOTAL_BYTES
+    (fmxExtHeaderBytesFor dm) knownCriticalMask 0 0 [] [] chain outNodes outBytes
+    (Nat.zero_le _) (Nat.zero_le _) hOk
+  exact ⟨by simpa using h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1⟩
 
 /-- Theorem (`fmxExtChain_rejects_over_node_cap`): any chain with more than `16` nodes
 is deterministically rejected (`= none`). -/
-theorem fmxExtChain_rejects_over_node_cap (chain : List FmxExtHeader)
+theorem fmxExtChain_rejects_over_node_cap
+    (chain : List FmxExtHeader) (knownCriticalMask : Nat)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel)
     (hOver : FMX_EXT_MAX_NODES < chain.length) :
-    validateFmxExtChain chain = none := by
-  cases h : validateFmxExtChain chain with
+    validateFmxExtChain chain knownCriticalMask dm = none := by
+  cases h : validateFmxExtChain chain knownCriticalMask dm with
   | none => rfl
   | some p =>
-      have hSpec := fmxExtChain_terminates_and_bounded chain p.1 p.2 h
+      have hSpec := fmxExtChain_terminates_and_bounded chain knownCriticalMask dm p.1 p.2 h
       omega
 
 private theorem validateFmxExtChainAux_bytes_eq
-    (maxNodes maxTotalBytes nodesSeen bytesSeen : Nat) (chain : List FmxExtHeader)
+    (maxNodes maxTotalBytes minHeaderBytes knownCriticalMask nodesSeen bytesSeen : Nat)
+    (visitedPtrs visitedIds : List Nat)
+    (chain : List FmxExtHeader)
     (outNodes outBytes : Nat)
-    (hOk : validateFmxExtChainAux maxNodes maxTotalBytes nodesSeen bytesSeen chain =
-      some (outNodes, outBytes)) :
+    (hOk : validateFmxExtChainAux maxNodes maxTotalBytes minHeaderBytes knownCriticalMask
+      nodesSeen bytesSeen visitedPtrs visitedIds chain = some (outNodes, outBytes)) :
     outBytes = bytesSeen + (chain.map (·.ext_bytes)).sum := by
-  induction chain generalizing nodesSeen bytesSeen with
+  induction chain generalizing nodesSeen bytesSeen visitedPtrs visitedIds with
   | nil =>
       simp [validateFmxExtChainAux] at hOk
       exact hOk.2.symm
   | cons node rest ih =>
-      unfold validateFmxExtChainAux at hOk
-      split at hOk
-      · have hSub := ih (nodesSeen + 1) (bytesSeen + node.ext_bytes) hOk
+      cases hNext : node.next <;>
+        simp [validateFmxExtChainAux, hNext, Bool.and_eq_true] at hOk
+      · have hSub := ih (nodesSeen + 1) (bytesSeen + node.ext_bytes)
+          visitedPtrs (extBaseId node.ext_id :: visitedIds) hOk.2
         simp [List.map_cons, List.sum_cons]
         omega
-      · simp at hOk
+      · rename_i ptr
+        have hSub := ih (nodesSeen + 1) (bytesSeen + node.ext_bytes)
+          (ptr :: visitedPtrs) (extBaseId node.ext_id :: visitedIds) hOk.2
+        simp [List.map_cons, List.sum_cons]
+        omega
 
 /-- Theorem (`fmxExtChain_rejects_over_byte_cap`): any chain whose total `ext_bytes` exceeds
 `4096` is deterministically rejected (`= none`). -/
-theorem fmxExtChain_rejects_over_byte_cap (chain : List FmxExtHeader)
+theorem fmxExtChain_rejects_over_byte_cap
+    (chain : List FmxExtHeader) (knownCriticalMask : Nat)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel)
     (hOver : FMX_EXT_MAX_TOTAL_BYTES < (chain.map (·.ext_bytes)).sum) :
-    validateFmxExtChain chain = none := by
-  cases h : validateFmxExtChain chain with
+    validateFmxExtChain chain knownCriticalMask dm = none := by
+  cases h : validateFmxExtChain chain knownCriticalMask dm with
   | none => rfl
   | some p =>
-      have hSpec := fmxExtChain_terminates_and_bounded chain p.1 p.2 h
+      have hSpec := fmxExtChain_terminates_and_bounded chain knownCriticalMask dm p.1 p.2 h
       have hEq := validateFmxExtChainAux_bytes_eq FMX_EXT_MAX_NODES FMX_EXT_MAX_TOTAL_BYTES
-        0 0 chain p.1 p.2 h
+        (fmxExtHeaderBytesFor dm) knownCriticalMask 0 0 [] [] chain p.1 p.2 h
       omega
 
-/-- Positive and negative witnesses for the bounded `FmxExtHeader` chain validator. -/
+/-- Theorem (`fmxExtChain_rejects_bad_magic`): any chain containing a node whose `magic`
+is not `FMX_EXT_MAGIC` is deterministically rejected (`= none`). -/
+theorem fmxExtChain_rejects_bad_magic
+    (chain : List FmxExtHeader) (knownCriticalMask : Nat)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel)
+    (node : FmxExtHeader) (hMem : node ∈ chain) (hBad : node.magic ≠ FMX_EXT_MAGIC) :
+    validateFmxExtChain chain knownCriticalMask dm = none := by
+  cases h : validateFmxExtChain chain knownCriticalMask dm with
+  | none => rfl
+  | some p =>
+      have hSpec := fmxExtChain_terminates_and_bounded chain knownCriticalMask dm p.1 p.2 h
+      have hValid := hSpec.2.2.2.1 node hMem
+      simp [fmxExtNodeValid, Bool.and_eq_true, beq_iff_eq] at hValid
+      exact absurd hValid.1.1.1 hBad
+
+/-- Theorem (`fmxExtChain_rejects_unknown_critical`): any chain containing a node with
+`FMX_EXT_CRITICAL_BIT` set whose base ID is unknown to `knownCriticalMask` is rejected (`= none`). -/
+theorem fmxExtChain_rejects_unknown_critical
+    (chain : List FmxExtHeader) (knownCriticalMask : Nat)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel)
+    (node : FmxExtHeader) (hMem : node ∈ chain)
+    (hCrit : extIsCritical node.ext_id = true)
+    (hUnk : isKnownCritical knownCriticalMask (extBaseId node.ext_id) = false) :
+    validateFmxExtChain chain knownCriticalMask dm = none := by
+  cases h : validateFmxExtChain chain knownCriticalMask dm with
+  | none => rfl
+  | some p =>
+      have hSpec := fmxExtChain_terminates_and_bounded chain knownCriticalMask dm p.1 p.2 h
+      have hValid := hSpec.2.2.2.1 node hMem
+      simp [fmxExtNodeValid, hCrit, hUnk] at hValid
+
+/-- Theorem (`fmxExtChain_rejects_duplicate_id`): any chain containing duplicate base `ext_id`s
+(ignoring `FMX_EXT_CRITICAL_BIT`) is deterministically rejected (`= none`). -/
+theorem fmxExtChain_rejects_duplicate_id
+    (chain : List FmxExtHeader) (knownCriticalMask : Nat)
+    (dm : FermixFormal.AbiLayoutCore.TargetDataModel)
+    (hDup : ¬ (chain.map (fun n => extBaseId n.ext_id)).Nodup) :
+    validateFmxExtChain chain knownCriticalMask dm = none := by
+  cases h : validateFmxExtChain chain knownCriticalMask dm with
+  | none => rfl
+  | some p =>
+      have hSpec := fmxExtChain_terminates_and_bounded chain knownCriticalMask dm p.1 p.2 h
+      exact absurd hSpec.2.2.2.2 hDup
+
+/-- Positive and negative witnesses for the reconciled 5-field `FmxExtHeader` chain validator:
+valid chain, bad magic, undersized LP64 node, oversized node, >16 nodes, unknown critical,
+known critical, cycle via `next`, and duplicate base `ext_id`. -/
 theorem fmxExtChain_witnesses :
-    let validNode : FmxExtHeader := { ext_type := 1, ext_bytes := 32, flags := 0, next_offset := 0 }
-    let oversizeNode : FmxExtHeader := { ext_type := 1, ext_bytes := 4112, flags := 0, next_offset := 0 }
-    validateFmxExtChain [validNode, validNode] = some (2, 64) ∧
-    validateFmxExtChain [oversizeNode] = none ∧
-    validateFmxExtChain (List.replicate 17 validNode) = none := by
+    let n1 : FmxExtHeader := { magic := FMX_EXT_MAGIC, ext_id := FMX_EXT_ID_SIMD_DISPATCH, ext_bytes := 32, flags := 0, next := some 1 }
+    let n2 : FmxExtHeader := { magic := FMX_EXT_MAGIC, ext_id := FMX_EXT_ID_ASSOC_VWT, ext_bytes := 32, flags := 0, next := none }
+    let badMagic : FmxExtHeader := { magic := 0xDEADBEEF, ext_id := FMX_EXT_ID_SIMD_DISPATCH, ext_bytes := 32, flags := 0, next := none }
+    let undersize : FmxExtHeader := { magic := FMX_EXT_MAGIC, ext_id := FMX_EXT_ID_SIMD_DISPATCH, ext_bytes := 16, flags := 0, next := none }
+    let oversize : FmxExtHeader := { magic := FMX_EXT_MAGIC, ext_id := FMX_EXT_ID_SIMD_DISPATCH, ext_bytes := 4112, flags := 0, next := none }
+    let crit1 : FmxExtHeader := { magic := FMX_EXT_MAGIC, ext_id := FMX_EXT_CRITICAL_BIT ||| FMX_EXT_ID_SIMD_DISPATCH, ext_bytes := 32, flags := 0, next := none }
+    let cycle2 : FmxExtHeader := { magic := FMX_EXT_MAGIC, ext_id := FMX_EXT_ID_ASSOC_VWT, ext_bytes := 32, flags := 0, next := some 1 }
+    validateFmxExtChain [n1, n2] = some (2, 64) ∧
+    validateFmxExtChain [badMagic] = none ∧
+    validateFmxExtChain [undersize] = none ∧
+    validateFmxExtChain [oversize] = none ∧
+    validateFmxExtChain (List.replicate 17 n2) = none ∧
+    validateFmxExtChain [crit1] 0 = none ∧
+    validateFmxExtChain [crit1] (1 <<< FMX_EXT_ID_SIMD_DISPATCH) = some (1, 32) ∧
+    validateFmxExtChain [n1, cycle2] = none ∧
+    validateFmxExtChain [n1, crit1] (1 <<< FMX_EXT_ID_SIMD_DISPATCH) = none := by
   decide
 
 /-! ### `fmx_v128_t` Canonical 16B / Align-16 Layout -/
@@ -1554,11 +1779,42 @@ theorem fmx_v128_layout :
     FMX_V128_SIZE % 4 = 0 := by
   decide
 
-/-! ### `FMX_ABI_INCOMPAT_REQUIRES_SIMD` Polarity Theorem -/
+/-! ### High-16 `FMX_ABI_INCOMPAT_*` Constants & `REQUIRES_SIMD` Polarity Theorem -/
 
 /-- High-16-bit `INCOMPAT` flag (bit 16) declaring that a module/VWT requires SIMD (`fmx_v128_t`).
 Because it sits inside `INCOMPAT_MASK`, legacy v1.0 consumers fail closed automatically. -/
 def FMX_ABI_INCOMPAT_REQUIRES_SIMD : UInt32 := 0x00010000
+
+/-- High-16-bit `INCOMPAT` flag (bit 17): opt-in `fmx_v128_t` passed by pointer across ABI. -/
+def FMX_ABI_INCOMPAT_VEC128 : UInt32 := 0x00020000
+
+/-- High-16-bit `INCOMPAT` flag (bit 18): module requires 64-bit table/memory addressing. -/
+def FMX_ABI_INCOMPAT_TABLE64 : UInt32 := 0x00040000
+
+/-- High-16-bit `INCOMPAT` flag (bit 19): enclosing header carries a trailing `FmxExtHeader *`. -/
+def FMX_ABI_INCOMPAT_HAS_EXT_CHAIN : UInt32 := 0x00080000
+
+/-- High-16-bit `INCOMPAT` flag (bit 20): consumer MUST validate critical `FmxExtHeader` nodes. -/
+def FMX_ABI_INCOMPAT_REQ_EXT_CHAIN : UInt32 := 0x00100000
+
+/-- Canonical high-16 `INCOMPAT` mask constant matching `runtime/fermix_abi.h`. -/
+def FMX_ABI_INCOMPAT_MASK : UInt32 := 0xFFFF0000
+
+/-- Bitwise union of all 5 defined high-16 `FMX_ABI_INCOMPAT_*` bits (`0x001F0000`). -/
+def FMX_ABI_KNOWN_INCOMPAT_MASK : UInt32 :=
+  FMX_ABI_INCOMPAT_REQUIRES_SIMD |||
+  FMX_ABI_INCOMPAT_VEC128 |||
+  FMX_ABI_INCOMPAT_TABLE64 |||
+  FMX_ABI_INCOMPAT_HAS_EXT_CHAIN |||
+  FMX_ABI_INCOMPAT_REQ_EXT_CHAIN
+
+/-- All 5 defined `FMX_ABI_INCOMPAT_*` bits lie strictly inside `FMX_ABI_INCOMPAT_MASK`
+and equal `INCOMPAT_MASK`. -/
+theorem fmx_abi_incompat_known_in_mask :
+    FMX_ABI_INCOMPAT_MASK = INCOMPAT_MASK ∧
+    (FMX_ABI_KNOWN_INCOMPAT_MASK &&& INCOMPAT_MASK) = FMX_ABI_KNOWN_INCOMPAT_MASK ∧
+    FMX_ABI_KNOWN_INCOMPAT_MASK = 0x001F0000 := by
+  decide
 
 /-- Host SIMD capability profile distinguishing normal hosts (`simdAllowed = true`) from
 restricted kernel/freestanding profiles (`simdAllowed = false`). -/
@@ -1571,10 +1827,10 @@ def moduleRequiresSimd (flags : UInt32) : Bool :=
   (flags &&& FMX_ABI_INCOMPAT_REQUIRES_SIMD) != 0
 
 /-- Known-flag-aware `INCOMPAT` check for a host with profile `host`:
-rejects any unknown `INCOMPAT` bit outside `FMX_ABI_INCOMPAT_REQUIRES_SIMD`, and enforces
+rejects any unknown `INCOMPAT` bit outside `FMX_ABI_KNOWN_INCOMPAT_MASK`, and enforces
 `host.simdAllowed = true` whenever `FMX_ABI_INCOMPAT_REQUIRES_SIMD` is set. -/
 def hostAcceptsSimdFlags (host : HostSimdProfile) (flags : UInt32) : Bool :=
-  let unknownIncompat := flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_INCOMPAT_REQUIRES_SIMD)
+  let unknownIncompat := flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_KNOWN_INCOMPAT_MASK)
   (unknownIncompat == 0) &&
   (if moduleRequiresSimd flags then host.simdAllowed else true)
 
@@ -1615,8 +1871,8 @@ theorem fmx_abi_incompat_requires_simd_v1_fail_closed
    (when no other `INCOMPAT` bits are set).
 2. A kernel profile (`simdAllowed = false`) deterministically rejects ANY module with
    `REQUIRES_SIMD` set.
-3. A normal host (`simdAllowed = true`) accepts a module whose only `INCOMPAT` bit is
-   `FMX_ABI_INCOMPAT_REQUIRES_SIMD`. -/
+3. A normal host (`simdAllowed = true`) accepts a module whose only `INCOMPAT` bits lie
+   within `FMX_ABI_KNOWN_INCOMPAT_MASK`. -/
 theorem fmx_abi_incompat_requires_simd_polarity :
     (∀ (host : HostSimdProfile) (flags : UInt32),
       (flags &&& INCOMPAT_MASK) = 0 →
@@ -1625,13 +1881,13 @@ theorem fmx_abi_incompat_requires_simd_polarity :
       moduleRequiresSimd flags = true →
       hostAcceptsSimdFlags { simdAllowed := false } flags = false) ∧
     (∀ (flags : UInt32),
-      (flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_INCOMPAT_REQUIRES_SIMD)) = 0 →
+      (flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_KNOWN_INCOMPAT_MASK)) = 0 →
       hostAcceptsSimdFlags { simdAllowed := true } flags = true) := by
   refine ⟨?_, ?_, ?_⟩
   · intro host flags hNoInc
-    have hUnk : flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_INCOMPAT_REQUIRES_SIMD) = 0 := by
-      have : flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_INCOMPAT_REQUIRES_SIMD) =
-          (flags &&& INCOMPAT_MASK) &&& ~~~FMX_ABI_INCOMPAT_REQUIRES_SIMD := by
+    have hUnk : flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_KNOWN_INCOMPAT_MASK) = 0 := by
+      have : flags &&& (INCOMPAT_MASK &&& ~~~FMX_ABI_KNOWN_INCOMPAT_MASK) =
+          (flags &&& INCOMPAT_MASK) &&& ~~~FMX_ABI_KNOWN_INCOMPAT_MASK := by
         apply UInt32.eq_of_toBitVec_eq
         simp [UInt32.toBitVec_and, BitVec.and_assoc]
       rw [this, hNoInc]
