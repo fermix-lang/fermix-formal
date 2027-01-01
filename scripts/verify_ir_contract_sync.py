@@ -96,6 +96,14 @@ _HIR_LEAN_OOB_DEFS = {
     "HirEdgeView": "projectHirEdgeView",
 }
 
+_ABI_LEAN_OOB_DEFS = {
+    "AbiDeclView": "abiDeclViewOob",
+    "AbiFnView": "abiFnViewOob",
+    "AbiParamView": "abiParamViewOob",
+    "AbiStructView": "abiStructViewOob",
+    "AbiEnumView": "abiEnumViewOob",
+}
+
 
 def _strip_fmx_comments(text: str) -> str:
     return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
@@ -247,7 +255,11 @@ def validate_snapshot_schema(snapshot: dict) -> list[str]:
         errors.append("snapshot missing required dict 'stage1_structural_views'")
         stage1_views = {}
 
-    expected_lean_set = set(_FC2_LEAN_OOB_DEFS.keys()) | set(_HIR_LEAN_OOB_DEFS.keys())
+    expected_lean_set = (
+        set(_FC2_LEAN_OOB_DEFS.keys())
+        | set(_HIR_LEAN_OOB_DEFS.keys())
+        | set(_ABI_LEAN_OOB_DEFS.keys())
+    )
     actual_lean_set = set(lean_views.keys())
     unproved_in_tier1 = sorted(actual_lean_set - expected_lean_set)
     if unproved_in_tier1:
@@ -405,6 +417,30 @@ def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
             )
         if "ABI_PRIM" in snapshot["constants"] and snapshot["constants"]["ABI_PRIM"] != expected_prim:
             errors.append("snapshot ABI_PRIM diverged from snapshot FC2_PRIM")
+
+        abi_structs = extract_lean_struct_fields(abi_text)
+        for vname, oob_def in _ABI_LEAN_OOB_DEFS.items():
+            if vname not in lean_views:
+                continue
+            expected_fields = lean_views[vname]
+            if vname not in abi_structs:
+                errors.append(f"AbiClassifier.lean missing required view structure {vname}")
+            elif abi_structs[vname] != expected_fields:
+                errors.append(
+                    f"AbiClassifier.lean {vname} fields drifted from Stage-1: "
+                    f"lean={abi_structs[vname]} != expected={expected_fields}"
+                )
+            if vname in expected_oob_map:
+                actual_oob = extract_lean_oob_sentinel(abi_text, oob_def)
+                if actual_oob is None:
+                    errors.append(
+                        f"AbiClassifier.lean missing required OOB sentinel def {oob_def}"
+                    )
+                elif actual_oob != expected_oob_map[vname]:
+                    errors.append(
+                        f"AbiClassifier.lean {oob_def} OOB sentinel drifted from Stage-1: "
+                        f"lean={actual_oob} != expected={expected_oob_map[vname]}"
+                    )
 
     # 2. CoreIrLowering.lean: Fc2TypeView / Fc2FnView / Fc2ExprView fields + OOB sentinels
     cil_path = formal_root / "FermixFormal" / "CoreIrLowering.lean"

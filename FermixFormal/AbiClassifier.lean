@@ -3649,4 +3649,433 @@ theorem witness_fc2Prim_oob_sentinels :
       fc2PrimBitWidth c == 0) = true := by
   decide
 
+/-! ## Read-Only ABI IR Projection Views & Fail-Closed OOB Soundness
+
+Pure-kernel Lean 4 formalization of the five read-only ABI IR projection views from
+`bootstrap/stage1/src/abi_ir.fmx` (`AbiDeclView`, `AbiFnView`, `AbiParamView`,
+`AbiStructView`, `AbiEnumView`), promoting them from Tier 2 structural tracking to
+Tier 1 Lean-proved views in `scripts/ir_contract_snapshot.json`:
+1. Exact field-for-field and sentinel-for-sentinel correspondence with `abi_ir.fmx`.
+2. Bounds-checked projection soundness: `view.valid = true ↔ idx < table.length`.
+3. In-bounds projections match `idx` and every underlying table entry field verbatim.
+4. Out-of-bounds handles fail closed with `valid = false` and exact Stage-1 sentinels.
+5. Kernel-checked `decide` witnesses for valid projections and OOB fail-closed behavior.
+
+Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
+-/
+
+/-- Underlying declaration-table entry stored in `abi_ir.fmx` (`decls`). -/
+structure AbiDeclEntry where
+  kind : Int
+  a : Int
+  b : Int
+  c : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying function-table entry stored in `abi_ir.fmx` (`fns`). -/
+structure AbiFnEntry where
+  flags : Int
+  name_pos : Int
+  first_param : Int
+  param_count : Int
+  has_ret : Int
+  ret_tid : Int
+  ret_ok_pos : Int
+  ret_err_pos : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying parameter-table entry stored in `abi_ir.fmx` (`params`). -/
+structure AbiParamEntry where
+  is_inout : Int
+  name_pos : Int
+  tid : Int
+  mode : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying struct-table entry stored in `abi_ir.fmx` (`structs`). -/
+structure AbiStructEntry where
+  flags : Int
+  name_pos : Int
+  first_field : Int
+  field_count : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying enum-table entry stored in `abi_ir.fmx` (`enums`). -/
+structure AbiEnumEntry where
+  flags : Int
+  name_pos : Int
+  first_variant : Int
+  variant_count : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `AbiDeclEntry` (`abi_ir.fmx` `AbiDeclView`). -/
+structure AbiDeclView where
+  valid : Bool
+  idx : Int
+  kind : Int
+  a : Int
+  b : Int
+  c : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `AbiFnEntry` (`abi_ir.fmx` `AbiFnView`). -/
+structure AbiFnView where
+  valid : Bool
+  idx : Int
+  flags : Int
+  name_pos : Int
+  first_param : Int
+  param_count : Int
+  has_ret : Int
+  ret_tid : Int
+  ret_ok_pos : Int
+  ret_err_pos : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `AbiParamEntry` (`abi_ir.fmx` `AbiParamView`). -/
+structure AbiParamView where
+  valid : Bool
+  idx : Int
+  is_inout : Int
+  name_pos : Int
+  tid : Int
+  mode : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `AbiStructEntry` (`abi_ir.fmx` `AbiStructView`). -/
+structure AbiStructView where
+  valid : Bool
+  idx : Int
+  flags : Int
+  name_pos : Int
+  first_field : Int
+  field_count : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `AbiEnumEntry` (`abi_ir.fmx` `AbiEnumView`). -/
+structure AbiEnumView where
+  valid : Bool
+  idx : Int
+  flags : Int
+  name_pos : Int
+  first_variant : Int
+  variant_count : Int
+  deriving Repr, DecidableEq
+
+/-- Fail-closed sentinel `AbiDeclView` returned for out-of-bounds declaration handles. -/
+def abiDeclViewOob : AbiDeclView :=
+  { valid := false
+    idx := -1
+    kind := -1
+    a := -1
+    b := -1
+    c := -1 }
+
+/-- Fail-closed sentinel `AbiFnView` returned for out-of-bounds function handles. -/
+def abiFnViewOob : AbiFnView :=
+  { valid := false
+    idx := -1
+    flags := 0
+    name_pos := -1
+    first_param := -1
+    param_count := 0
+    has_ret := 0
+    ret_tid := -1
+    ret_ok_pos := -1
+    ret_err_pos := -1 }
+
+/-- Fail-closed sentinel `AbiParamView` returned for out-of-bounds parameter handles. -/
+def abiParamViewOob : AbiParamView :=
+  { valid := false
+    idx := -1
+    is_inout := 0
+    name_pos := -1
+    tid := -1
+    mode := 0 }
+
+/-- Fail-closed sentinel `AbiStructView` returned for out-of-bounds struct handles. -/
+def abiStructViewOob : AbiStructView :=
+  { valid := false
+    idx := -1
+    flags := 0
+    name_pos := -1
+    first_field := -1
+    field_count := 0 }
+
+/-- Fail-closed sentinel `AbiEnumView` returned for out-of-bounds enum handles. -/
+def abiEnumViewOob : AbiEnumView :=
+  { valid := false
+    idx := -1
+    flags := 0
+    name_pos := -1
+    first_variant := -1
+    variant_count := 0 }
+
+/-- Abstract ABI IR arena storing the five read-only tables projected by `Abi*View`. -/
+structure AbiIrArena where
+  decls : List AbiDeclEntry
+  fns : List AbiFnEntry
+  params : List AbiParamEntry
+  structs : List AbiStructEntry
+  enums : List AbiEnumEntry
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked read-only projection into the `decls` table (`abi_decl_view`). -/
+def projectAbiDeclView (arena : AbiIrArena) (idx : Nat) : AbiDeclView :=
+  if h : idx < arena.decls.length then
+    let e := arena.decls[idx]
+    { valid := true
+      idx := Int.ofNat idx
+      kind := e.kind
+      a := e.a
+      b := e.b
+      c := e.c }
+  else
+    abiDeclViewOob
+
+/-- Bounds-checked read-only projection into the `fns` table (`abi_fn_view`). -/
+def projectAbiFnView (arena : AbiIrArena) (idx : Nat) : AbiFnView :=
+  if h : idx < arena.fns.length then
+    let e := arena.fns[idx]
+    { valid := true
+      idx := Int.ofNat idx
+      flags := e.flags
+      name_pos := e.name_pos
+      first_param := e.first_param
+      param_count := e.param_count
+      has_ret := e.has_ret
+      ret_tid := e.ret_tid
+      ret_ok_pos := e.ret_ok_pos
+      ret_err_pos := e.ret_err_pos }
+  else
+    abiFnViewOob
+
+/-- Bounds-checked read-only projection into the `params` table (`abi_param_view`). -/
+def projectAbiParamView (arena : AbiIrArena) (idx : Nat) : AbiParamView :=
+  if h : idx < arena.params.length then
+    let e := arena.params[idx]
+    { valid := true
+      idx := Int.ofNat idx
+      is_inout := e.is_inout
+      name_pos := e.name_pos
+      tid := e.tid
+      mode := e.mode }
+  else
+    abiParamViewOob
+
+/-- Bounds-checked read-only projection into the `structs` table (`abi_struct_view`). -/
+def projectAbiStructView (arena : AbiIrArena) (idx : Nat) : AbiStructView :=
+  if h : idx < arena.structs.length then
+    let e := arena.structs[idx]
+    { valid := true
+      idx := Int.ofNat idx
+      flags := e.flags
+      name_pos := e.name_pos
+      first_field := e.first_field
+      field_count := e.field_count }
+  else
+    abiStructViewOob
+
+/-- Bounds-checked read-only projection into the `enums` table (`abi_enum_view`). -/
+def projectAbiEnumView (arena : AbiIrArena) (idx : Nat) : AbiEnumView :=
+  if h : idx < arena.enums.length then
+    let e := arena.enums[idx]
+    { valid := true
+      idx := Int.ofNat idx
+      flags := e.flags
+      name_pos := e.name_pos
+      first_variant := e.first_variant
+      variant_count := e.variant_count }
+  else
+    abiEnumViewOob
+
+/-! ### Bounds-Checked Projection Soundness Theorems (`Abi*View`) -/
+
+/-- `projectAbiDeclView` is valid iff `idx < arena.decls.length`. -/
+theorem projectAbiDeclView_valid_iff (arena : AbiIrArena) (idx : Nat) :
+    (projectAbiDeclView arena idx).valid = true ↔ idx < arena.decls.length := by
+  unfold projectAbiDeclView
+  by_cases h : idx < arena.decls.length
+  · simp [h]
+  · simp [h, abiDeclViewOob]
+
+/-- `projectAbiFnView` is valid iff `idx < arena.fns.length`. -/
+theorem projectAbiFnView_valid_iff (arena : AbiIrArena) (idx : Nat) :
+    (projectAbiFnView arena idx).valid = true ↔ idx < arena.fns.length := by
+  unfold projectAbiFnView
+  by_cases h : idx < arena.fns.length
+  · simp [h]
+  · simp [h, abiFnViewOob]
+
+/-- `projectAbiParamView` is valid iff `idx < arena.params.length`. -/
+theorem projectAbiParamView_valid_iff (arena : AbiIrArena) (idx : Nat) :
+    (projectAbiParamView arena idx).valid = true ↔ idx < arena.params.length := by
+  unfold projectAbiParamView
+  by_cases h : idx < arena.params.length
+  · simp [h]
+  · simp [h, abiParamViewOob]
+
+/-- `projectAbiStructView` is valid iff `idx < arena.structs.length`. -/
+theorem projectAbiStructView_valid_iff (arena : AbiIrArena) (idx : Nat) :
+    (projectAbiStructView arena idx).valid = true ↔ idx < arena.structs.length := by
+  unfold projectAbiStructView
+  by_cases h : idx < arena.structs.length
+  · simp [h]
+  · simp [h, abiStructViewOob]
+
+/-- `projectAbiEnumView` is valid iff `idx < arena.enums.length`. -/
+theorem projectAbiEnumView_valid_iff (arena : AbiIrArena) (idx : Nat) :
+    (projectAbiEnumView arena idx).valid = true ↔ idx < arena.enums.length := by
+  unfold projectAbiEnumView
+  by_cases h : idx < arena.enums.length
+  · simp [h]
+  · simp [h, abiEnumViewOob]
+
+/-- In-bounds `projectAbiDeclView` matches `idx` and every field of `arena.decls[idx]`. -/
+theorem abiDeclView_in_bounds_valid (arena : AbiIrArena) (idx : Nat)
+    (h : idx < arena.decls.length) :
+    let v := projectAbiDeclView arena idx
+    let e := arena.decls[idx]
+    v.valid = true ∧
+    v.idx = Int.ofNat idx ∧
+    v.kind = e.kind ∧
+    v.a = e.a ∧
+    v.b = e.b ∧
+    v.c = e.c := by
+  simp [projectAbiDeclView, h]
+
+/-- In-bounds `projectAbiFnView` matches `idx` and every field of `arena.fns[idx]`. -/
+theorem abiFnView_in_bounds_valid (arena : AbiIrArena) (idx : Nat)
+    (h : idx < arena.fns.length) :
+    let v := projectAbiFnView arena idx
+    let e := arena.fns[idx]
+    v.valid = true ∧
+    v.idx = Int.ofNat idx ∧
+    v.flags = e.flags ∧
+    v.name_pos = e.name_pos ∧
+    v.first_param = e.first_param ∧
+    v.param_count = e.param_count ∧
+    v.has_ret = e.has_ret ∧
+    v.ret_tid = e.ret_tid ∧
+    v.ret_ok_pos = e.ret_ok_pos ∧
+    v.ret_err_pos = e.ret_err_pos := by
+  simp [projectAbiFnView, h]
+
+/-- In-bounds `projectAbiParamView` matches `idx` and every field of `arena.params[idx]`. -/
+theorem abiParamView_in_bounds_valid (arena : AbiIrArena) (idx : Nat)
+    (h : idx < arena.params.length) :
+    let v := projectAbiParamView arena idx
+    let e := arena.params[idx]
+    v.valid = true ∧
+    v.idx = Int.ofNat idx ∧
+    v.is_inout = e.is_inout ∧
+    v.name_pos = e.name_pos ∧
+    v.tid = e.tid ∧
+    v.mode = e.mode := by
+  simp [projectAbiParamView, h]
+
+/-- In-bounds `projectAbiStructView` matches `idx` and every field of `arena.structs[idx]`. -/
+theorem abiStructView_in_bounds_valid (arena : AbiIrArena) (idx : Nat)
+    (h : idx < arena.structs.length) :
+    let v := projectAbiStructView arena idx
+    let e := arena.structs[idx]
+    v.valid = true ∧
+    v.idx = Int.ofNat idx ∧
+    v.flags = e.flags ∧
+    v.name_pos = e.name_pos ∧
+    v.first_field = e.first_field ∧
+    v.field_count = e.field_count := by
+  simp [projectAbiStructView, h]
+
+/-- In-bounds `projectAbiEnumView` matches `idx` and every field of `arena.enums[idx]`. -/
+theorem abiEnumView_in_bounds_valid (arena : AbiIrArena) (idx : Nat)
+    (h : idx < arena.enums.length) :
+    let v := projectAbiEnumView arena idx
+    let e := arena.enums[idx]
+    v.valid = true ∧
+    v.idx = Int.ofNat idx ∧
+    v.flags = e.flags ∧
+    v.name_pos = e.name_pos ∧
+    v.first_variant = e.first_variant ∧
+    v.variant_count = e.variant_count := by
+  simp [projectAbiEnumView, h]
+
+/-- Out-of-bounds `projectAbiDeclView` fails closed with `abiDeclViewOob`. -/
+theorem abiDeclView_oob_fail_closed (arena : AbiIrArena) (idx : Nat)
+    (h : ¬ idx < arena.decls.length) :
+    projectAbiDeclView arena idx = abiDeclViewOob := by
+  simp [projectAbiDeclView, h]
+
+/-- Out-of-bounds `projectAbiFnView` fails closed with `abiFnViewOob`. -/
+theorem abiFnView_oob_fail_closed (arena : AbiIrArena) (idx : Nat)
+    (h : ¬ idx < arena.fns.length) :
+    projectAbiFnView arena idx = abiFnViewOob := by
+  simp [projectAbiFnView, h]
+
+/-- Out-of-bounds `projectAbiParamView` fails closed with `abiParamViewOob`. -/
+theorem abiParamView_oob_fail_closed (arena : AbiIrArena) (idx : Nat)
+    (h : ¬ idx < arena.params.length) :
+    projectAbiParamView arena idx = abiParamViewOob := by
+  simp [projectAbiParamView, h]
+
+/-- Out-of-bounds `projectAbiStructView` fails closed with `abiStructViewOob`. -/
+theorem abiStructView_oob_fail_closed (arena : AbiIrArena) (idx : Nat)
+    (h : ¬ idx < arena.structs.length) :
+    projectAbiStructView arena idx = abiStructViewOob := by
+  simp [projectAbiStructView, h]
+
+/-- Out-of-bounds `projectAbiEnumView` fails closed with `abiEnumViewOob`. -/
+theorem abiEnumView_oob_fail_closed (arena : AbiIrArena) (idx : Nat)
+    (h : ¬ idx < arena.enums.length) :
+    projectAbiEnumView arena idx = abiEnumViewOob := by
+  simp [projectAbiEnumView, h]
+
+/-! ### Kernel-Checked `decide` Witnesses (`Abi*View`) -/
+
+private def sampleAbiArena : AbiIrArena :=
+  { decls := [{ kind := 1, a := 10, b := 20, c := 30 }]
+    fns := [{ flags := 2
+              name_pos := 4
+              first_param := 0
+              param_count := 1
+              has_ret := 1
+              ret_tid := 5
+              ret_ok_pos := 12
+              ret_err_pos := -1 }]
+    params := [{ is_inout := 0, name_pos := 8, tid := 5, mode := 1 }]
+    structs := [{ flags := 1, name_pos := 16, first_field := 0, field_count := 2 }]
+    enums := [{ flags := 0, name_pos := 24, first_variant := 0, variant_count := 3 }] }
+
+/-- Witness: all 5 `Abi*View` in-bounds projections return `valid = true` and exact entry fields. -/
+theorem witness_abi_views_in_bounds_valid :
+    projectAbiDeclView sampleAbiArena 0 =
+      { valid := true, idx := 0, kind := 1, a := 10, b := 20, c := 30 } ∧
+    projectAbiFnView sampleAbiArena 0 =
+      { valid := true
+        idx := 0
+        flags := 2
+        name_pos := 4
+        first_param := 0
+        param_count := 1
+        has_ret := 1
+        ret_tid := 5
+        ret_ok_pos := 12
+        ret_err_pos := -1 } ∧
+    projectAbiParamView sampleAbiArena 0 =
+      { valid := true, idx := 0, is_inout := 0, name_pos := 8, tid := 5, mode := 1 } ∧
+    projectAbiStructView sampleAbiArena 0 =
+      { valid := true, idx := 0, flags := 1, name_pos := 16, first_field := 0, field_count := 2 } ∧
+    projectAbiEnumView sampleAbiArena 0 =
+      { valid := true, idx := 0, flags := 0, name_pos := 24, first_variant := 0, variant_count := 3 } := by
+  decide
+
+/-- Witness: all 5 `Abi*View` out-of-bounds projections fail closed to their exact Stage-1 sentinels. -/
+theorem witness_abi_views_oob_fail_closed :
+    projectAbiDeclView sampleAbiArena 1 = abiDeclViewOob ∧
+    projectAbiFnView sampleAbiArena 1 = abiFnViewOob ∧
+    projectAbiParamView sampleAbiArena 1 = abiParamViewOob ∧
+    projectAbiStructView sampleAbiArena 1 = abiStructViewOob ∧
+    projectAbiEnumView sampleAbiArena 1 = abiEnumViewOob := by
+  decide
+
 end FermixFormal.AbiClassifier

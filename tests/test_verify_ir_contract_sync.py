@@ -121,9 +121,23 @@ class TestVerifyIrContractSync(unittest.TestCase):
             self.assertTrue(any("Stage-1 ABI_PRIM constants drifted" in e for e in errors))
             self.assertTrue(any("Stage-1 ABI_PRIM diverged from FC2_PRIM" in e for e in errors))
             self.assertTrue(any("Stage-1 view struct Fc2TypeView" in e and "fields drifted" in e for e in errors))
-            self.assertTrue(any("Stage-1 view struct AbiDeclView" in e and "stage1-structural (unproved)" in e for e in errors))
+            self.assertTrue(any("Stage-1 view struct AbiDeclView" in e and "lean-proved" in e for e in errors))
             self.assertTrue(any("Stage-1 Fc2TypeView OOB sentinel drifted" in e for e in errors))
             self.assertTrue(any("Stage-1 AbiDeclView OOB sentinel drifted" in e for e in errors))
+
+    def test_detects_abi_view_field_and_oob_sentinel_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _clone_formal_modules(root)
+            abi = root / "FermixFormal" / "AbiClassifier.lean"
+            text = abi.read_text(encoding="utf-8")
+            drifted = text.replace("first_variant : Int", "first_var : Int").replace(
+                "ret_err_pos := -1", "ret_err_pos := 0"
+            )
+            abi.write_text(drifted, encoding="utf-8")
+            errors = sync_gate.check_lean_against_snapshot(root, _SNAPSHOT)
+            self.assertTrue(any("AbiEnumView fields drifted" in e for e in errors))
+            self.assertTrue(any("abiFnViewOob OOB sentinel drifted" in e for e in errors))
 
     def test_tiered_schema_structure_and_fc2_fn_header_removed(self) -> None:
         self.assertEqual(sync_gate.validate_snapshot_schema(_SNAPSHOT), [])
@@ -138,19 +152,19 @@ class TestVerifyIrContractSync(unittest.TestCase):
                 "HirStmtView",
                 "HirBbSealView",
                 "HirEdgeView",
+                "AbiDeclView",
+                "AbiFnView",
+                "AbiParamView",
+                "AbiStructView",
+                "AbiEnumView",
             },
         )
         self.assertEqual(
             set(_SNAPSHOT["stage1_structural_views"].keys()),
             {
-                "AbiDeclView",
-                "AbiFnView",
-                "AbiParamView",
                 "Fc2FnParamView",
                 "Fc2LayoutView",
                 "HirSymView",
-                "AbiStructView",
-                "AbiEnumView",
             },
         )
         for vname, meta in _SNAPSHOT["stage1_structural_views"].items():
@@ -162,13 +176,13 @@ class TestVerifyIrContractSync(unittest.TestCase):
 
     def test_rejects_unproved_view_in_lean_proved_views(self) -> None:
         bad = copy.deepcopy(_SNAPSHOT)
-        bad["lean_proved_views"]["AbiDeclView"] = bad["stage1_structural_views"].pop("AbiDeclView")["fields"]
+        bad["lean_proved_views"]["Fc2FnParamView"] = bad["stage1_structural_views"].pop("Fc2FnParamView")["fields"]
         errors = sync_gate.check_lean_against_snapshot(REPO_ROOT, bad)
-        self.assertTrue(any("without Lean 4 checks" in e and "AbiDeclView" in e for e in errors))
+        self.assertTrue(any("without Lean 4 checks" in e and "Fc2FnParamView" in e for e in errors))
 
     def test_rejects_stage1_view_claiming_lean_verified_true(self) -> None:
         bad = copy.deepcopy(_SNAPSHOT)
-        bad["stage1_structural_views"]["AbiDeclView"]["lean_verified"] = True
+        bad["stage1_structural_views"]["HirSymView"]["lean_verified"] = True
         errors = sync_gate.check_lean_against_snapshot(REPO_ROOT, bad)
         self.assertTrue(any("must explicitly set 'lean_verified': false" in e for e in errors))
 

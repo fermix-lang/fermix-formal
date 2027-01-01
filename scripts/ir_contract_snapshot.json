@@ -126,46 +126,53 @@
       "a",
       "b",
       "c"
+    ],
+    "AbiDeclView": [
+      "valid",
+      "idx",
+      "kind",
+      "a",
+      "b",
+      "c"
+    ],
+    "AbiFnView": [
+      "valid",
+      "idx",
+      "flags",
+      "name_pos",
+      "first_param",
+      "param_count",
+      "has_ret",
+      "ret_tid",
+      "ret_ok_pos",
+      "ret_err_pos"
+    ],
+    "AbiParamView": [
+      "valid",
+      "idx",
+      "is_inout",
+      "name_pos",
+      "tid",
+      "mode"
+    ],
+    "AbiStructView": [
+      "valid",
+      "idx",
+      "flags",
+      "name_pos",
+      "first_field",
+      "field_count"
+    ],
+    "AbiEnumView": [
+      "valid",
+      "idx",
+      "flags",
+      "name_pos",
+      "first_variant",
+      "variant_count"
     ]
   },
   "stage1_structural_views": {
-    "AbiDeclView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "idx",
-        "kind",
-        "a",
-        "b",
-        "c"
-      ]
-    },
-    "AbiFnView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "idx",
-        "flags",
-        "name_pos",
-        "first_param",
-        "param_count",
-        "has_ret",
-        "ret_tid",
-        "ret_ok_pos",
-        "ret_err_pos"
-      ]
-    },
-    "AbiParamView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "idx",
-        "is_inout",
-        "name_pos",
-        "tid",
-        "mode"
-      ]
-    },
     "Fc2FnParamView": {
       "lean_verified": false,
       "fields": [
@@ -200,28 +207,6 @@
         "buf_len",
         "buf_slot",
         "decl_tok"
-      ]
-    },
-    "AbiStructView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "idx",
-        "flags",
-        "name_pos",
-        "first_field",
-        "field_count"
-      ]
-    },
-    "AbiEnumView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "idx",
-        "flags",
-        "name_pos",
-        "first_variant",
-        "variant_count"
       ]
     }
   },
