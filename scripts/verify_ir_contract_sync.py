@@ -578,18 +578,28 @@ def _is_tracked_abi_macro(name: str) -> bool:
     return name in _ABI_SYNC_EXACT or any(name.startswith(p) for p in _ABI_SYNC_PREFIXES)
 
 
-def extract_c_abi_constants(text: str) -> dict[str, int]:
-    """Extract tracked `#define FMX_*` integer constants from `runtime/fermix_abi.h`."""
+def extract_c_abi_constants_with_errors(text: str) -> tuple[dict[str, int], list[str]]:
+    """Extract tracked `#define FMX_*` integer constants and flag unparseable ones."""
     clean = _strip_c_comments(text)
     out: dict[str, int] = {}
+    errors: list[str] = []
+    # Requiring whitespace immediately after the macro name excludes function-like macros.
     for m in re.finditer(r"^\s*#define\s+([A-Z0-9_]+)\s+(.+?)\s*$", clean, re.MULTILINE):
         name, raw_val = m.group(1), m.group(2)
         if not _is_tracked_abi_macro(name):
             continue
         val = _eval_c_int_expr(raw_val)
-        if val is not None:
+        if val is None:
+            errors.append(f"unparseable tracked C ABI constant {name}: {raw_val!r}")
+        else:
             out[name] = val
-    return out
+    return out, errors
+
+
+def extract_c_abi_constants(text: str) -> dict[str, int]:
+    """Extract tracked `#define FMX_*` integer constants from `runtime/fermix_abi.h`."""
+    consts, _ = extract_c_abi_constants_with_errors(text)
+    return consts
 
 
 def extract_c_struct_fields(text: str, struct_name: str) -> list[str] | None:
@@ -613,19 +623,32 @@ def extract_c_struct_fields(text: str, struct_name: str) -> list[str] | None:
     return fields
 
 
-def extract_lean_abi_constants(text: str) -> dict[str, int]:
-    """Extract tracked `def FMX_* : (Nat|Int|UInt32) := <val>` from `ResilientABI.lean`."""
+def extract_lean_abi_constants_with_errors(text: str) -> tuple[dict[str, int], list[str]]:
+    """Extract tracked `def FMX_* : (Nat|Int|UInt32) := <val>` and flag unparseable ones."""
     clean = _strip_lean_line_comments(text)
     out: dict[str, int] = {}
-    for m in re.finditer(
-        r"^\s*def\s+([A-Z0-9_]+)\s*:\s*(?:Nat|Int|UInt32)\s*:=\s*(-?(?:0x[0-9a-fA-F]+|\d+))\s*$",
-        clean,
-        re.MULTILINE,
-    ):
-        name, raw_val = m.group(1), m.group(2)
-        if _is_tracked_abi_macro(name):
-            out[name] = int(raw_val, 0)
-    return out
+    errors: list[str] = []
+    for m in re.finditer(r"^\s*def\s+([A-Z0-9_]+)\b(.*)$", clean, re.MULTILINE):
+        name, rest = m.group(1), m.group(2)
+        if not _is_tracked_abi_macro(name):
+            continue
+        vm = re.fullmatch(
+            r"\s*:\s*(?:Nat|Int|UInt32)\s*:=\s*(-?(?:0x[0-9a-fA-F]+|\d+))\s*",
+            rest,
+        )
+        if vm is None:
+            errors.append(
+                f"unparseable tracked Lean ABI constant {name}: {m.group(0).strip()!r}"
+            )
+        else:
+            out[name] = int(vm.group(1), 0)
+    return out, errors
+
+
+def extract_lean_abi_constants(text: str) -> dict[str, int]:
+    """Extract tracked `def FMX_* : (Nat|Int|UInt32) := <val>` from `ResilientABI.lean`."""
+    consts, _ = extract_lean_abi_constants_with_errors(text)
+    return consts
 
 
 def check_fermix_abi_sync(fermix_root: Path, formal_root: Path) -> list[str]:
@@ -642,8 +665,10 @@ def check_fermix_abi_sync(fermix_root: Path, formal_root: Path) -> list[str]:
     c_text = c_hdr_path.read_text(encoding="utf-8")
     lean_text = lean_abi_path.read_text(encoding="utf-8")
 
-    c_consts = extract_c_abi_constants(c_text)
-    lean_consts = extract_lean_abi_constants(lean_text)
+    c_consts, c_parse_errors = extract_c_abi_constants_with_errors(c_text)
+    lean_consts, lean_parse_errors = extract_lean_abi_constants_with_errors(lean_text)
+    errors.extend(c_parse_errors)
+    errors.extend(lean_parse_errors)
 
     if not c_consts:
         errors.append(f"parsed 0 tracked FMX_* constants from {c_hdr_path}")
