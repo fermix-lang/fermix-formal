@@ -1,0 +1,242 @@
+{
+  "schema_version": 3,
+  "fermix_repo": "fermix-lang/fermix",
+  "source_files": {
+    "fcore_v2": "bootstrap/stage1/src/fcore_v2.fmx",
+    "hir_cfg": "bootstrap/stage1/src/hir_cfg.fmx",
+    "abi_ir": "bootstrap/stage1/src/abi_ir.fmx"
+  },
+  "constants": {
+    "FC2_PRIM": {
+      "VOID": 0,
+      "BOOL": 1,
+      "I8": 2,
+      "I16": 3,
+      "I32": 4,
+      "I64": 5,
+      "U8": 6,
+      "U16": 7,
+      "U32": 8,
+      "U64": 9,
+      "ISIZE": 10,
+      "USIZE": 11,
+      "F32": 12,
+      "F64": 13,
+      "STR": 14,
+      "CLOSURE": 15,
+      "CSTR": 16
+    },
+    "ABI_PRIM": {
+      "VOID": 0,
+      "BOOL": 1,
+      "I8": 2,
+      "I16": 3,
+      "I32": 4,
+      "I64": 5,
+      "U8": 6,
+      "U16": 7,
+      "U32": 8,
+      "U64": 9,
+      "ISIZE": 10,
+      "USIZE": 11,
+      "F32": 12,
+      "F64": 13,
+      "STR": 14,
+      "CLOSURE": 15,
+      "CSTR": 16
+    },
+    "HIR_STMT": {
+      "DECL": 1,
+      "ASSIGN": 2,
+      "EXPR": 3,
+      "BUF_FILL": 4,
+      "BUF_WRITE": 5,
+      "COND": 6,
+      "RETURN": 7
+    },
+    "CFG_TERM": {
+      "JUMP": 1,
+      "BRANCH": 2,
+      "SWITCH": 3,
+      "RETURN": 4,
+      "BREAK": 5,
+      "CONTINUE": 6,
+      "UNREACHABLE": 7
+    },
+    "CFG_EDGE": {
+      "FALLTHROUGH": 1,
+      "TRUE": 2,
+      "FALSE": 3,
+      "SWITCH_ARM": 4,
+      "BACK": 5,
+      "BREAK": 6,
+      "CONTINUE": 7
+    }
+  },
+  "views": {
+    "Fc2TypeView": [
+      "valid",
+      "id",
+      "kind",
+      "elem",
+      "count_or_lanes",
+      "layout",
+      "flags"
+    ],
+    "Fc2FnView": [
+      "valid",
+      "id",
+      "name_sym",
+      "ret_type",
+      "param_start",
+      "param_count",
+      "err_type",
+      "eff_mask",
+      "abi_flags"
+    ],
+    "Fc2ExprView": [
+      "valid",
+      "id",
+      "op",
+      "ty",
+      "lhs",
+      "rhs",
+      "aux",
+      "flags",
+      "fn_idx"
+    ],
+    "HirStmtView": [
+      "valid",
+      "kind",
+      "a",
+      "b",
+      "c",
+      "extra"
+    ],
+    "HirBbSealView": [
+      "valid",
+      "tag",
+      "a",
+      "b",
+      "c"
+    ],
+    "HirEdgeView": [
+      "valid",
+      "tag",
+      "a",
+      "b",
+      "c"
+    ],
+    "AbiDeclView": [
+      "valid",
+      "idx",
+      "kind",
+      "a",
+      "b",
+      "c"
+    ],
+    "AbiFnView": [
+      "valid",
+      "idx",
+      "flags",
+      "name_pos",
+      "first_param",
+      "param_count",
+      "has_ret",
+      "ret_tid",
+      "ret_ok_pos",
+      "ret_err_pos"
+    ],
+    "AbiParamView": [
+      "valid",
+      "idx",
+      "is_inout",
+      "name_pos",
+      "tid",
+      "mode"
+    ]
+  },
+  "oob_sentinels": {
+    "Fc2TypeView": {
+      "valid": false,
+      "id": -1,
+      "kind": -1,
+      "elem": -1,
+      "count_or_lanes": -1,
+      "layout": -1,
+      "flags": 0
+    },
+    "Fc2FnView": {
+      "valid": false,
+      "id": -1,
+      "name_sym": -1,
+      "ret_type": -1,
+      "param_start": -1,
+      "param_count": 0,
+      "err_type": -1,
+      "eff_mask": 0,
+      "abi_flags": 0
+    },
+    "Fc2ExprView": {
+      "valid": false,
+      "id": -1,
+      "op": -1,
+      "ty": -1,
+      "lhs": -1,
+      "rhs": -1,
+      "aux": 0,
+      "flags": 0,
+      "fn_idx": -1
+    },
+    "HirStmtView": {
+      "valid": false,
+      "kind": -1,
+      "a": -1,
+      "b": -1,
+      "c": -1,
+      "extra": -1
+    },
+    "HirBbSealView": {
+      "valid": false,
+      "tag": -1,
+      "a": -1,
+      "b": -1,
+      "c": -1
+    },
+    "HirEdgeView": {
+      "valid": false,
+      "tag": -1,
+      "a": -1,
+      "b": -1,
+      "c": 0
+    },
+    "AbiDeclView": {
+      "valid": false,
+      "idx": -1,
+      "kind": -1,
+      "a": -1,
+      "b": -1,
+      "c": -1
+    },
+    "AbiFnView": {
+      "valid": false,
+      "idx": -1,
+      "flags": 0,
+      "name_pos": -1,
+      "first_param": -1,
+      "param_count": 0,
+      "has_ret": 0,
+      "ret_tid": -1,
+      "ret_ok_pos": -1,
+      "ret_err_pos": -1
+    },
+    "AbiParamView": {
+      "valid": false,
+      "idx": -1,
+      "is_inout": 0,
+      "name_pos": -1,
+      "tid": -1,
+      "mode": 0
+    }
+  }
+}

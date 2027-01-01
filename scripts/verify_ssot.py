@@ -19,9 +19,16 @@ Enforces bidirectional mechanical coupling across:
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+import verify_ir_contract_sync
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -282,6 +289,20 @@ def check_links() -> None:
                 fail(f"broken path in {doc.relative_to(ROOT)}: `{token}`")
 
 
+def check_ir_contract_sync() -> None:
+    snapshot_path = ROOT / "scripts" / "ir_contract_snapshot.json"
+    if not snapshot_path.is_file():
+        fail("missing IR contract snapshot: scripts/ir_contract_snapshot.json")
+        return
+    try:
+        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(f"cannot parse scripts/ir_contract_snapshot.json: {exc}")
+        return
+    for err in verify_ir_contract_sync.check_lean_against_snapshot(ROOT, snapshot):
+        fail(err)
+
+
 def main() -> int:
     check_required_files()
     version = toolchain_version()
@@ -291,6 +312,7 @@ def main() -> int:
     check_ci_artifacts()
     check_doc_governance_invariants()
     check_links()
+    check_ir_contract_sync()
 
     if failures:
         print("verify_ssot: FAILED", file=sys.stderr)

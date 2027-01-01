@@ -39,3 +39,16 @@ jobs:
 
       - name: SSOT unit tests
         run: python3 -m unittest discover -s tests -v
+
+      - name: Checkout fermix Stage-1 IR sources (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fermix-lang/fermix
+          ref: main
+          path: _fermix_ref
+          sparse-checkout: bootstrap/stage1/src
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+
+      - name: Cross-repo IR contract anti-drift gate
+        run: python3 scripts/verify_ir_contract_sync.py --fermix-root _fermix_ref
