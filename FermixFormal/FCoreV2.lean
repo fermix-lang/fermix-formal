@@ -1683,29 +1683,29 @@ theorem validateEnvelopedModule_rejects_bad_refs_witness :
 
 end EnvelopeWitnesses
 
-/-! ## 7. Phase 2 — IR-of-IR Unification & Typed Handle Safety (`fermix#1227` / `fermix#552`)
+/-! ## 7. Phase 2 — IR-of-IR Unification, Exact Stage-1 Tags & Typed Handle Safety (`fermix#1227` / `fermix#552`)
 
-Pure-kernel Lean 4 formalization of strongly-typed table index handles and canonical
-primitive-type unification across the three legacy Stage-1 parallel type encodings
-(`FC2_TY_*`, `HIR_TY_*`, `ABI_PRIM_*`):
+Pure-kernel Lean 4 formalization aligned verbatim to live Stage-1 integer constants in
+`fermix/bootstrap/stage1/src/`:
 
 1. **Strongly-Typed Index Handle Newtypes**:
    `TypeHandle`, `ExprHandle`, `StmtHandle`, `BlockHandle`, `FnHandle`, and `LayoutHandle`
    are distinct `structure` wrappers over `idx : Nat` preventing accidental cross-table
    index substitution at compile time.
-2. **Canonical Primitive Type (`CanonicalPrimType`) & Fail-Closed Normalization**:
-   - `normalizeFc2Prim` (tag space `1..16`), `normalizeHirPrim` (tag space `0..15`), and
-     `normalizeAbiPrim` (tag space `10..25`) are total functions returning `Option CanonicalPrimType`
-     that fail closed (`none`) on every unknown or out-of-range tag.
-   - Injectivity, round-trip preservation, and direct cross-table commutativity
-     (`lowerFc2PrimToAbi tag = (normalizeFc2Prim tag).map toAbiPrim`) are proved universally.
-3. **Typed-Handle Bounds-Checked Table Lookup Soundness**:
-   `ValidHandles` on a `LayeredIrModule` guarantees every referenced `TypeHandle`, `LayoutHandle`,
-   and `FnHandle` resolves cleanly via `resolveType?` / `resolveLayout?` / `resolveFn?`, and
-   every `ExprHandle` / `StmtHandle` / `BlockHandle` is strictly within its table bound.
-4. **Kernel-Checked `decide` Witnesses**:
-   Positive cross-encoding unification and negative fail-closed rejection witnesses for both
-   unknown primitive tags and out-of-bounds typed handles. -/
+2. **Exact Stage-1 Primitive Scalar Encoding (`ABI_PRIM_*` = `0..16`, 17 tags)**:
+   Aligned to `abi_ir.fmx:50-66` (shared by `fcore_v2.fmx` as the primitive payload of
+   `FC2_TY_PRIM = 0`), with round-trip, injectivity, and fail-closed out-of-range theorems.
+3. **Exact Stage-1 Coarse Type-Kind Encodings (`FC2_TY_*` = `0..7`, `HIR_TY_*` = `0..11`)**:
+   Aligned to `fcore_v2.fmx:23-30` and `hir_cfg.fmx:37-48`, with verified coarse refinement
+   functions (`abiPrimToHirCoarse`, `fc2TyToHirCoarse`, `fc2TyTagToHirCoarse`) and
+   fail-closed rejection of unknown/out-of-range tags.
+4. **Canonical Statement-Kind Unification (`FC2_STMT_*` = `1..26`, `HIR_STMT_*` = `1..7`)**:
+   Aligned to `fcore_v2_stmt.fmx:14-44` (`FC2_STMT_NONE = 0` rejected fail-closed) and
+   `hir_cfg.fmx:60-66`, including `isTerminator` preservation across the
+   `HIR_STMT` <-> `FC2_STMT` bridge matching `fc2_stmt_is_terminator` (`fcore_v2_stmt.fmx:432-441`).
+5. **Typed-Handle Bounds-Checked Table Lookup Soundness & Kernel-Checked `decide` Witnesses**:
+   `ValidHandles` on a `LayeredIrModule` guarantees clean resolution for every in-bounds
+   typed handle, accompanied by positive and fail-closed negative `decide` witnesses. -/
 
 /-- Strongly-typed index handle into the `types` table. -/
 structure TypeHandle where
@@ -1737,107 +1737,56 @@ structure LayoutHandle where
   idx : Nat
   deriving DecidableEq, Repr
 
-/-- Unified canonical scalar/primitive type tag bridging the three legacy Stage-1
-parallel encodings (`FC2_TY_*`, `HIR_TY_*`, `ABI_PRIM_*`). -/
+/-! ### 7.1 Exact Stage-1 Primitive Scalar Tags (`ABI_PRIM_*` = `0..16`) -/
+
+/-- Unified canonical scalar/primitive type tag matching the exact live Stage-1
+`ABI_PRIM_VOID=0` .. `ABI_PRIM_CSTR=16` table (`abi_ir.fmx:50-66`, shared by `fcore_v2.fmx`). -/
 inductive CanonicalPrimType where
-  | unit
-  | bool
-  | i8
-  | i16
-  | i32
-  | i64
-  | u8
-  | u16
-  | u32
-  | u64
-  | f32
-  | f64
-  | usize
-  | isize
-  | char
-  | ptr
+  | void    -- 0  ABI_PRIM_VOID
+  | bool    -- 1  ABI_PRIM_BOOL
+  | i8      -- 2  ABI_PRIM_I8
+  | i16     -- 3  ABI_PRIM_I16
+  | i32     -- 4  ABI_PRIM_I32
+  | i64     -- 5  ABI_PRIM_I64
+  | u8      -- 6  ABI_PRIM_U8
+  | u16     -- 7  ABI_PRIM_U16
+  | u32     -- 8  ABI_PRIM_U32
+  | u64     -- 9  ABI_PRIM_U64
+  | isize   -- 10 ABI_PRIM_ISIZE
+  | usize   -- 11 ABI_PRIM_USIZE
+  | f32     -- 12 ABI_PRIM_F32
+  | f64     -- 13 ABI_PRIM_F64
+  | str     -- 14 ABI_PRIM_STR
+  | closure -- 15 ABI_PRIM_CLOSURE
+  | cstr    -- 16 ABI_PRIM_CSTR
   deriving DecidableEq, Repr
 
-/-- Encode a `CanonicalPrimType` into the legacy `FC2_TY_*` primitive tag space (`1..16`). -/
-def toFc2Prim : CanonicalPrimType → Nat
-  | .unit  => 1
-  | .bool  => 2
-  | .i8    => 3
-  | .i16   => 4
-  | .i32   => 5
-  | .i64   => 6
-  | .u8    => 7
-  | .u16   => 8
-  | .u32   => 9
-  | .u64   => 10
-  | .f32   => 11
-  | .f64   => 12
-  | .usize => 13
-  | .isize => 14
-  | .char  => 15
-  | .ptr   => 16
-
-/-- Encode a `CanonicalPrimType` into the legacy `HIR_TY_*` primitive tag space (`0..15`). -/
-def toHirPrim : CanonicalPrimType → Nat
-  | .unit  => 0
-  | .bool  => 1
-  | .i8    => 2
-  | .i16   => 3
-  | .i32   => 4
-  | .i64   => 5
-  | .u8    => 6
-  | .u16   => 7
-  | .u32   => 8
-  | .u64   => 9
-  | .f32   => 10
-  | .f64   => 11
-  | .usize => 12
-  | .isize => 13
-  | .char  => 14
-  | .ptr   => 15
-
-/-- Encode a `CanonicalPrimType` into the legacy `ABI_PRIM_*` primitive tag space (`10..25`). -/
+/-- Encode a `CanonicalPrimType` into the exact Stage-1 `ABI_PRIM_*` tag space (`0..16`). -/
 def toAbiPrim : CanonicalPrimType → Nat
-  | .unit  => 10
-  | .bool  => 11
-  | .i8    => 12
-  | .i16   => 13
-  | .i32   => 14
-  | .i64   => 15
-  | .u8    => 16
-  | .u16   => 17
-  | .u32   => 18
-  | .u64   => 19
-  | .f32   => 20
-  | .f64   => 21
-  | .usize => 22
-  | .isize => 23
-  | .char  => 24
-  | .ptr   => 25
+  | .void    => 0
+  | .bool    => 1
+  | .i8      => 2
+  | .i16     => 3
+  | .i32     => 4
+  | .i64     => 5
+  | .u8      => 6
+  | .u16     => 7
+  | .u32     => 8
+  | .u64     => 9
+  | .isize   => 10
+  | .usize   => 11
+  | .f32     => 12
+  | .f64     => 13
+  | .str     => 14
+  | .closure => 15
+  | .cstr    => 16
 
-/-- Total fail-closed normalizer from legacy `FC2_TY_*` tags (`1..16`) to `CanonicalPrimType`. -/
-def normalizeFc2Prim : Nat → Option CanonicalPrimType
-  | 1  => some .unit
-  | 2  => some .bool
-  | 3  => some .i8
-  | 4  => some .i16
-  | 5  => some .i32
-  | 6  => some .i64
-  | 7  => some .u8
-  | 8  => some .u16
-  | 9  => some .u32
-  | 10 => some .u64
-  | 11 => some .f32
-  | 12 => some .f64
-  | 13 => some .usize
-  | 14 => some .isize
-  | 15 => some .char
-  | 16 => some .ptr
-  | _  => none
+/-- `fcore_v2.fmx` stores `ABI_PRIM_*` (`0..16`) directly as the primitive payload of `FC2_TY_PRIM`. -/
+abbrev toFc2Prim : CanonicalPrimType → Nat := toAbiPrim
 
-/-- Total fail-closed normalizer from legacy `HIR_TY_*` tags (`0..15`) to `CanonicalPrimType`. -/
-def normalizeHirPrim : Nat → Option CanonicalPrimType
-  | 0  => some .unit
+/-- Total fail-closed normalizer from exact Stage-1 `ABI_PRIM_*` tags (`0..16`) to `CanonicalPrimType`. -/
+def normalizeAbiPrim : Nat → Option CanonicalPrimType
+  | 0  => some .void
   | 1  => some .bool
   | 2  => some .i8
   | 3  => some .i16
@@ -1847,141 +1796,472 @@ def normalizeHirPrim : Nat → Option CanonicalPrimType
   | 7  => some .u16
   | 8  => some .u32
   | 9  => some .u64
-  | 10 => some .f32
-  | 11 => some .f64
-  | 12 => some .usize
-  | 13 => some .isize
-  | 14 => some .char
-  | 15 => some .ptr
+  | 10 => some .isize
+  | 11 => some .usize
+  | 12 => some .f32
+  | 13 => some .f64
+  | 14 => some .str
+  | 15 => some .closure
+  | 16 => some .cstr
   | _  => none
 
-/-- Total fail-closed normalizer from legacy `ABI_PRIM_*` tags (`10..25`) to `CanonicalPrimType`. -/
-def normalizeAbiPrim : Nat → Option CanonicalPrimType
-  | 10 => some .unit
-  | 11 => some .bool
-  | 12 => some .i8
-  | 13 => some .i16
-  | 14 => some .i32
-  | 15 => some .i64
-  | 16 => some .u8
-  | 17 => some .u16
-  | 18 => some .u32
-  | 19 => some .u64
-  | 20 => some .f32
-  | 21 => some .f64
-  | 22 => some .usize
-  | 23 => some .isize
-  | 24 => some .char
-  | 25 => some .ptr
-  | _  => none
-
-/-- Direct legacy lowering from `FC2_TY_*` (`1..16`) to `ABI_PRIM_*` (`10..25`). -/
-def lowerFc2PrimToAbi (tag : Nat) : Option Nat :=
-  if 1 ≤ tag && tag ≤ 16 then some (tag + 9) else none
-
-/-- Round-trip preservation: normalizing `toFc2Prim p` recovers `some p`. -/
-theorem normalizeFc2Prim_toFc2Prim (p : CanonicalPrimType) :
-    normalizeFc2Prim (toFc2Prim p) = some p := by
-  cases p <;> rfl
-
-/-- Round-trip preservation: normalizing `toHirPrim p` recovers `some p`. -/
-theorem normalizeHirPrim_toHirPrim (p : CanonicalPrimType) :
-    normalizeHirPrim (toHirPrim p) = some p := by
-  cases p <;> rfl
+/-- `fcore_v2.fmx` shares the exact `ABI_PRIM_*` (`0..16`) tag table for `FC2_TY_PRIM` payloads. -/
+abbrev normalizeFc2Prim : Nat → Option CanonicalPrimType := normalizeAbiPrim
 
 /-- Round-trip preservation: normalizing `toAbiPrim p` recovers `some p`. -/
 theorem normalizeAbiPrim_toAbiPrim (p : CanonicalPrimType) :
     normalizeAbiPrim (toAbiPrim p) = some p := by
   cases p <;> rfl
 
-/-- Inverse round-trip: re-encoding a normalized `FC2_TY_*` tag recovers the exact tag. -/
-theorem toFc2Prim_normalizeFc2Prim (tag : Nat) (p : CanonicalPrimType)
-    (h : normalizeFc2Prim tag = some p) : toFc2Prim p = tag := by
-  match tag with
-  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 =>
-    simp [normalizeFc2Prim] at h; subst h; rfl
-  | 0 => simp [normalizeFc2Prim] at h
-  | n + 17 => simp [normalizeFc2Prim] at h
-
-/-- Inverse round-trip: re-encoding a normalized `HIR_TY_*` tag recovers the exact tag. -/
-theorem toHirPrim_normalizeHirPrim (tag : Nat) (p : CanonicalPrimType)
-    (h : normalizeHirPrim tag = some p) : toHirPrim p = tag := by
-  match tag with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 =>
-    simp [normalizeHirPrim] at h; subst h; rfl
-  | n + 16 => simp [normalizeHirPrim] at h
-
 /-- Inverse round-trip: re-encoding a normalized `ABI_PRIM_*` tag recovers the exact tag. -/
 theorem toAbiPrim_normalizeAbiPrim (tag : Nat) (p : CanonicalPrimType)
     (h : normalizeAbiPrim tag = some p) : toAbiPrim p = tag := by
   match tag with
-  | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 =>
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 =>
     simp [normalizeAbiPrim] at h; subst h; rfl
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => simp [normalizeAbiPrim] at h
-  | n + 26 => simp [normalizeAbiPrim] at h
+  | _ + 17 => simp [normalizeAbiPrim] at h
 
-/-- Uniqueness (injectivity) of `normalizeFc2Prim` on valid `FC2_TY_*` tags. -/
-theorem normalizeFc2Prim_injective (t1 t2 : Nat) (p : CanonicalPrimType)
-    (h1 : normalizeFc2Prim t1 = some p) (h2 : normalizeFc2Prim t2 = some p) :
-    t1 = t2 := by
-  rw [← toFc2Prim_normalizeFc2Prim t1 p h1, ← toFc2Prim_normalizeFc2Prim t2 p h2]
-
-/-- Uniqueness (injectivity) of `normalizeHirPrim` on valid `HIR_TY_*` tags. -/
-theorem normalizeHirPrim_injective (t1 t2 : Nat) (p : CanonicalPrimType)
-    (h1 : normalizeHirPrim t1 = some p) (h2 : normalizeHirPrim t2 = some p) :
-    t1 = t2 := by
-  rw [← toHirPrim_normalizeHirPrim t1 p h1, ← toHirPrim_normalizeHirPrim t2 p h2]
-
-/-- Uniqueness (injectivity) of `normalizeAbiPrim` on valid `ABI_PRIM_*` tags. -/
+/-- Uniqueness (injectivity) of `normalizeAbiPrim` on valid `ABI_PRIM_*` tags (`0..16`). -/
 theorem normalizeAbiPrim_injective (t1 t2 : Nat) (p : CanonicalPrimType)
     (h1 : normalizeAbiPrim t1 = some p) (h2 : normalizeAbiPrim t2 = some p) :
     t1 = t2 := by
   rw [← toAbiPrim_normalizeAbiPrim t1 p h1, ← toAbiPrim_normalizeAbiPrim t2 p h2]
 
-/-- Fail-closed rejection: any `FC2_TY_*` tag outside `1..16` normalizes to `none`. -/
-theorem normalizeFc2Prim_fail_closed (tag : Nat) (h : tag = 0 ∨ 16 < tag) :
-    normalizeFc2Prim tag = none := by
-  match tag with
-  | 0 => rfl
-  | n + 17 => rfl
-  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => omega
-
-/-- Fail-closed rejection: any `HIR_TY_*` tag above `15` normalizes to `none`. -/
-theorem normalizeHirPrim_fail_closed (tag : Nat) (h : 15 < tag) :
-    normalizeHirPrim tag = none := by
-  match tag with
-  | n + 16 => rfl
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => omega
-
-/-- Fail-closed rejection: any `ABI_PRIM_*` tag outside `10..25` normalizes to `none`. -/
-theorem normalizeAbiPrim_fail_closed (tag : Nat) (h : tag < 10 ∨ 25 < tag) :
+/-- Fail-closed rejection: any `ABI_PRIM_*` tag above `16` normalizes to `none`. -/
+theorem normalizeAbiPrim_fail_closed (tag : Nat) (h : 16 < tag) :
     normalizeAbiPrim tag = none := by
   match tag with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl
-  | n + 26 => rfl
-  | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 => omega
+  | _ + 17 => rfl
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => omega
 
-/-- Cross-table commutativity: direct lowering `FC2_TY_* -> ABI_PRIM_*` equals normalizing
-through `CanonicalPrimType` and re-encoding to `ABI_PRIM_*` for every input tag (valid or invalid). -/
-theorem lowerFc2PrimToAbi_commutes (tag : Nat) :
-    lowerFc2PrimToAbi tag = (normalizeFc2Prim tag).map toAbiPrim := by
+/-- Exact agreement between `FC2_TY_PRIM` payload decoding and `ABI_PRIM_*` decoding. -/
+theorem normalizeFc2Prim_eq_normalizeAbiPrim (tag : Nat) :
+    normalizeFc2Prim tag = normalizeAbiPrim tag := rfl
+
+/-! ### 7.2 Exact Stage-1 Coarse Type Kinds (`FC2_TY_*` = `0..7`, `HIR_TY_*` = `0..11`) -/
+
+/-- Exact live Stage-1 `FC2_TY_*` type-kind tags (`fcore_v2.fmx:23-30`). -/
+inductive Fc2TyKind where
+  | prim     -- 0 FC2_TY_PRIM
+  | array    -- 1 FC2_TY_ARRAY
+  | slice    -- 2 FC2_TY_SLICE
+  | ptr      -- 3 FC2_TY_PTR
+  | enum     -- 4 FC2_TY_ENUM
+  | «struct» -- 5 FC2_TY_STRUCT
+  | vector   -- 6 FC2_TY_VECTOR
+  | vla      -- 7 FC2_TY_VLA
+  deriving DecidableEq, Repr
+
+/-- Exact live Stage-1 `HIR_TY_*` coarse type-kind tags (`hir_cfg.fmx:37-48`). -/
+inductive HirTyKind where
+  | unknown          -- 0  HIR_TY_UNKNOWN
+  | int              -- 1  HIR_TY_INT
+  | float            -- 2  HIR_TY_FLOAT
+  | bool             -- 3  HIR_TY_BOOL
+  | str              -- 4  HIR_TY_STR
+  | rawPtr           -- 5  HIR_TY_RAW_PTR
+  | voidPtr          -- 6  HIR_TY_VOID_PTR
+  | slice            -- 7  HIR_TY_SLICE
+  | array            -- 8  HIR_TY_ARRAY
+  | named            -- 9  HIR_TY_NAMED
+  | uninitBuf        -- 10 HIR_TY_UNINIT_BUF
+  | nonSendContainer -- 11 HIR_TY_NON_SEND_CONTAINER
+  deriving DecidableEq, Repr
+
+/-- Encode `Fc2TyKind` into its exact Stage-1 integer tag (`0..7`). -/
+def toFc2TyTag : Fc2TyKind → Nat
+  | .prim     => 0
+  | .array    => 1
+  | .slice    => 2
+  | .ptr      => 3
+  | .enum     => 4
+  | .«struct» => 5
+  | .vector   => 6
+  | .vla      => 7
+
+/-- Total fail-closed decoder from Stage-1 `FC2_TY_*` integer tags (`0..7`). -/
+def normalizeFc2Ty : Nat → Option Fc2TyKind
+  | 0 => some .prim
+  | 1 => some .array
+  | 2 => some .slice
+  | 3 => some .ptr
+  | 4 => some .enum
+  | 5 => some .«struct»
+  | 6 => some .vector
+  | 7 => some .vla
+  | _ => none
+
+/-- Encode `HirTyKind` into its exact Stage-1 integer tag (`0..11`). -/
+def toHirTyTag : HirTyKind → Nat
+  | .unknown          => 0
+  | .int              => 1
+  | .float            => 2
+  | .bool             => 3
+  | .str              => 4
+  | .rawPtr           => 5
+  | .voidPtr          => 6
+  | .slice            => 7
+  | .array            => 8
+  | .named            => 9
+  | .uninitBuf        => 10
+  | .nonSendContainer => 11
+
+/-- Total fail-closed decoder from Stage-1 `HIR_TY_*` integer tags (`0..11`). -/
+def normalizeHirTy : Nat → Option HirTyKind
+  | 0  => some .unknown
+  | 1  => some .int
+  | 2  => some .float
+  | 3  => some .bool
+  | 4  => some .str
+  | 5  => some .rawPtr
+  | 6  => some .voidPtr
+  | 7  => some .slice
+  | 8  => some .array
+  | 9  => some .named
+  | 10 => some .uninitBuf
+  | 11 => some .nonSendContainer
+  | _  => none
+
+/-- Round-trip preservation for `FC2_TY_*`. -/
+theorem normalizeFc2Ty_toFc2TyTag (k : Fc2TyKind) :
+    normalizeFc2Ty (toFc2TyTag k) = some k := by
+  cases k <;> rfl
+
+/-- Inverse round-trip for `FC2_TY_*`. -/
+theorem toFc2TyTag_normalizeFc2Ty (tag : Nat) (k : Fc2TyKind)
+    (h : normalizeFc2Ty tag = some k) : toFc2TyTag k = tag := by
   match tag with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => rfl
-  | n + 17 =>
-    have hgt : ¬ (n + 17 ≤ 16) := by omega
-    simp [lowerFc2PrimToAbi, hgt, normalizeFc2Prim]
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 =>
+    simp [normalizeFc2Ty] at h; subst h; rfl
+  | _ + 8 => simp [normalizeFc2Ty] at h
 
-/-- Cross-encoding agreement: every `CanonicalPrimType` round-trips identically through
-all three legacy Stage-1 primitive tables (`FC2_TY`, `HIR_TY`, `ABI_PRIM`). -/
-theorem prim_cross_encoding_agreement (p : CanonicalPrimType) :
-    normalizeFc2Prim (toFc2Prim p) = some p ∧
-    normalizeHirPrim (toHirPrim p) = some p ∧
-    normalizeAbiPrim (toAbiPrim p) = some p ∧
-    lowerFc2PrimToAbi (toFc2Prim p) = some (toAbiPrim p) := by
-  refine ⟨normalizeFc2Prim_toFc2Prim p, normalizeHirPrim_toHirPrim p,
-    normalizeAbiPrim_toAbiPrim p, ?_⟩
-  rw [lowerFc2PrimToAbi_commutes, normalizeFc2Prim_toFc2Prim]
-  rfl
+/-- Fail-closed rejection: any `FC2_TY_*` tag above `7` normalizes to `none`. -/
+theorem normalizeFc2Ty_fail_closed (tag : Nat) (h : 7 < tag) :
+    normalizeFc2Ty tag = none := by
+  match tag with
+  | _ + 8 => rfl
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => omega
+
+/-- Round-trip preservation for `HIR_TY_*`. -/
+theorem normalizeHirTy_toHirTyTag (k : HirTyKind) :
+    normalizeHirTy (toHirTyTag k) = some k := by
+  cases k <;> rfl
+
+/-- Inverse round-trip for `HIR_TY_*`. -/
+theorem toHirTyTag_normalizeHirTy (tag : Nat) (k : HirTyKind)
+    (h : normalizeHirTy tag = some k) : toHirTyTag k = tag := by
+  match tag with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 =>
+    simp [normalizeHirTy] at h; subst h; rfl
+  | _ + 12 => simp [normalizeHirTy] at h
+
+/-- Fail-closed rejection: any `HIR_TY_*` tag above `11` normalizes to `none`. -/
+theorem normalizeHirTy_fail_closed (tag : Nat) (h : 11 < tag) :
+    normalizeHirTy tag = none := by
+  match tag with
+  | _ + 12 => rfl
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 => omega
+
+/-- Coarse refinement mapping from exact Stage-1 `ABI_PRIM_*` scalars to `HIR_TY_*` coarse kinds. -/
+def abiPrimToHirCoarse : CanonicalPrimType → HirTyKind
+  | .void    => .unknown
+  | .bool    => .bool
+  | .i8      => .int
+  | .i16     => .int
+  | .i32     => .int
+  | .i64     => .int
+  | .u8      => .int
+  | .u16     => .int
+  | .u32     => .int
+  | .u64     => .int
+  | .isize   => .int
+  | .usize   => .int
+  | .f32     => .float
+  | .f64     => .float
+  | .str     => .str
+  | .closure => .named
+  | .cstr    => .rawPtr
+
+/-- Coarse refinement mapping from exact Stage-1 `FC2_TY_*` kinds (plus optional primitive tag
+when `kind = .prim`) to `HIR_TY_*` coarse kinds. -/
+def fc2TyToHirCoarse : Fc2TyKind → Option CanonicalPrimType → HirTyKind
+  | .prim, some p => abiPrimToHirCoarse p
+  | .prim, none   => .unknown
+  | .array, _     => .array
+  | .slice, _     => .slice
+  | .ptr, _       => .rawPtr
+  | .enum, _      => .named
+  | .«struct», _  => .named
+  | .vector, _    => .named
+  | .vla, _       => .array
+
+/-- Fail-closed tag-level coarse projection `ABI_PRIM_*` tag -> `Option HirTyKind`. -/
+def abiPrimTagToHirCoarse (tag : Nat) : Option HirTyKind :=
+  (normalizeAbiPrim tag).map abiPrimToHirCoarse
+
+/-- Fail-closed tag-level coarse projection `(FC2_TY_*, primTag)` -> `Option HirTyKind`. -/
+def fc2TyTagToHirCoarse (tyTag primTag : Nat) : Option HirTyKind :=
+  match normalizeFc2Ty tyTag with
+  | none => none
+  | some .prim => abiPrimTagToHirCoarse primTag
+  | some k => some (fc2TyToHirCoarse k none)
+
+/-- Coarse refinement theorem: `fc2TyToHirCoarse .prim (some p)` agrees identically with
+`abiPrimToHirCoarse p`. -/
+theorem fc2TyToHirCoarse_prim_refines (p : CanonicalPrimType) :
+    fc2TyToHirCoarse .prim (some p) = abiPrimToHirCoarse p := rfl
+
+/-- Tag-level commutativity: projecting `FC2_TY_PRIM` (`tyTag = 0`) commutes identically with
+`abiPrimTagToHirCoarse`. -/
+theorem fc2TyTagToHirCoarse_prim_commutes (primTag : Nat) :
+    fc2TyTagToHirCoarse 0 primTag = abiPrimTagToHirCoarse primTag := rfl
+
+/-- Soundness of `abiPrimTagToHirCoarse`: any `some hk` originates from a valid `ABI_PRIM_*` tag. -/
+theorem abiPrimTagToHirCoarse_sound (tag : Nat) (hk : HirTyKind)
+    (h : abiPrimTagToHirCoarse tag = some hk) :
+    ∃ p, normalizeAbiPrim tag = some p ∧ abiPrimToHirCoarse p = hk := by
+  unfold abiPrimTagToHirCoarse at h
+  cases hp : normalizeAbiPrim tag with
+  | none => simp [hp] at h
+  | some p =>
+    simp [hp] at h
+    exact ⟨p, rfl, h⟩
+
+/-- Fail-closed out-of-range theorem for `abiPrimTagToHirCoarse` (`tag > 16`). -/
+theorem abiPrimTagToHirCoarse_fail_closed (tag : Nat) (h : 16 < tag) :
+    abiPrimTagToHirCoarse tag = none := by
+  simp [abiPrimTagToHirCoarse, normalizeAbiPrim_fail_closed tag h]
+
+/-- Fail-closed out-of-range theorem for `fc2TyTagToHirCoarse` (`tyTag > 7`). -/
+theorem fc2TyTagToHirCoarse_fail_closed (tyTag primTag : Nat) (h : 7 < tyTag) :
+    fc2TyTagToHirCoarse tyTag primTag = none := by
+  simp [fc2TyTagToHirCoarse, normalizeFc2Ty_fail_closed tyTag h]
+
+/-- Every `ABI_PRIM_*` coarse projection produces a valid `HIR_TY_*` tag that round-trips through
+`normalizeHirTy`. -/
+theorem abiPrimToHirCoarse_roundtrips (p : CanonicalPrimType) :
+    normalizeHirTy (toHirTyTag (abiPrimToHirCoarse p)) = some (abiPrimToHirCoarse p) :=
+  normalizeHirTy_toHirTyTag (abiPrimToHirCoarse p)
+
+/-! ### 7.3 Canonical Statement-Kind Unification (`FC2_STMT_*` = `1..26`, `HIR_STMT_*` = `1..7`) -/
+
+/-- Exact live Stage-1 `FC2_STMT_*` statement kinds (`fcore_v2_stmt.fmx:14-44`).
+`FC2_STMT_NONE = 0` is excluded and rejected fail-closed by `normalizeFc2Stmt`. -/
+inductive CanonicalStmtKind where
+  | let_          -- 1  FC2_STMT_LET
+  | assign        -- 2  FC2_STMT_ASSIGN
+  | if_           -- 3  FC2_STMT_IF
+  | while_        -- 4  FC2_STMT_WHILE
+  | return_       -- 5  FC2_STMT_RETURN
+  | break_        -- 6  FC2_STMT_BREAK
+  | continue_     -- 7  FC2_STMT_CONTINUE
+  | defer_        -- 8  FC2_STMT_DEFER
+  | expr          -- 9  FC2_STMT_EXPR
+  | block         -- 10 FC2_STMT_BLOCK
+  | forRange      -- 11 FC2_STMT_FOR_RANGE
+  | matchStmt     -- 12 FC2_STMT_MATCH_STMT
+  | loopLabeled   -- 13 FC2_STMT_LOOP_LABELED
+  | assignOp      -- 14 FC2_STMT_ASSIGN_OP
+  | assert_       -- 15 FC2_STMT_ASSERT
+  | unsafeScoped  -- 16 FC2_STMT_UNSAFE_SCOPED
+  | comptimeBlock -- 17 FC2_STMT_COMPTIME_BLOCK
+  | letTuple      -- 18 FC2_STMT_LET_TUPLE
+  | erased        -- 19 FC2_STMT_ERASED
+  | inoutBind     -- 20 FC2_STMT_INOUT_BIND
+  | letStruct     -- 21 FC2_STMT_LET_STRUCT
+  | comptimeIf    -- 22 FC2_STMT_COMPTIME_IF
+  | comptimeFor   -- 23 FC2_STMT_COMPTIME_FOR
+  | asm_          -- 24 FC2_STMT_ASM
+  | constLocal    -- 25 FC2_STMT_CONST_LOCAL
+  | rawBlock      -- 26 FC2_STMT_RAW_BLOCK
+  deriving DecidableEq, Repr
+
+/-- Exact live Stage-1 `HIR_STMT_*` statement kinds (`hir_cfg.fmx:60-66`). -/
+inductive HirStmtKind where
+  | decl     -- 1 HIR_STMT_DECL
+  | assign   -- 2 HIR_STMT_ASSIGN
+  | expr     -- 3 HIR_STMT_EXPR
+  | bufFill  -- 4 HIR_STMT_BUF_FILL
+  | bufWrite -- 5 HIR_STMT_BUF_WRITE
+  | cond     -- 6 HIR_STMT_COND
+  | return_  -- 7 HIR_STMT_RETURN
+  deriving DecidableEq, Repr
+
+/-- Encode `CanonicalStmtKind` into its exact Stage-1 `FC2_STMT_*` tag (`1..26`). -/
+def toFc2StmtTag : CanonicalStmtKind → Nat
+  | .let_          => 1
+  | .assign        => 2
+  | .if_           => 3
+  | .while_        => 4
+  | .return_       => 5
+  | .break_        => 6
+  | .continue_     => 7
+  | .defer_        => 8
+  | .expr          => 9
+  | .block         => 10
+  | .forRange      => 11
+  | .matchStmt     => 12
+  | .loopLabeled   => 13
+  | .assignOp      => 14
+  | .assert_       => 15
+  | .unsafeScoped  => 16
+  | .comptimeBlock => 17
+  | .letTuple      => 18
+  | .erased        => 19
+  | .inoutBind     => 20
+  | .letStruct     => 21
+  | .comptimeIf    => 22
+  | .comptimeFor   => 23
+  | .asm_          => 24
+  | .constLocal    => 25
+  | .rawBlock      => 26
+
+/-- Total fail-closed decoder from exact Stage-1 `FC2_STMT_*` tags (`1..26`).
+Rejects `FC2_STMT_NONE = 0` and any tag `> 26` with `none`. -/
+def normalizeFc2Stmt : Nat → Option CanonicalStmtKind
+  | 1  => some .let_
+  | 2  => some .assign
+  | 3  => some .if_
+  | 4  => some .while_
+  | 5  => some .return_
+  | 6  => some .break_
+  | 7  => some .continue_
+  | 8  => some .defer_
+  | 9  => some .expr
+  | 10 => some .block
+  | 11 => some .forRange
+  | 12 => some .matchStmt
+  | 13 => some .loopLabeled
+  | 14 => some .assignOp
+  | 15 => some .assert_
+  | 16 => some .unsafeScoped
+  | 17 => some .comptimeBlock
+  | 18 => some .letTuple
+  | 19 => some .erased
+  | 20 => some .inoutBind
+  | 21 => some .letStruct
+  | 22 => some .comptimeIf
+  | 23 => some .comptimeFor
+  | 24 => some .asm_
+  | 25 => some .constLocal
+  | 26 => some .rawBlock
+  | _  => none
+
+/-- Encode `HirStmtKind` into its exact Stage-1 `HIR_STMT_*` tag (`1..7`). -/
+def toHirStmtTag : HirStmtKind → Nat
+  | .decl     => 1
+  | .assign   => 2
+  | .expr     => 3
+  | .bufFill  => 4
+  | .bufWrite => 5
+  | .cond     => 6
+  | .return_  => 7
+
+/-- Total fail-closed decoder from exact Stage-1 `HIR_STMT_*` tags (`1..7`). -/
+def normalizeHirStmt : Nat → Option HirStmtKind
+  | 1 => some .decl
+  | 2 => some .assign
+  | 3 => some .expr
+  | 4 => some .bufFill
+  | 5 => some .bufWrite
+  | 6 => some .cond
+  | 7 => some .return_
+  | _ => none
+
+/-- Exact `isTerminator` predicate matching `fc2_stmt_is_terminator` in `fcore_v2_stmt.fmx:432-441`. -/
+def CanonicalStmtKind.isTerminator : CanonicalStmtKind → Bool
+  | .if_ | .while_ | .return_ | .break_ | .continue_
+  | .forRange | .matchStmt | .loopLabeled | .comptimeIf | .comptimeFor => true
+  | _ => false
+
+/-- Raw integer-tag mirror of `fc2_stmt_is_terminator` (`fcore_v2_stmt.fmx:432-441`). -/
+def isFc2StmtTerminatorTag (tag : Nat) : Bool :=
+  tag == 3 || tag == 4 || tag == 5 || tag == 6 || tag == 7 ||
+  tag == 11 || tag == 12 || tag == 13 || tag == 22 || tag == 23
+
+/-- Terminator predicate for `HIR_STMT_*` (`HIR_STMT_COND=6`, `HIR_STMT_RETURN=7`). -/
+def HirStmtKind.isTerminator : HirStmtKind → Bool
+  | .cond | .return_ => true
+  | _ => false
+
+/-- Canonical bridge lifting `HIR_STMT_*` into `CanonicalStmtKind` (`FC2_STMT_*`). -/
+def hirStmtToCanonical : HirStmtKind → CanonicalStmtKind
+  | .decl     => .let_
+  | .assign   => .assign
+  | .expr     => .expr
+  | .bufFill  => .assign
+  | .bufWrite => .assign
+  | .cond     => .if_
+  | .return_  => .return_
+
+/-- Round-trip preservation for `FC2_STMT_*`. -/
+theorem normalizeFc2Stmt_toFc2StmtTag (s : CanonicalStmtKind) :
+    normalizeFc2Stmt (toFc2StmtTag s) = some s := by
+  cases s <;> rfl
+
+/-- Inverse round-trip for `FC2_STMT_*`. -/
+theorem toFc2StmtTag_normalizeFc2Stmt (tag : Nat) (s : CanonicalStmtKind)
+    (h : normalizeFc2Stmt tag = some s) : toFc2StmtTag s = tag := by
+  match tag with
+  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16
+  | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 =>
+    simp [normalizeFc2Stmt] at h; subst h; rfl
+  | 0 => simp [normalizeFc2Stmt] at h
+  | _ + 27 => simp [normalizeFc2Stmt] at h
+
+/-- Uniqueness (injectivity) of `normalizeFc2Stmt` on valid `FC2_STMT_*` tags (`1..26`). -/
+theorem normalizeFc2Stmt_injective (t1 t2 : Nat) (s : CanonicalStmtKind)
+    (h1 : normalizeFc2Stmt t1 = some s) (h2 : normalizeFc2Stmt t2 = some s) :
+    t1 = t2 := by
+  rw [← toFc2StmtTag_normalizeFc2Stmt t1 s h1, ← toFc2StmtTag_normalizeFc2Stmt t2 s h2]
+
+/-- Fail-closed rejection: `FC2_STMT_NONE = 0` and any tag `> 26` normalize to `none`. -/
+theorem normalizeFc2Stmt_fail_closed (tag : Nat) (h : tag = 0 ∨ 26 < tag) :
+    normalizeFc2Stmt tag = none := by
+  match tag with
+  | 0 => rfl
+  | _ + 27 => rfl
+  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16
+  | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 => omega
+
+/-- Round-trip preservation for `HIR_STMT_*`. -/
+theorem normalizeHirStmt_toHirStmtTag (s : HirStmtKind) :
+    normalizeHirStmt (toHirStmtTag s) = some s := by
+  cases s <;> rfl
+
+/-- Fail-closed rejection: `0` and any `HIR_STMT_*` tag `> 7` normalize to `none`. -/
+theorem normalizeHirStmt_fail_closed (tag : Nat) (h : tag = 0 ∨ 7 < tag) :
+    normalizeHirStmt tag = none := by
+  match tag with
+  | 0 => rfl
+  | _ + 8 => rfl
+  | 1 | 2 | 3 | 4 | 5 | 6 | 7 => omega
+
+/-- **`isTerminator` Preservation**: Lifting any `HIR_STMT_*` to `CanonicalStmtKind`
+(`FC2_STMT_*`) strictly preserves its terminator classification. -/
+theorem hirStmtToCanonical_preserves_isTerminator (s : HirStmtKind) :
+    (hirStmtToCanonical s).isTerminator = s.isTerminator := by
+  cases s <;> rfl
+
+/-- Agreement between the algebraic `CanonicalStmtKind.isTerminator` predicate and Stage-1's
+integer-tag check `isFc2StmtTerminatorTag`. -/
+theorem fc2Stmt_isTerminator_tag_agrees (tag : Nat) (s : CanonicalStmtKind)
+    (h : normalizeFc2Stmt tag = some s) :
+    s.isTerminator = isFc2StmtTerminatorTag tag := by
+  have htag := toFc2StmtTag_normalizeFc2Stmt tag s h
+  subst htag
+  cases s <;> rfl
+
+/-- Tag-level bridge: normalizing an `HIR_STMT_*` tag and lowering through `hirStmtToCanonical`
+always yields a valid `FC2_STMT_*` tag with the exact same `isTerminator` classification. -/
+theorem hirStmtTag_bridge_preserves_isTerminator (hirTag : Nat) (hs : HirStmtKind)
+    (_h : normalizeHirStmt hirTag = some hs) :
+    isFc2StmtTerminatorTag (toFc2StmtTag (hirStmtToCanonical hs)) = hs.isTerminator := by
+  have hround := normalizeFc2Stmt_toFc2StmtTag (hirStmtToCanonical hs)
+  rw [← fc2Stmt_isTerminator_tag_agrees _ _ hround]
+  exact hirStmtToCanonical_preserves_isTerminator hs
+
+/-! ### 7.4 Typed-Handle Bounds-Checked Table Lookup Soundness -/
 
 /-- Layered IR module summary carrying the three metadata tables and dense IR table lengths
 for typed-handle bounds checking. -/
@@ -2075,34 +2355,60 @@ theorem moduleValid_fnRet_handle_resolves (mod : FCoreV2Module) (sig : FnSigEntr
   have hlt : sig.retTypeId < mod.types.length := (hValid.2.1 sig hMem).1
   exact ⟨mod.types[sig.retTypeId], List.getElem?_eq_getElem hlt⟩
 
-/-- Concrete kernel-checked witness of valid cross-encoding unification and direct lowering
-commutativity across `FC2_TY`, `HIR_TY`, and `ABI_PRIM`. -/
-theorem ir_unification_cross_encoding_witness :
-    normalizeFc2Prim 5 = some .i32 ∧
-    normalizeHirPrim 4 = some .i32 ∧
-    normalizeAbiPrim 14 = some .i32 ∧
-    lowerFc2PrimToAbi 5 = some 14 ∧
-    normalizeFc2Prim 11 = some .f32 ∧
-    normalizeHirPrim 10 = some .f32 ∧
-    normalizeAbiPrim 20 = some .f32 ∧
-    lowerFc2PrimToAbi 11 = some 20 ∧
-    normalizeFc2Prim 16 = some .ptr ∧
-    normalizeHirPrim 15 = some .ptr ∧
-    normalizeAbiPrim 25 = some .ptr ∧
-    lowerFc2PrimToAbi 16 = some 25 := by
+/-! ### 7.5 Kernel-Checked `decide` Witnesses -/
+
+/-- Concrete kernel-checked witness of exact Stage-1 `ABI_PRIM_*` (`0..16`), `FC2_TY_*` (`0..7`),
+and `HIR_TY_*` (`0..11`) tags plus coarse refinement agreement. -/
+theorem exact_stage1_type_tags_and_coarse_witness :
+    normalizeAbiPrim 0 = some .void ∧
+    normalizeAbiPrim 4 = some .i32 ∧
+    normalizeAbiPrim 12 = some .f32 ∧
+    normalizeAbiPrim 14 = some .str ∧
+    normalizeAbiPrim 15 = some .closure ∧
+    normalizeAbiPrim 16 = some .cstr ∧
+    normalizeFc2Ty 0 = some .prim ∧
+    normalizeFc2Ty 5 = some .«struct» ∧
+    normalizeFc2Ty 7 = some .vla ∧
+    normalizeHirTy 0 = some .unknown ∧
+    normalizeHirTy 1 = some .int ∧
+    normalizeHirTy 11 = some .nonSendContainer ∧
+    fc2TyTagToHirCoarse 0 4 = some .int ∧
+    fc2TyTagToHirCoarse 0 12 = some .float ∧
+    fc2TyTagToHirCoarse 0 16 = some .rawPtr ∧
+    fc2TyTagToHirCoarse 5 0 = some .named ∧
+    fc2TyTagToHirCoarse 7 0 = some .array := by
   decide
 
-/-- Concrete kernel-checked witness of fail-closed rejection for unknown/out-of-range primitive
-tags across all three legacy encodings and `lowerFc2PrimToAbi`. -/
-theorem ir_unification_rejects_unknown_tags_witness :
-    normalizeFc2Prim 0 = none ∧
-    normalizeFc2Prim 17 = none ∧
-    normalizeHirPrim 16 = none ∧
-    normalizeHirPrim 99 = none ∧
-    normalizeAbiPrim 9 = none ∧
-    normalizeAbiPrim 26 = none ∧
-    lowerFc2PrimToAbi 0 = none ∧
-    lowerFc2PrimToAbi 17 = none := by
+/-- Concrete kernel-checked witness of fail-closed rejection for unknown/out-of-range tags
+across `ABI_PRIM_*`, `FC2_TY_*`, `HIR_TY_*`, `FC2_STMT_*`, and `HIR_STMT_*`. -/
+theorem exact_stage1_rejects_unknown_tags_witness :
+    normalizeAbiPrim 17 = none ∧
+    normalizeAbiPrim 99 = none ∧
+    normalizeFc2Ty 8 = none ∧
+    normalizeHirTy 12 = none ∧
+    abiPrimTagToHirCoarse 17 = none ∧
+    fc2TyTagToHirCoarse 8 0 = none ∧
+    normalizeFc2Stmt 0 = none ∧
+    normalizeFc2Stmt 27 = none ∧
+    normalizeHirStmt 0 = none ∧
+    normalizeHirStmt 8 = none := by
+  decide
+
+/-- Concrete kernel-checked witness of exact Stage-1 `FC2_STMT_*` (`1..26`) and `HIR_STMT_*`
+(`1..7`) alignment and `isTerminator` preservation across the bridge. -/
+theorem exact_stage1_stmt_unification_witness :
+    normalizeFc2Stmt 1 = some .let_ ∧
+    normalizeFc2Stmt 5 = some .return_ ∧
+    normalizeFc2Stmt 22 = some .comptimeIf ∧
+    normalizeFc2Stmt 26 = some .rawBlock ∧
+    normalizeHirStmt 6 = some .cond ∧
+    normalizeHirStmt 7 = some .return_ ∧
+    (hirStmtToCanonical .cond).isTerminator = true ∧
+    (hirStmtToCanonical .return_).isTerminator = true ∧
+    (hirStmtToCanonical .decl).isTerminator = false ∧
+    (hirStmtToCanonical .bufWrite).isTerminator = false ∧
+    isFc2StmtTerminatorTag 22 = true ∧
+    isFc2StmtTerminatorTag 26 = false := by
   decide
 
 /-- Concrete kernel-checked witness for typed-handle bounds checking: valid handles resolve

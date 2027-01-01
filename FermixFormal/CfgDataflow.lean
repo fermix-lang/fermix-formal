@@ -1052,4 +1052,335 @@ theorem validateCfgFunction_rejects_unsound_join_edge :
     validateCfgFunction fn = .invalid (.edgeMoveNotLe "bad_edge" 0 1) := by
   decide
 
+/-! ## 10. Phase 2 IR-of-IR Surgery (`#1227`) — `CanonicalFnHeader` Unification & Terminator Dead-Code Pruning -/
+
+/-! ### 10.1 `CanonicalFnHeader` 6-Array Collapse Soundness -/
+
+/-- Typed function-header index handle (`Nat`) matching Stage-1 unified function table indexing. -/
+abbrev FnHandle := Nat
+
+/-- Unified canonical function-header record collapsing the 6 legacy parallel Stage-1 arrays:
+(`fn_sigs`, `fn_params`, `fn_spans`, `fn_hdr_aux`, `fn_where_spans`, `fn_body_blks`). -/
+structure CanonicalFnHeader where
+  sig       : Nat
+  params    : Nat
+  span      : Nat
+  hdrAux    : Nat
+  whereSpan : Nat
+  bodyBlk   : Nat
+  deriving Repr, DecidableEq
+
+/-- Legacy 6-array parallel function-header representation. -/
+structure ParallelFnTables where
+  fn_sigs        : List Nat
+  fn_params      : List Nat
+  fn_spans       : List Nat
+  fn_hdr_aux     : List Nat
+  fn_where_spans : List Nat
+  fn_body_blks   : List Nat
+  deriving Repr, DecidableEq
+
+/-- Alignment invariant asserting all 6 legacy parallel arrays share the exact same length. -/
+def ParallelFnTables.Aligned (t : ParallelFnTables) : Prop :=
+  t.fn_params.length = t.fn_sigs.length ∧
+  t.fn_spans.length = t.fn_sigs.length ∧
+  t.fn_hdr_aux.length = t.fn_sigs.length ∧
+  t.fn_where_spans.length = t.fn_sigs.length ∧
+  t.fn_body_blks.length = t.fn_sigs.length
+
+/-- Decidable alignment check for `ParallelFnTables`. -/
+def ParallelFnTables.isAligned (t : ParallelFnTables) : Bool :=
+  t.fn_params.length == t.fn_sigs.length &&
+  t.fn_spans.length == t.fn_sigs.length &&
+  t.fn_hdr_aux.length == t.fn_sigs.length &&
+  t.fn_where_spans.length == t.fn_sigs.length &&
+  t.fn_body_blks.length == t.fn_sigs.length
+
+/-- Soundness of `ParallelFnTables.isAligned`. -/
+theorem ParallelFnTables.isAligned_sound (t : ParallelFnTables)
+    (h : t.isAligned = true) : t.Aligned := by
+  unfold isAligned Aligned at *
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  rcases h with ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩
+  exact ⟨h1, h2, h3, h4, h5⟩
+
+/-- Result of indexing all 6 legacy parallel arrays independently. -/
+structure ParallelFnLookup where
+  sig       : Option Nat
+  params    : Option Nat
+  span      : Option Nat
+  hdrAux    : Option Nat
+  whereSpan : Option Nat
+  bodyBlk   : Option Nat
+  deriving Repr, DecidableEq
+
+/-- Legacy independent lookup across the 6 parallel arrays (susceptible to partial reads). -/
+def ParallelFnTables.lookup (t : ParallelFnTables) (h : FnHandle) : ParallelFnLookup :=
+  { sig       := t.fn_sigs[h]?
+  , params    := t.fn_params[h]?
+  , span      := t.fn_spans[h]?
+  , hdrAux    := t.fn_hdr_aux[h]?
+  , whereSpan := t.fn_where_spans[h]?
+  , bodyBlk   := t.fn_body_blks[h]? }
+
+/-- Detects partial/desynchronized parallel lookups (some fields `some`, others `none`). -/
+def ParallelFnLookup.isDesynced (r : ParallelFnLookup) : Bool :=
+  let flags :=
+    [ r.sig.isSome, r.params.isSome, r.span.isSome
+    , r.hdrAux.isSome, r.whereSpan.isSome, r.bodyBlk.isSome ]
+  flags.any id && flags.any (fun b => !b)
+
+/-- Collapse 6 parallel lists into `List CanonicalFnHeader` by synchronized recursion. -/
+def collapseParallelFnTablesAux :
+    List Nat → List Nat → List Nat → List Nat → List Nat → List Nat → List CanonicalFnHeader
+  | s :: ss, p :: ps, sp :: sps, a :: as, w :: ws, b :: bs =>
+      ⟨s, p, sp, a, w, b⟩ :: collapseParallelFnTablesAux ss ps sps as ws bs
+  | _, _, _, _, _, _ => []
+
+/-- Collapse a `ParallelFnTables` bundle into a unified `List CanonicalFnHeader`. -/
+def collapseParallelFnTables (t : ParallelFnTables) : List CanonicalFnHeader :=
+  collapseParallelFnTablesAux
+    t.fn_sigs t.fn_params t.fn_spans t.fn_hdr_aux t.fn_where_spans t.fn_body_blks
+
+/-- Split a unified `List CanonicalFnHeader` back into the 6 parallel arrays. -/
+def splitCanonicalFnHeaders (hdrs : List CanonicalFnHeader) : ParallelFnTables :=
+  { fn_sigs        := hdrs.map CanonicalFnHeader.sig
+  , fn_params      := hdrs.map CanonicalFnHeader.params
+  , fn_spans       := hdrs.map CanonicalFnHeader.span
+  , fn_hdr_aux     := hdrs.map CanonicalFnHeader.hdrAux
+  , fn_where_spans := hdrs.map CanonicalFnHeader.whereSpan
+  , fn_body_blks   := hdrs.map CanonicalFnHeader.bodyBlk }
+
+/-- Atomic unified lookup by `FnHandle` on `List CanonicalFnHeader`. -/
+def lookupFnHeader (hdrs : List CanonicalFnHeader) (h : FnHandle) : Option CanonicalFnHeader :=
+  hdrs[h]?
+
+/-- Expand an atomic `Option CanonicalFnHeader` lookup into `ParallelFnLookup` for comparison. -/
+def expandFnLookup : Option CanonicalFnHeader → ParallelFnLookup
+  | some hdr =>
+      { sig       := some hdr.sig
+      , params    := some hdr.params
+      , span      := some hdr.span
+      , hdrAux    := some hdr.hdrAux
+      , whereSpan := some hdr.whereSpan
+      , bodyBlk   := some hdr.bodyBlk }
+  | none =>
+      { sig       := none
+      , params    := none
+      , span      := none
+      , hdrAux    := none
+      , whereSpan := none
+      , bodyBlk   := none }
+
+private theorem split_collapseAux_eq
+    (ss ps sps as ws bs : List Nat)
+    (hp : ps.length = ss.length)
+    (hsp : sps.length = ss.length)
+    (ha : as.length = ss.length)
+    (hw : ws.length = ss.length)
+    (hb : bs.length = ss.length) :
+    splitCanonicalFnHeaders (collapseParallelFnTablesAux ss ps sps as ws bs) =
+      { fn_sigs := ss, fn_params := ps, fn_spans := sps
+      , fn_hdr_aux := as, fn_where_spans := ws, fn_body_blks := bs } := by
+  induction ss generalizing ps sps as ws bs with
+  | nil =>
+      cases ps with
+      | nil =>
+          cases sps with
+          | nil =>
+              cases as with
+              | nil =>
+                  cases ws with
+                  | nil =>
+                      cases bs with
+                      | nil => rfl
+                      | cons _ _ => simp at hb
+                  | cons _ _ => simp at hw
+              | cons _ _ => simp at ha
+          | cons _ _ => simp at hsp
+      | cons _ _ => simp at hp
+  | cons s ss ih =>
+      cases ps with
+      | nil => simp at hp
+      | cons p ps =>
+          cases sps with
+          | nil => simp at hsp
+          | cons sp sps =>
+              cases as with
+              | nil => simp at ha
+              | cons a as =>
+                  cases ws with
+                  | nil => simp at hw
+                  | cons w ws =>
+                      cases bs with
+                      | nil => simp at hb
+                      | cons b bs =>
+                          simp only [List.length_cons, Nat.succ.injEq] at hp hsp ha hw hb
+                          have hih := ih ps sps as ws bs hp hsp ha hw hb
+                          have h1 := congrArg ParallelFnTables.fn_sigs hih
+                          have h2 := congrArg ParallelFnTables.fn_params hih
+                          have h3 := congrArg ParallelFnTables.fn_spans hih
+                          have h4 := congrArg ParallelFnTables.fn_hdr_aux hih
+                          have h5 := congrArg ParallelFnTables.fn_where_spans hih
+                          have h6 := congrArg ParallelFnTables.fn_body_blks hih
+                          simp only [splitCanonicalFnHeaders] at h1 h2 h3 h4 h5 h6 ⊢
+                          simp only [collapseParallelFnTablesAux, List.map_cons, h1, h2, h3, h4, h5, h6]
+
+/-- **6-Array Collapse Round-Trip Soundness**: Every aligned `ParallelFnTables` embeds faithfully
+into `List CanonicalFnHeader` with exact round-trip preservation of all 6 arrays. -/
+theorem split_collapseParallelFnTables (t : ParallelFnTables) (h : t.Aligned) :
+    splitCanonicalFnHeaders (collapseParallelFnTables t) = t := by
+  rcases h with ⟨hp, hsp, ha, hw, hb⟩
+  cases t
+  exact split_collapseAux_eq _ _ _ _ _ _ hp hsp ha hw hb
+
+/-- **Inverse Round-Trip Soundness**: Splitting any `List CanonicalFnHeader` and re-collapsing
+recovers the exact original header list. -/
+theorem collapse_splitCanonicalFnHeaders (hdrs : List CanonicalFnHeader) :
+    collapseParallelFnTables (splitCanonicalFnHeaders hdrs) = hdrs := by
+  induction hdrs with
+  | nil => rfl
+  | cons hdr rest ih =>
+      simp only [collapseParallelFnTables, splitCanonicalFnHeaders, List.map_cons,
+        collapseParallelFnTablesAux] at ih ⊢
+      exact congrArg (hdr :: ·) ih
+
+/-- **Atomic Lookup Non-Desynchronization**: Looking up any `FnHandle` in `List CanonicalFnHeader`
+can never suffer partial-array index desynchronization (all 6 fields are `some` together or `none`
+together). -/
+theorem lookupFnHeader_atomic_no_desync (hdrs : List CanonicalFnHeader) (h : FnHandle) :
+    (expandFnLookup (lookupFnHeader hdrs h)).isDesynced = false := by
+  cases lookupFnHeader hdrs h <;> rfl
+
+/-- **Lookup Equivalence on Aligned Tables**: On any aligned `ParallelFnTables`, unified
+`CanonicalFnHeader` lookup resolves identically to independent 6-array lookup for every `FnHandle`. -/
+theorem lookupFnHeader_eq_parallel_aligned (t : ParallelFnTables) (hAlign : t.Aligned)
+    (h : FnHandle) :
+    expandFnLookup (lookupFnHeader (collapseParallelFnTables t) h) = t.lookup h := by
+  have hSplit := split_collapseParallelFnTables t hAlign
+  have h1 := congrArg (fun x => x.fn_sigs[h]?) hSplit
+  have h2 := congrArg (fun x => x.fn_params[h]?) hSplit
+  have h3 := congrArg (fun x => x.fn_spans[h]?) hSplit
+  have h4 := congrArg (fun x => x.fn_hdr_aux[h]?) hSplit
+  have h5 := congrArg (fun x => x.fn_where_spans[h]?) hSplit
+  have h6 := congrArg (fun x => x.fn_body_blks[h]?) hSplit
+  simp only [splitCanonicalFnHeaders, List.getElem?_map] at h1 h2 h3 h4 h5 h6
+  unfold lookupFnHeader ParallelFnTables.lookup
+  rw [← h1, ← h2, ← h3, ← h4, ← h5, ← h6]
+  cases (collapseParallelFnTables t)[h]? <;> rfl
+
+/-- **Negative Witness (Misaligned Parallel Arrays vs. `CanonicalFnHeader`)**: When `fn_sigs` has
+2 entries while `fn_body_blks` only has 1 entry, independent parallel lookup at `FnHandle = 1`
+produces a partial/desynced read (`isDesynced = true`), whereas collapsing to `List CanonicalFnHeader`
+fails closed atomically (`none`, `isDesynced = false`). -/
+theorem parallel_fn_tables_misaligned_desync_witness :
+    let bad : ParallelFnTables :=
+      { fn_sigs        := [10, 20]
+      , fn_params      := [100, 200]
+      , fn_spans       := [1, 2]
+      , fn_hdr_aux     := [7, 8]
+      , fn_where_spans := [11, 22]
+      , fn_body_blks   := [50] }
+    let unified := collapseParallelFnTables bad
+    bad.isAligned = false ∧
+    (bad.lookup 1).isDesynced = true ∧
+    lookupFnHeader unified 1 = none ∧
+    (expandFnLookup (lookupFnHeader unified 1)).isDesynced = false := by
+  decide
+
+/-! ### 10.2 Canonical Terminator Dead-Code Pruning Soundness -/
+
+/-- Statement node tagged with an identifier and its `isTerminator` classification. -/
+structure CfgTaggedStmt where
+  id           : Nat
+  isTerminator : Bool
+  deriving Repr, DecidableEq
+
+/-- Truncate a basic block's statement list strictly after the first terminator statement. -/
+def pruneAfterTerminator : List CfgTaggedStmt → List CfgTaggedStmt
+  | [] => []
+  | s :: rest =>
+      if s.isTerminator then [s]
+      else s :: pruneAfterTerminator rest
+
+/-- Execute a statement list with step function `step`, stopping immediately after the first
+terminator statement (unreachable trailing statements are never executed). -/
+def execStmtsStopAtTerm {σ : Type} (step : σ → CfgTaggedStmt → σ) (st : σ) :
+    List CfgTaggedStmt → σ
+  | [] => st
+  | s :: rest =>
+      let st' := step st s
+      if s.isTerminator then st'
+      else execStmtsStopAtTerm step st' rest
+
+/-- **Terminator Dead-Code Pruning Semantics Preservation**: For any state type `σ`, step
+function `step`, initial state `st`, and statement list `stmts`, pruning statements strictly
+after the first terminator yields the exact same runtime state. -/
+theorem execStmtsStopAtTerm_pruneAfterTerminator {σ : Type}
+    (step : σ → CfgTaggedStmt → σ) (st : σ) (stmts : List CfgTaggedStmt) :
+    execStmtsStopAtTerm step st (pruneAfterTerminator stmts) =
+      execStmtsStopAtTerm step st stmts := by
+  induction stmts generalizing st with
+  | nil => rfl
+  | cons s rest ih =>
+      unfold pruneAfterTerminator execStmtsStopAtTerm
+      cases ht : s.isTerminator with
+      | true => simp [ht]
+      | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, ht]
+          exact ih (step st s)
+
+/-- **Terminator Dead-Code Pruning Idempotence**: Applying `pruneAfterTerminator` twice produces
+the exact same statement list as applying it once. -/
+theorem pruneAfterTerminator_idempotent (stmts : List CfgTaggedStmt) :
+    pruneAfterTerminator (pruneAfterTerminator stmts) = pruneAfterTerminator stmts := by
+  induction stmts with
+  | nil => rfl
+  | cons s rest ih =>
+      unfold pruneAfterTerminator
+      cases ht : s.isTerminator with
+      | true => simp [pruneAfterTerminator, ht]
+      | false => simp [pruneAfterTerminator, ht, ih]
+
+/-- **No Reachable Statement After First Terminator**: In `pruneAfterTerminator stmts`, if the
+element at index `i` is a terminator, it must be the very last element of the pruned list. -/
+theorem pruneAfterTerminator_term_is_last (stmts : List CfgTaggedStmt)
+    (i : Nat) (hi : i < (pruneAfterTerminator stmts).length)
+    (ht : (pruneAfterTerminator stmts)[i].isTerminator = true) :
+    i + 1 = (pruneAfterTerminator stmts).length := by
+  induction stmts generalizing i with
+  | nil => simp [pruneAfterTerminator] at hi
+  | cons s rest ih =>
+      unfold pruneAfterTerminator at hi ht ⊢
+      cases hs : s.isTerminator with
+      | true =>
+          simp only [hs, ↓reduceIte, List.length_singleton] at hi ⊢
+          omega
+      | false =>
+          simp only [hs, Bool.false_eq_true, ↓reduceIte, List.length_cons] at hi ht ⊢
+          cases i with
+          | zero =>
+              simp only [List.getElem_cons_zero] at ht
+              rw [hs] at ht
+              cases ht
+          | succ k =>
+              simp only [List.getElem_cons_succ] at ht
+              have hk : k < (pruneAfterTerminator rest).length := Nat.lt_of_succ_lt_succ hi
+              have hrec := ih k hk ht
+              omega
+
+/-- **Kernel-Checked Terminator Pruning Witness**: Demonstrates that a block with two statements
+trailing after the first terminator is pruned cleanly, is idempotent, and preserves the exact
+trace produced by `execStmtsStopAtTerm`. -/
+theorem pruneAfterTerminator_sound_witness :
+    let stmts : List CfgTaggedStmt :=
+      [ ⟨1, false⟩, ⟨2, true⟩, ⟨3, false⟩, ⟨4, true⟩ ]
+    let pruned := pruneAfterTerminator stmts
+    let traceStep : List Nat → CfgTaggedStmt → List Nat := fun acc s => acc ++ [s.id]
+    pruned = [⟨1, false⟩, ⟨2, true⟩] ∧
+    pruneAfterTerminator pruned = pruned ∧
+    execStmtsStopAtTerm traceStep [] pruned = [1, 2] ∧
+    execStmtsStopAtTerm traceStep [] stmts = [1, 2] := by
+  decide
+
 end FermixFormal.CfgDataflow
