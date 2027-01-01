@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 import sys
@@ -119,10 +120,77 @@ class TestVerifyIrContractSync(unittest.TestCase):
             self.assertTrue(any("Stage-1 FC2_PRIM constants drifted" in e for e in errors))
             self.assertTrue(any("Stage-1 ABI_PRIM constants drifted" in e for e in errors))
             self.assertTrue(any("Stage-1 ABI_PRIM diverged from FC2_PRIM" in e for e in errors))
-            self.assertTrue(any("Stage-1 view struct Fc2TypeView fields drifted" in e for e in errors))
-            self.assertTrue(any("Stage-1 view struct AbiDeclView fields drifted" in e for e in errors))
+            self.assertTrue(any("Stage-1 view struct Fc2TypeView" in e and "fields drifted" in e for e in errors))
+            self.assertTrue(any("Stage-1 view struct AbiDeclView" in e and "stage1-structural (unproved)" in e for e in errors))
             self.assertTrue(any("Stage-1 Fc2TypeView OOB sentinel drifted" in e for e in errors))
             self.assertTrue(any("Stage-1 AbiDeclView OOB sentinel drifted" in e for e in errors))
+
+    def test_tiered_schema_structure_and_fc2_fn_header_removed(self) -> None:
+        self.assertEqual(sync_gate.validate_snapshot_schema(_SNAPSHOT), [])
+        self.assertEqual(_SNAPSHOT["schema_version"], 4)
+        self.assertNotIn("views", _SNAPSHOT)
+        self.assertEqual(
+            set(_SNAPSHOT["lean_proved_views"].keys()),
+            {
+                "Fc2TypeView",
+                "Fc2FnView",
+                "Fc2ExprView",
+                "HirStmtView",
+                "HirBbSealView",
+                "HirEdgeView",
+            },
+        )
+        self.assertEqual(
+            set(_SNAPSHOT["stage1_structural_views"].keys()),
+            {
+                "AbiDeclView",
+                "AbiFnView",
+                "AbiParamView",
+                "Fc2FnParamView",
+                "Fc2LayoutView",
+                "HirSymView",
+                "AbiStructView",
+                "AbiEnumView",
+            },
+        )
+        for vname, meta in _SNAPSHOT["stage1_structural_views"].items():
+            self.assertIs(meta.get("lean_verified"), False, msg=f"{vname} must have lean_verified=false")
+        self.assertNotIn("Fc2FnHeaderView", _SNAPSHOT["lean_proved_views"])
+        self.assertNotIn("Fc2FnHeaderView", _SNAPSHOT["stage1_structural_views"])
+        self.assertNotIn("Fc2FnHeaderView", _SNAPSHOT["oob_sentinels"])
+        self.assertEqual(len(_SNAPSHOT["oob_sentinels"]), 14)
+
+    def test_rejects_unproved_view_in_lean_proved_views(self) -> None:
+        bad = copy.deepcopy(_SNAPSHOT)
+        bad["lean_proved_views"]["AbiDeclView"] = bad["stage1_structural_views"].pop("AbiDeclView")["fields"]
+        errors = sync_gate.check_lean_against_snapshot(REPO_ROOT, bad)
+        self.assertTrue(any("without Lean 4 checks" in e and "AbiDeclView" in e for e in errors))
+
+    def test_rejects_stage1_view_claiming_lean_verified_true(self) -> None:
+        bad = copy.deepcopy(_SNAPSHOT)
+        bad["stage1_structural_views"]["AbiDeclView"]["lean_verified"] = True
+        errors = sync_gate.check_lean_against_snapshot(REPO_ROOT, bad)
+        self.assertTrue(any("must explicitly set 'lean_verified': false" in e for e in errors))
+
+    def test_rejects_legacy_flat_views_key(self) -> None:
+        bad = copy.deepcopy(_SNAPSHOT)
+        bad["views"] = {"Fc2TypeView": ["valid"]}
+        errors = sync_gate.validate_snapshot_schema(bad)
+        self.assertTrue(any("legacy flat 'views' map is forbidden" in e for e in errors))
+
+    def test_rejects_oob_sentinel_mismatch_and_tier_overlap(self) -> None:
+        bad_oob = copy.deepcopy(_SNAPSHOT)
+        bad_oob["oob_sentinels"]["Fc2FnHeaderView"] = {"valid": False}
+        errors_oob = sync_gate.validate_snapshot_schema(bad_oob)
+        self.assertTrue(any("not in tiered schema" in e and "Fc2FnHeaderView" in e for e in errors_oob))
+
+        bad_overlap = copy.deepcopy(_SNAPSHOT)
+        bad_overlap["stage1_structural_views"]["Fc2TypeView"] = {
+            "lean_verified": False,
+            "fields": bad_overlap["lean_proved_views"]["Fc2TypeView"],
+        }
+        errors_overlap = sync_gate.validate_snapshot_schema(bad_overlap)
+        self.assertTrue(any("both lean_proved_views and stage1_structural_views" in e for e in errors_overlap))
 
 
 if __name__ == "__main__":

@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Mechanical anti-drift gate between Fermix Stage-1 IR and fermix-formal Lean 4 proofs.
 
-Validates two boundaries:
-1. Optional Stage-1 source <-> snapshot sync (`--fermix-root <dir>`): parses live
+Validates three boundaries:
+1. Tiered snapshot schema integrity (always runs): rejects legacy flat `"views"` maps,
+   requires `lean_proved_views` to exactly match the views verified by Lean 4 checks,
+   requires every `stage1_structural_views` entry to explicitly declare
+   `"lean_verified": false`, forbids tier overlap, and requires `oob_sentinels` to align
+   1:1 with the union of Tier 1 and Tier 2 views.
+2. Optional Stage-1 source <-> snapshot sync (`--fermix-root <dir>`): parses live
    `bootstrap/stage1/src/fcore_v2.fmx`, `bootstrap/stage1/src/hir_cfg.fmx`, and
    `bootstrap/stage1/src/abi_ir.fmx` and verifies every tracked constant table
    (`FC2_PRIM_*`, `ABI_PRIM_*`, `HIR_STMT_*`, `CFG_TERM_*`, `CFG_EDGE_*`), read-only
-   view struct (`Fc2*View`, `Hir*View`, `Abi*View`), and fail-closed OOB sentinel
-   literal matches `scripts/ir_contract_snapshot.json` 1:1.
-2. Snapshot <-> Lean 4 formalization sync (always runs): parses `FermixFormal/*.lean`
-   and strictly requires every tracked tag classifier, view struct, and OOB sentinel
-   to exist and match the snapshot 1:1 (rejecting tag swaps, phantom/missing variants,
-   field drift, sentinel drift, or silently deleted definitions).
+   view struct across both tiers (`Fc2*View`, `Hir*View`, `Abi*View`), and fail-closed
+   OOB sentinel literal matches `scripts/ir_contract_snapshot.json` 1:1.
+3. Snapshot <-> Lean 4 formalization sync (always runs): parses `FermixFormal/*.lean`
+   and strictly requires every tracked tag classifier, Tier 1 (`lean_proved_views`)
+   view struct, and OOB sentinel to exist and match the snapshot 1:1 (rejecting tag
+   swaps, phantom/missing variants, field drift, sentinel drift, or silently deleted
+   definitions).
 """
 
 from __future__ import annotations
@@ -223,15 +229,98 @@ def extract_lean_tag_classifier_map(
     return out
 
 
+def validate_snapshot_schema(snapshot: dict) -> list[str]:
+    """Fail-closed validation of the 2-tier snapshot schema."""
+    errors: list[str] = []
+    if "views" in snapshot:
+        errors.append(
+            "legacy flat 'views' map is forbidden; use 'lean_proved_views' and 'stage1_structural_views'"
+        )
+
+    lean_views = snapshot.get("lean_proved_views")
+    if not isinstance(lean_views, dict):
+        errors.append("snapshot missing required dict 'lean_proved_views'")
+        lean_views = {}
+
+    stage1_views = snapshot.get("stage1_structural_views")
+    if not isinstance(stage1_views, dict):
+        errors.append("snapshot missing required dict 'stage1_structural_views'")
+        stage1_views = {}
+
+    expected_lean_set = set(_FC2_LEAN_OOB_DEFS.keys()) | set(_HIR_LEAN_OOB_DEFS.keys())
+    actual_lean_set = set(lean_views.keys())
+    unproved_in_tier1 = sorted(actual_lean_set - expected_lean_set)
+    if unproved_in_tier1:
+        errors.append(
+            f"lean_proved_views contains view(s) without Lean 4 checks: {unproved_in_tier1}"
+        )
+    missing_from_tier1 = sorted(expected_lean_set - actual_lean_set)
+    if missing_from_tier1:
+        errors.append(
+            f"lean_proved_views missing required Lean-checked view(s): {missing_from_tier1}"
+        )
+
+    for vname, fields in lean_views.items():
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields) or not fields:
+            errors.append(f"lean_proved_views.{vname} must be a non-empty list of field names")
+
+    overlap = sorted(actual_lean_set & set(stage1_views.keys()))
+    if overlap:
+        errors.append(f"view(s) listed in both lean_proved_views and stage1_structural_views: {overlap}")
+
+    for vname, meta in stage1_views.items():
+        if not isinstance(meta, dict):
+            errors.append(
+                f"stage1_structural_views.{vname} must be an object with 'lean_verified': false and 'fields'"
+            )
+            continue
+        if meta.get("lean_verified") is not False:
+            errors.append(
+                f"stage1_structural_views.{vname} must explicitly set 'lean_verified': false (got {meta.get('lean_verified')!r})"
+            )
+        fields = meta.get("fields")
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields) or not fields:
+            errors.append(
+                f"stage1_structural_views.{vname}.fields must be a non-empty list of field names"
+            )
+
+    all_views = actual_lean_set | set(stage1_views.keys())
+    oob_sentinels = snapshot.get("oob_sentinels")
+    if not isinstance(oob_sentinels, dict):
+        errors.append("snapshot missing required dict 'oob_sentinels'")
+    else:
+        oob_keys = set(oob_sentinels.keys())
+        extra_oob = sorted(oob_keys - all_views)
+        missing_oob = sorted(all_views - oob_keys)
+        if extra_oob:
+            errors.append(f"oob_sentinels contains view(s) not in tiered schema: {extra_oob}")
+        if missing_oob:
+            errors.append(f"oob_sentinels missing sentinel(s) for tiered view(s): {missing_oob}")
+
+    return errors
+
+
+def _iter_all_tiered_views(snapshot: dict) -> list[tuple[str, list[str], str]]:
+    """Yield `(view_name, fields, tier_label)` across Tier 1 and Tier 2."""
+    out: list[tuple[str, list[str], str]] = []
+    for vname, fields in snapshot.get("lean_proved_views", {}).items():
+        if isinstance(fields, list):
+            out.append((vname, fields, "lean-proved"))
+    for vname, meta in snapshot.get("stage1_structural_views", {}).items():
+        if isinstance(meta, dict) and isinstance(meta.get("fields"), list):
+            out.append((vname, meta["fields"], "stage1-structural (unproved)"))
+    return out
+
+
 def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str]:
     """Verify Stage-1 `.fmx` files match `ir_contract_snapshot.json` 1:1."""
-    errors: list[str] = []
+    errors = validate_snapshot_schema(snapshot)
     fc2_path = fermix_root / snapshot["source_files"]["fcore_v2"]
     hir_path = fermix_root / snapshot["source_files"]["hir_cfg"]
     abi_path = fermix_root / snapshot["source_files"]["abi_ir"]
     for p in (fc2_path, hir_path, abi_path):
         if not p.is_file():
-            return [f"missing Stage-1 source: {p}"]
+            return errors + [f"missing Stage-1 source: {p}"]
 
     fc2_text = fc2_path.read_text(encoding="utf-8")
     hir_text = hir_path.read_text(encoding="utf-8")
@@ -262,13 +351,13 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
     stage1_structs.update(extract_fmx_struct_fields(fc2_text))
     stage1_structs.update(extract_fmx_struct_fields(hir_text))
     stage1_structs.update(extract_fmx_struct_fields(abi_text))
-    for vname, expected_fields in snapshot["views"].items():
+    for vname, expected_fields, tier in _iter_all_tiered_views(snapshot):
         actual_fields = stage1_structs.get(vname)
         if actual_fields is None:
-            errors.append(f"Stage-1 missing view struct {vname}")
+            errors.append(f"Stage-1 missing view struct {vname} [{tier}]")
         elif actual_fields != expected_fields:
             errors.append(
-                f"Stage-1 view struct {vname} fields drifted from snapshot: "
+                f"Stage-1 view struct {vname} [{tier}] fields drifted from snapshot: "
                 f"stage1={actual_fields} != snapshot={expected_fields}"
             )
 
@@ -292,8 +381,11 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
 
 
 def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
-    """Verify Lean 4 formalization files strictly contain and match `ir_contract_snapshot.json` 1:1."""
-    errors: list[str] = []
+    """Verify Lean 4 formalization files strictly contain and match `lean_proved_views` 1:1."""
+    errors = validate_snapshot_schema(snapshot)
+    lean_views = snapshot.get("lean_proved_views", {})
+    if not isinstance(lean_views, dict):
+        return errors
     expected_prim = snapshot["constants"]["FC2_PRIM"]
     expected_oob_map = snapshot.get("oob_sentinels", {})
 
@@ -322,7 +414,9 @@ def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
         cil_text = cil_path.read_text(encoding="utf-8")
         cil_structs = extract_lean_struct_fields(cil_text)
         for vname, oob_def in _FC2_LEAN_OOB_DEFS.items():
-            expected_fields = snapshot["views"][vname]
+            if vname not in lean_views:
+                continue
+            expected_fields = lean_views[vname]
             if vname not in cil_structs:
                 errors.append(f"CoreIrLowering.lean missing required view structure {vname}")
             elif cil_structs[vname] != expected_fields:
@@ -350,7 +444,9 @@ def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
         vl_text = vl_path.read_text(encoding="utf-8")
         vl_structs = extract_lean_struct_fields(vl_text)
         for vname, proj_def in _HIR_LEAN_OOB_DEFS.items():
-            expected_fields = snapshot["views"][vname]
+            if vname not in lean_views:
+                continue
+            expected_fields = lean_views[vname]
             if vname not in vl_structs:
                 errors.append(f"VerifiedLowering.lean missing required view structure {vname}")
             elif vl_structs[vname] != expected_fields:
@@ -416,13 +512,20 @@ def main(argv: list[str] | None = None) -> int:
     errors.extend(check_lean_against_snapshot(args.formal_root, snapshot))
 
     if errors:
+        # Deduplicate schema errors when both Stage-1 and Lean checks run.
+        deduped = list(dict.fromkeys(errors))
         print("verify_ir_contract_sync: FAILED", file=sys.stderr)
-        for err in errors:
+        for err in deduped:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
+    tier1_n = len(snapshot["lean_proved_views"])
+    tier2_n = len(snapshot["stage1_structural_views"])
     mode = "cross-repo+lean" if args.fermix_root is not None else "snapshot+lean"
-    print(f"verify_ir_contract_sync: OK ({mode})")
+    print(
+        f"verify_ir_contract_sync: OK ({mode}; "
+        f"{tier1_n} lean-proved, {tier2_n} stage1-structural [lean_verified=false])"
+    )
     return 0
 
 

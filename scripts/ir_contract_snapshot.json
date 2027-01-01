@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "fermix_repo": "fermix-lang/fermix",
   "source_files": {
     "fcore_v2": "bootstrap/stage1/src/fcore_v2.fmx",
@@ -73,7 +73,7 @@
       "CONTINUE": 7
     }
   },
-  "views": {
+  "lean_proved_views": {
     "Fc2TypeView": [
       "valid",
       "id",
@@ -126,35 +126,104 @@
       "a",
       "b",
       "c"
-    ],
-    "AbiDeclView": [
-      "valid",
-      "idx",
-      "kind",
-      "a",
-      "b",
-      "c"
-    ],
-    "AbiFnView": [
-      "valid",
-      "idx",
-      "flags",
-      "name_pos",
-      "first_param",
-      "param_count",
-      "has_ret",
-      "ret_tid",
-      "ret_ok_pos",
-      "ret_err_pos"
-    ],
-    "AbiParamView": [
-      "valid",
-      "idx",
-      "is_inout",
-      "name_pos",
-      "tid",
-      "mode"
     ]
+  },
+  "stage1_structural_views": {
+    "AbiDeclView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "idx",
+        "kind",
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    "AbiFnView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "idx",
+        "flags",
+        "name_pos",
+        "first_param",
+        "param_count",
+        "has_ret",
+        "ret_tid",
+        "ret_ok_pos",
+        "ret_err_pos"
+      ]
+    },
+    "AbiParamView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "idx",
+        "is_inout",
+        "name_pos",
+        "tid",
+        "mode"
+      ]
+    },
+    "Fc2FnParamView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "idx",
+        "ty",
+        "mode",
+        "name_pos",
+        "flags"
+      ]
+    },
+    "Fc2LayoutView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "id",
+        "size_b",
+        "align_b",
+        "stride_b",
+        "op"
+      ]
+    },
+    "HirSymView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "name_tok",
+        "ty_kind",
+        "ty_tok",
+        "flags",
+        "scope_depth",
+        "buf_len",
+        "buf_slot",
+        "decl_tok"
+      ]
+    },
+    "AbiStructView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "idx",
+        "flags",
+        "name_pos",
+        "first_field",
+        "field_count"
+      ]
+    },
+    "AbiEnumView": {
+      "lean_verified": false,
+      "fields": [
+        "valid",
+        "idx",
+        "flags",
+        "name_pos",
+        "first_variant",
+        "variant_count"
+      ]
+    }
   },
   "oob_sentinels": {
     "Fc2TypeView": {
@@ -237,6 +306,49 @@
       "name_pos": -1,
       "tid": -1,
       "mode": 0
+    },
+    "Fc2FnParamView": {
+      "valid": false,
+      "idx": -1,
+      "ty": -1,
+      "mode": -1,
+      "name_pos": -1,
+      "flags": 0
+    },
+    "Fc2LayoutView": {
+      "valid": false,
+      "id": -1,
+      "size_b": -1,
+      "align_b": -1,
+      "stride_b": -1,
+      "op": -1
+    },
+    "HirSymView": {
+      "valid": false,
+      "name_tok": -1,
+      "ty_kind": -1,
+      "ty_tok": -1,
+      "flags": 0,
+      "scope_depth": -1,
+      "buf_len": -1,
+      "buf_slot": -1,
+      "decl_tok": -1
+    },
+    "AbiStructView": {
+      "valid": false,
+      "idx": -1,
+      "flags": 0,
+      "name_pos": -1,
+      "first_field": -1,
+      "field_count": 0
+    },
+    "AbiEnumView": {
+      "valid": false,
+      "idx": -1,
+      "flags": 0,
+      "name_pos": -1,
+      "first_variant": -1,
+      "variant_count": 0
     }
   }
 }
