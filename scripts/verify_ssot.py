@@ -132,9 +132,44 @@ def module_name(path: Path) -> str:
     return "FermixFormal." + path.stem
 
 
+def strip_lean_comments(text: str) -> str:
+    """Remove Lean 4 line (`--`) and nested block (`/- ... -/`) comments."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    depth = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if depth == 0:
+            if ch == "/" and nxt == "-":
+                depth = 1
+                i += 2
+                continue
+            if ch == "-" and nxt == "-":
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            if ch == "/" and nxt == "-":
+                depth += 1
+                i += 2
+                continue
+            if ch == "-" and nxt == "/":
+                depth -= 1
+                i += 2
+                continue
+            if ch == "\n":
+                out.append("\n")
+            i += 1
+    return "".join(out)
+
+
 def imports_of(path: Path) -> set[str]:
     found: set[str] = set()
-    for line in read_text(path).splitlines():
+    for line in strip_lean_comments(read_text(path)).splitlines():
         match = IMPORT_RE.match(line)
         if match:
             found.add(match.group(1))
@@ -160,10 +195,10 @@ def reachable_modules() -> set[str]:
 
 
 def check_modules() -> None:
-    audit_env = read_text(ROOT / "AuditEnv.lean")
-    for req_imp in ("import FermixFormal", "import FermixFormalCore", "import Solution", "import SpecCheck"):
-        if req_imp not in audit_env:
-            fail(f"AuditEnv.lean missing `{req_imp}`")
+    audit_env_imports = imports_of(ROOT / "AuditEnv.lean")
+    for req_mod in ("FermixFormal", "FermixFormalCore", "Solution", "SpecCheck"):
+        if req_mod not in audit_env_imports:
+            fail(f"AuditEnv.lean missing `import {req_mod}`")
     spec = read_text(ROOT / "SpecCheck.lean")
     readme = read_text(ROOT / "README.md")
     readme_zh = read_text(ROOT / "README.zh-CN.md")
@@ -205,7 +240,8 @@ def check_ci_artifacts() -> None:
 
     wf_dir = ROOT / ".github" / "workflows"
     if wf_dir.is_dir():
-        for wf in sorted(wf_dir.glob("*.yml")):
+        workflows = sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")})
+        for wf in workflows:
             for lineno, line in enumerate(read_text(wf).splitlines(), start=1):
                 m = USES_RE.match(line)
                 if m and not SHA_PIN_RE.match(m.group(1)):
