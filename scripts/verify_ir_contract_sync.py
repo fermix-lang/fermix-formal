@@ -3,10 +3,11 @@
 
 Validates two boundaries:
 1. Optional Stage-1 source <-> snapshot sync (`--fermix-root <dir>`): parses live
-   `bootstrap/stage1/src/fcore_v2.fmx` and `bootstrap/stage1/src/hir_cfg.fmx` and
-   verifies every tracked constant table (`FC2_PRIM_*`, `HIR_STMT_*`, `CFG_TERM_*`,
-   `CFG_EDGE_*`), read-only view struct (`Fc2*View`, `Hir*View`), and fail-closed
-   OOB sentinel literal matches `scripts/ir_contract_snapshot.json` 1:1.
+   `bootstrap/stage1/src/fcore_v2.fmx`, `bootstrap/stage1/src/hir_cfg.fmx`, and
+   `bootstrap/stage1/src/abi_ir.fmx` and verifies every tracked constant table
+   (`FC2_PRIM_*`, `ABI_PRIM_*`, `HIR_STMT_*`, `CFG_TERM_*`, `CFG_EDGE_*`), read-only
+   view struct (`Fc2*View`, `Hir*View`, `Abi*View`), and fail-closed OOB sentinel
+   literal matches `scripts/ir_contract_snapshot.json` 1:1.
 2. Snapshot <-> Lean 4 formalization sync (always runs): parses `FermixFormal/*.lean`
    and strictly requires every tracked tag classifier, view struct, and OOB sentinel
    to exist and match the snapshot 1:1 (rejecting tag swaps, phantom/missing variants,
@@ -227,16 +228,18 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
     errors: list[str] = []
     fc2_path = fermix_root / snapshot["source_files"]["fcore_v2"]
     hir_path = fermix_root / snapshot["source_files"]["hir_cfg"]
-    if not fc2_path.is_file():
-        return [f"missing Stage-1 source: {fc2_path}"]
-    if not hir_path.is_file():
-        return [f"missing Stage-1 source: {hir_path}"]
+    abi_path = fermix_root / snapshot["source_files"]["abi_ir"]
+    for p in (fc2_path, hir_path, abi_path):
+        if not p.is_file():
+            return [f"missing Stage-1 source: {p}"]
 
     fc2_text = fc2_path.read_text(encoding="utf-8")
     hir_text = hir_path.read_text(encoding="utf-8")
+    abi_text = abi_path.read_text(encoding="utf-8")
 
     stage1_consts = {
         "FC2_PRIM": extract_fmx_constants(fc2_text, "FC2_PRIM"),
+        "ABI_PRIM": extract_fmx_constants(abi_text, "ABI_PRIM"),
         "HIR_STMT": extract_fmx_constants(hir_text, "HIR_STMT"),
         "CFG_TERM": extract_fmx_constants(hir_text, "CFG_TERM"),
         "CFG_EDGE": extract_fmx_constants(hir_text, "CFG_EDGE"),
@@ -249,9 +252,16 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
                 f"stage1={actual} != snapshot={expected}"
             )
 
+    if stage1_consts["ABI_PRIM"] != stage1_consts["FC2_PRIM"]:
+        errors.append(
+            "Stage-1 ABI_PRIM diverged from FC2_PRIM SSOT: "
+            f"abi={stage1_consts['ABI_PRIM']} != fc2={stage1_consts['FC2_PRIM']}"
+        )
+
     stage1_structs: dict[str, list[str]] = {}
     stage1_structs.update(extract_fmx_struct_fields(fc2_text))
     stage1_structs.update(extract_fmx_struct_fields(hir_text))
+    stage1_structs.update(extract_fmx_struct_fields(abi_text))
     for vname, expected_fields in snapshot["views"].items():
         actual_fields = stage1_structs.get(vname)
         if actual_fields is None:
@@ -263,7 +273,12 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
             )
 
     for vname, expected_oob in snapshot.get("oob_sentinels", {}).items():
-        src_text = fc2_text if vname.startswith("Fc2") else hir_text
+        if vname.startswith("Fc2"):
+            src_text = fc2_text
+        elif vname.startswith("Abi"):
+            src_text = abi_text
+        else:
+            src_text = hir_text
         actual_oob = extract_fmx_oob_sentinel(src_text, vname)
         if actual_oob is None:
             errors.append(f"Stage-1 missing OOB sentinel literal for {vname}")
@@ -282,7 +297,7 @@ def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
     expected_prim = snapshot["constants"]["FC2_PRIM"]
     expected_oob_map = snapshot.get("oob_sentinels", {})
 
-    # 1. AbiClassifier.lean: CanonicalPrimTag.toCode must exist and match FC2_PRIM 0..16 1:1
+    # 1. AbiClassifier.lean: CanonicalPrimTag.toCode must exist and match FC2_PRIM / ABI_PRIM 0..16 1:1
     abi_path = formal_root / "FermixFormal" / "AbiClassifier.lean"
     if not abi_path.is_file():
         errors.append("missing Lean module: FermixFormal/AbiClassifier.lean")
@@ -296,6 +311,8 @@ def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
                 f"AbiClassifier.lean CanonicalPrimTag.toCode drifted from FC2_PRIM: "
                 f"lean={actual_prim} != expected={expected_prim}"
             )
+        if "ABI_PRIM" in snapshot["constants"] and snapshot["constants"]["ABI_PRIM"] != expected_prim:
+            errors.append("snapshot ABI_PRIM diverged from snapshot FC2_PRIM")
 
     # 2. CoreIrLowering.lean: Fc2TypeView / Fc2FnView / Fc2ExprView fields + OOB sentinels
     cil_path = formal_root / "FermixFormal" / "CoreIrLowering.lean"

@@ -90,7 +90,7 @@ class TestVerifyIrContractSync(unittest.TestCase):
                 any("missing required OOB sentinel def invalidFnView" in e for e in errors)
             )
 
-    def test_detects_stage1_fmx_source_and_oob_drift(self) -> None:
+    def test_detects_stage1_fmx_source_abi_and_oob_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             froot = Path(tmpdir)
             src = froot / "bootstrap" / "stage1" / "src"
@@ -107,10 +107,22 @@ class TestVerifyIrContractSync(unittest.TestCase):
                 "const HIR_STMT_DECL: i64 = 1;\n",
                 encoding="utf-8",
             )
+            (src / "abi_ir.fmx").write_text(
+                "const ABI_PRIM_VOID: i64 = 99;\n"
+                "pub struct AbiDeclView { pub valid: bool, }\n"
+                "fn abi_decl_view() -> AbiDeclView {\n"
+                "    return AbiDeclView.{ valid: false, idx: 0 };\n"
+                "}\n",
+                encoding="utf-8",
+            )
             errors = sync_gate.check_stage1_against_snapshot(froot, _SNAPSHOT)
             self.assertTrue(any("Stage-1 FC2_PRIM constants drifted" in e for e in errors))
+            self.assertTrue(any("Stage-1 ABI_PRIM constants drifted" in e for e in errors))
+            self.assertTrue(any("Stage-1 ABI_PRIM diverged from FC2_PRIM" in e for e in errors))
             self.assertTrue(any("Stage-1 view struct Fc2TypeView fields drifted" in e for e in errors))
+            self.assertTrue(any("Stage-1 view struct AbiDeclView fields drifted" in e for e in errors))
             self.assertTrue(any("Stage-1 Fc2TypeView OOB sentinel drifted" in e for e in errors))
+            self.assertTrue(any("Stage-1 AbiDeclView OOB sentinel drifted" in e for e in errors))
 
 
 if __name__ == "__main__":
