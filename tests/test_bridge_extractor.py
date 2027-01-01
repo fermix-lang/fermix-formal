@@ -118,6 +118,57 @@ class ParsingTests(unittest.TestCase):
         self.assertIn("def cap_attenuate", block)
         self.assertIn("checkedAddU32", block)
 
+    def test_match_valid_single_variant_arms(self) -> None:
+        stmts = extractor.split_top_stmts(
+            "match x { A.One => { return 1; }, A.Two => { return 2; }, _ => {} } return 0;"
+        )
+        lean = extractor.translate_block_to_lean(stmts, indent=0)
+        self.assertEqual(
+            lean,
+            "match x with\n"
+            "| A.One =>\n"
+            "    1\n"
+            "| A.Two =>\n"
+            "    2\n"
+            "| _ =>\n"
+            "    0",
+        )
+
+    def test_match_rejects_or_pattern(self) -> None:
+        with self.assertRaises(ValueError):
+            extractor.translate_block_to_lean(
+                ["match x { A.One => { return 1; }, A.Two | A.Three => { return 2; } }"]
+            )
+
+    def test_match_rejects_nested_brace_in_arm_body(self) -> None:
+        with self.assertRaises(ValueError):
+            extractor.translate_block_to_lean(
+                ["match x { A.One => { if c { return 1; } return 2; } }"]
+            )
+
+    def test_match_rejects_unmatched_brace_and_trailing_garbage(self) -> None:
+        for stmt in (
+            "match x { A.One => { return 1; } trailing }",
+            "match x { A.One => { return 1; } } }",
+            "match x { A.One => { return 1; }",
+        ):
+            with self.subTest(stmt=stmt), self.assertRaises(ValueError):
+                extractor.translate_block_to_lean([stmt])
+
+    def test_match_rejects_empty_block(self) -> None:
+        with self.assertRaises(ValueError):
+            extractor.translate_block_to_lean(["match x {}"])
+
+    def test_match_rejects_unsupported_patterns(self) -> None:
+        for stmt in (
+            "match x { 1 => { return 1; } }",
+            "match x { Some(x) => { return x; } }",
+            "match x { => { return 1; } }",
+            "match x { A.One if c => { return 1; } }",
+        ):
+            with self.subTest(stmt=stmt), self.assertRaises(ValueError):
+                extractor.translate_block_to_lean([stmt])
+
 
 class CliTests(unittest.TestCase):
     def _run_main(self, argv: list[str]) -> tuple[int, str, str]:
