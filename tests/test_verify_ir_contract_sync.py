@@ -157,18 +157,12 @@ class TestVerifyIrContractSync(unittest.TestCase):
                 "AbiParamView",
                 "AbiStructView",
                 "AbiEnumView",
-            },
-        )
-        self.assertEqual(
-            set(_SNAPSHOT["stage1_structural_views"].keys()),
-            {
                 "Fc2FnParamView",
                 "Fc2LayoutView",
                 "HirSymView",
             },
         )
-        for vname, meta in _SNAPSHOT["stage1_structural_views"].items():
-            self.assertIs(meta.get("lean_verified"), False, msg=f"{vname} must have lean_verified=false")
+        self.assertEqual(_SNAPSHOT["stage1_structural_views"], {})
         self.assertNotIn("Fc2FnHeaderView", _SNAPSHOT["lean_proved_views"])
         self.assertNotIn("Fc2FnHeaderView", _SNAPSHOT["stage1_structural_views"])
         self.assertNotIn("Fc2FnHeaderView", _SNAPSHOT["oob_sentinels"])
@@ -176,13 +170,20 @@ class TestVerifyIrContractSync(unittest.TestCase):
 
     def test_rejects_unproved_view_in_lean_proved_views(self) -> None:
         bad = copy.deepcopy(_SNAPSHOT)
-        bad["lean_proved_views"]["Fc2FnParamView"] = bad["stage1_structural_views"].pop("Fc2FnParamView")["fields"]
+        bad["lean_proved_views"]["SyntheticUnprovedView"] = ["valid", "id"]
+        bad["oob_sentinels"]["SyntheticUnprovedView"] = {"valid": False, "id": -1}
         errors = sync_gate.check_lean_against_snapshot(REPO_ROOT, bad)
-        self.assertTrue(any("without Lean 4 checks" in e and "Fc2FnParamView" in e for e in errors))
+        self.assertTrue(
+            any("without Lean 4 checks" in e and "SyntheticUnprovedView" in e for e in errors)
+        )
 
     def test_rejects_stage1_view_claiming_lean_verified_true(self) -> None:
         bad = copy.deepcopy(_SNAPSHOT)
-        bad["stage1_structural_views"]["HirSymView"]["lean_verified"] = True
+        bad["stage1_structural_views"]["SyntheticStage1View"] = {
+            "lean_verified": True,
+            "fields": ["valid", "id"],
+        }
+        bad["oob_sentinels"]["SyntheticStage1View"] = {"valid": False, "id": -1}
         errors = sync_gate.check_lean_against_snapshot(REPO_ROOT, bad)
         self.assertTrue(any("must explicitly set 'lean_verified': false" in e for e in errors))
 
