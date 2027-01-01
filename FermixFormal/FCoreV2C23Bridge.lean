@@ -658,4 +658,57 @@ theorem shift_oob_c23_ub_witness :
     evalC23ShiftMasked .ashr int64MinWord negOneWord = .ok negOneWord := by
   decide
 
+/-- Exact bijection mapping `FCoreV2Lowering.CheckedIntOp` to `C23IntUbOp`. -/
+def toC23IntUbOp : CheckedIntOp → C23IntUbOp
+  | .sdiv => .sdiv
+  | .srem => .srem
+  | .udiv => .udiv
+  | .urem => .urem
+  | .shl => .shl
+  | .lshr => .lshr
+  | .ashr => .ashr
+
+theorem checkedIntOpGuard_eq_c23 (op : CheckedIntOp) (l r : Word) :
+    checkedIntOpGuard op l r = c23IntUbOpGuard (toC23IntUbOp op) l r := by
+  cases op <;> rfl
+
+theorem evalCheckedIntBv64_eq_c23 (op : CheckedIntOp) (l r : Word) :
+    evalCheckedIntBv64 op l r = evalIntUbBv64 (toC23IntUbOp op) l r := by
+  cases op <;> rfl
+
+/-- **Checked Lowering ↔ C23 Integer UB-Freedom Bridge**:
+Executing `lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)` traps cleanly (`none`) iff
+`evalC23IntUb (toC23IntUbOp op) vl vr = .ub`, and otherwise succeeds with the exact `BitVec 64`
+word certified by `evalC23IntUb (toC23IntUbOp op) vl vr = .ok v`. -/
+theorem lowerCheckedAssign_refines_c23_int_ub (proven : Nat → Bool) (st : V2State)
+    (stk : List Word) (dst : Nat) (op : CheckedIntOp) (lhs rhs : Expr) :
+    let vl := evalExpr st.env lhs
+    let vr := evalExpr st.env rhs
+    (evalCheckedTargetProg proven (liftState st stk)
+      (lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)) = none ↔
+      evalC23IntUb (toC23IntUbOp op) vl vr = .ub) ∧
+    (∀ v : Word,
+      evalC23IntUb (toC23IntUbOp op) vl vr = .ok v →
+      evalCheckedTargetProg proven (liftState st stk)
+        (lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)) =
+        some (liftState { st with env := updEnv st.env dst v } stk)) := by
+  intro vl vr
+  have hL := lowerCheckedAssign_trap_iff_guard_fails proven st stk dst op lhs rhs
+  have hG := checkedIntOpGuard_eq_c23 op vl vr
+  have hV := evalCheckedIntBv64_eq_c23 op vl vr
+  constructor
+  · rw [hL.1, hG]
+    unfold evalC23IntUb
+    cases hg : c23IntUbOpGuard (toC23IntUbOp op) vl vr <;> simp
+  · intro v hv
+    unfold evalC23IntUb at hv
+    cases hg : c23IntUbOpGuard (toC23IntUbOp op) vl vr with
+    | false => simp [hg] at hv
+    | true =>
+      simp only [hg, ↓reduceIte, C23Outcome.ok.injEq] at hv
+      have hguard : checkedIntOpGuard op vl vr = true := by rw [hG, hg]
+      have hres := hL.2 hguard
+      rw [hV, hv] at hres
+      exact hres
+
 end FermixFormal.FCoreV2C23Bridge
