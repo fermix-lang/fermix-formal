@@ -170,46 +170,36 @@
       "name_pos",
       "first_variant",
       "variant_count"
+    ],
+    "Fc2FnParamView": [
+      "valid",
+      "idx",
+      "ty",
+      "mode",
+      "name_pos",
+      "flags"
+    ],
+    "Fc2LayoutView": [
+      "valid",
+      "id",
+      "size_b",
+      "align_b",
+      "stride_b",
+      "op"
+    ],
+    "HirSymView": [
+      "valid",
+      "name_tok",
+      "ty_kind",
+      "ty_tok",
+      "flags",
+      "scope_depth",
+      "buf_len",
+      "buf_slot",
+      "decl_tok"
     ]
   },
-  "stage1_structural_views": {
-    "Fc2FnParamView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "idx",
-        "ty",
-        "mode",
-        "name_pos",
-        "flags"
-      ]
-    },
-    "Fc2LayoutView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "id",
-        "size_b",
-        "align_b",
-        "stride_b",
-        "op"
-      ]
-    },
-    "HirSymView": {
-      "lean_verified": false,
-      "fields": [
-        "valid",
-        "name_tok",
-        "ty_kind",
-        "ty_tok",
-        "flags",
-        "scope_depth",
-        "buf_len",
-        "buf_slot",
-        "decl_tok"
-      ]
-    }
-  },
+  "stage1_structural_views": {},
   "oob_sentinels": {
     "Fc2TypeView": {
       "valid": false,

@@ -2453,4 +2453,135 @@ theorem hirCfg_noninterference_and_wf_witness :
     projectHirStmtView a2 1 = projectHirStmtView sampleHirCfgArena 1 := by
   decide
 
+/-! ## Read-Only HIR Symbol View (`HirSymView`)
+
+1:1 Lean 4 model and bounds-checked projection theorems matching Stage-1 `hir_cfg.fmx`
+and `scripts/ir_contract_snapshot.json` field-for-field and sentinel-for-sentinel.
+Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
+-/
+
+/-- Entry in the HIR symbol table (`syms`), aligned 1:1 with `HirSymView`. -/
+structure HirSymEntry where
+  name_tok : Int
+  ty_kind : Int
+  ty_tok : Int
+  flags : Int
+  scope_depth : Int
+  buf_len : Int
+  buf_slot : Int
+  decl_tok : Int
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked read-only view matching Stage-1 `HirSymView` 1:1.
+Fail-closed sentinels on OOB: `valid = false`, `flags = 0`, all other integer fields `-1`. -/
+structure HirSymView where
+  valid : Bool
+  name_tok : Int
+  ty_kind : Int
+  ty_tok : Int
+  flags : Int
+  scope_depth : Int
+  buf_len : Int
+  buf_slot : Int
+  decl_tok : Int
+  deriving Repr, DecidableEq
+
+/-- Fail-closed sentinel `HirSymView` returned for out-of-bounds symbol handles. -/
+def hirSymViewOob : HirSymView :=
+  { valid := false
+    name_tok := -1
+    ty_kind := -1
+    ty_tok := -1
+    flags := 0
+    scope_depth := -1
+    buf_len := -1
+    buf_slot := -1
+    decl_tok := -1 }
+
+/-- Bounds-checked fail-closed projection for `HirSymView`. -/
+def projectHirSymView (syms : List HirSymEntry) (idx : Nat) : HirSymView :=
+  match syms[idx]? with
+  | some e =>
+      { valid := true
+        name_tok := e.name_tok
+        ty_kind := e.ty_kind
+        ty_tok := e.ty_tok
+        flags := e.flags
+        scope_depth := e.scope_depth
+        buf_len := e.buf_len
+        buf_slot := e.buf_slot
+        decl_tok := e.decl_tok }
+  | none =>
+      { valid := false
+        name_tok := -1
+        ty_kind := -1
+        ty_tok := -1
+        flags := 0
+        scope_depth := -1
+        buf_len := -1
+        buf_slot := -1
+        decl_tok := -1 }
+
+/-- Bounds-checked projection soundness for `HirSymView`. -/
+theorem hirSymView_valid_iff (syms : List HirSymEntry) (idx : Nat) :
+    (projectHirSymView syms idx).valid = true ↔ idx < syms.length := by
+  unfold projectHirSymView
+  cases h : syms[idx]? with
+  | some e =>
+      have hlt : idx < syms.length := (List.getElem?_eq_some_iff.mp h).1
+      exact ⟨fun _ => hlt, fun _ => rfl⟩
+  | none =>
+      have hge : ¬ idx < syms.length :=
+        Nat.not_lt_of_ge (List.getElem?_eq_none_iff.mp h)
+      exact ⟨fun hv => Bool.noConfusion hv, fun hlt => False.elim (hge hlt)⟩
+
+/-- In-bounds `projectHirSymView` matches every field of `syms[idx]`. -/
+theorem hirSymView_in_bounds_valid (syms : List HirSymEntry) (idx : Nat)
+    (h : idx < syms.length) :
+    let v := projectHirSymView syms idx
+    let e := syms[idx]
+    v.valid = true ∧
+    v.name_tok = e.name_tok ∧
+    v.ty_kind = e.ty_kind ∧
+    v.ty_tok = e.ty_tok ∧
+    v.flags = e.flags ∧
+    v.scope_depth = e.scope_depth ∧
+    v.buf_len = e.buf_len ∧
+    v.buf_slot = e.buf_slot ∧
+    v.decl_tok = e.decl_tok := by
+  unfold projectHirSymView
+  simp [List.getElem?_eq_getElem h]
+
+/-- Fail-closed OOB sentinel theorem for `HirSymView`. -/
+theorem hirSymView_oob_fail_closed (syms : List HirSymEntry) (idx : Nat)
+    (hOob : ¬ idx < syms.length) :
+    projectHirSymView syms idx = hirSymViewOob := by
+  unfold projectHirSymView hirSymViewOob
+  have hNone : syms[idx]? = none := List.getElem?_eq_none (Nat.le_of_not_lt hOob)
+  simp [hNone]
+
+/-- Witness: in-bounds and OOB `HirSymView` projections match Stage-1 contract 1:1. -/
+theorem witness_hir_sym_view :
+    let syms : List HirSymEntry :=
+      [{ name_tok := 10
+         ty_kind := 2
+         ty_tok := 11
+         flags := 1
+         scope_depth := 0
+         buf_len := -1
+         buf_slot := -1
+         decl_tok := 9 }]
+    projectHirSymView syms 0 =
+      { valid := true
+        name_tok := 10
+        ty_kind := 2
+        ty_tok := 11
+        flags := 1
+        scope_depth := 0
+        buf_len := -1
+        buf_slot := -1
+        decl_tok := 9 } ∧
+    projectHirSymView syms 1 = hirSymViewOob := by
+  decide
+
 end FermixFormal.VerifiedLowering

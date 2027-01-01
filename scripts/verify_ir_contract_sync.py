@@ -88,12 +88,15 @@ _FC2_LEAN_OOB_DEFS = {
     "Fc2TypeView": "invalidTypeView",
     "Fc2FnView": "invalidFnView",
     "Fc2ExprView": "invalidExprView",
+    "Fc2FnParamView": "fc2FnParamViewOob",
+    "Fc2LayoutView": "fc2LayoutViewOob",
 }
 
 _HIR_LEAN_OOB_DEFS = {
     "HirStmtView": "projectHirStmtView",
     "HirBbSealView": "projectHirBbSealView",
     "HirEdgeView": "projectHirEdgeView",
+    "HirSymView": "projectHirSymView",
 }
 
 _ABI_LEAN_OOB_DEFS = {

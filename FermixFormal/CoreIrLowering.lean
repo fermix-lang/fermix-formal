@@ -1286,5 +1286,159 @@ theorem layered_view_monotonic_append_witness :
     (projectExprView arena1 1).valid = true := by
   decide
 
+/-! ## 8. Read-Only Parameter & Layout IR Views (`Fc2FnParamView`, `Fc2LayoutView`)
+
+1:1 Lean 4 models and bounds-checked projection theorems matching Stage-1 `fcore_v2.fmx`
+and `scripts/ir_contract_snapshot.json` field-for-field and sentinel-for-sentinel.
+Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
+-/
+
+/-- Underlying function-parameter table entry (`fcore_v2.fmx`). -/
+structure Fc2FnParamEntry where
+  ty : Int
+  mode : Int
+  name_pos : Int
+  flags : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying layout table entry (`fcore_v2.fmx`). -/
+structure Fc2LayoutEntry where
+  size_b : Int
+  align_b : Int
+  stride_b : Int
+  op : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `Fc2FnParamEntry` (`fcore_v2.fmx` `Fc2FnParamView`). -/
+structure Fc2FnParamView where
+  valid : Bool
+  idx : Int
+  ty : Int
+  mode : Int
+  name_pos : Int
+  flags : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over an `Fc2LayoutEntry` (`fcore_v2.fmx` `Fc2LayoutView`). -/
+structure Fc2LayoutView where
+  valid : Bool
+  id : Int
+  size_b : Int
+  align_b : Int
+  stride_b : Int
+  op : Int
+  deriving Repr, DecidableEq
+
+/-- Fail-closed sentinel `Fc2FnParamView` returned for out-of-bounds parameter handles. -/
+def fc2FnParamViewOob : Fc2FnParamView :=
+  { valid := false
+    idx := -1
+    ty := -1
+    mode := -1
+    name_pos := -1
+    flags := 0 }
+
+/-- Fail-closed sentinel `Fc2LayoutView` returned for out-of-bounds layout handles. -/
+def fc2LayoutViewOob : Fc2LayoutView :=
+  { valid := false
+    id := -1
+    size_b := -1
+    align_b := -1
+    stride_b := -1
+    op := -1 }
+
+/-- Bounds-checked read-only projection into a function-parameter table (`fc2_fn_param_view`). -/
+def projectFc2FnParamView (params : List Fc2FnParamEntry) (idx : Nat) : Fc2FnParamView :=
+  if h : idx < params.length then
+    let e := params[idx]
+    { valid := true
+      idx := Int.ofNat idx
+      ty := e.ty
+      mode := e.mode
+      name_pos := e.name_pos
+      flags := e.flags }
+  else
+    fc2FnParamViewOob
+
+/-- Bounds-checked read-only projection into a layout table (`fc2_layout_view`). -/
+def projectFc2LayoutView (layouts : List Fc2LayoutEntry) (idx : Nat) : Fc2LayoutView :=
+  if h : idx < layouts.length then
+    let e := layouts[idx]
+    { valid := true
+      id := Int.ofNat idx
+      size_b := e.size_b
+      align_b := e.align_b
+      stride_b := e.stride_b
+      op := e.op }
+  else
+    fc2LayoutViewOob
+
+/-- `projectFc2FnParamView` is valid if and only if `idx < params.length`. -/
+theorem fc2FnParamView_valid_iff (params : List Fc2FnParamEntry) (idx : Nat) :
+    (projectFc2FnParamView params idx).valid = true ↔ idx < params.length := by
+  unfold projectFc2FnParamView
+  by_cases h : idx < params.length
+  · simp [h]
+  · simp [h, fc2FnParamViewOob]
+
+/-- `projectFc2LayoutView` is valid if and only if `idx < layouts.length`. -/
+theorem fc2LayoutView_valid_iff (layouts : List Fc2LayoutEntry) (idx : Nat) :
+    (projectFc2LayoutView layouts idx).valid = true ↔ idx < layouts.length := by
+  unfold projectFc2LayoutView
+  by_cases h : idx < layouts.length
+  · simp [h]
+  · simp [h, fc2LayoutViewOob]
+
+/-- In-bounds `projectFc2FnParamView` matches `idx` and every field of `params[idx]`. -/
+theorem fc2FnParamView_in_bounds_valid (params : List Fc2FnParamEntry) (idx : Nat)
+    (h : idx < params.length) :
+    let v := projectFc2FnParamView params idx
+    let e := params[idx]
+    v.valid = true ∧
+    v.idx = Int.ofNat idx ∧
+    v.ty = e.ty ∧
+    v.mode = e.mode ∧
+    v.name_pos = e.name_pos ∧
+    v.flags = e.flags := by
+  simp [projectFc2FnParamView, h]
+
+/-- In-bounds `projectFc2LayoutView` matches `idx` and every field of `layouts[idx]`. -/
+theorem fc2LayoutView_in_bounds_valid (layouts : List Fc2LayoutEntry) (idx : Nat)
+    (h : idx < layouts.length) :
+    let v := projectFc2LayoutView layouts idx
+    let e := layouts[idx]
+    v.valid = true ∧
+    v.id = Int.ofNat idx ∧
+    v.size_b = e.size_b ∧
+    v.align_b = e.align_b ∧
+    v.stride_b = e.stride_b ∧
+    v.op = e.op := by
+  simp [projectFc2LayoutView, h]
+
+/-- Out-of-bounds `projectFc2FnParamView` fails closed with `fc2FnParamViewOob`. -/
+theorem fc2FnParamView_oob_fail_closed (params : List Fc2FnParamEntry) (idx : Nat)
+    (h : ¬ idx < params.length) :
+    projectFc2FnParamView params idx = fc2FnParamViewOob := by
+  simp [projectFc2FnParamView, h]
+
+/-- Out-of-bounds `projectFc2LayoutView` fails closed with `fc2LayoutViewOob`. -/
+theorem fc2LayoutView_oob_fail_closed (layouts : List Fc2LayoutEntry) (idx : Nat)
+    (h : ¬ idx < layouts.length) :
+    projectFc2LayoutView layouts idx = fc2LayoutViewOob := by
+  simp [projectFc2LayoutView, h]
+
+/-- Witness: in-bounds and OOB `Fc2FnParamView` / `Fc2LayoutView` projections. -/
+theorem witness_fc2_param_and_layout_views :
+    let params : List Fc2FnParamEntry := [{ ty := 4, mode := 1, name_pos := 8, flags := 2 }]
+    let layouts : List Fc2LayoutEntry := [{ size_b := 16, align_b := 8, stride_b := 16, op := 3 }]
+    projectFc2FnParamView params 0 =
+      { valid := true, idx := 0, ty := 4, mode := 1, name_pos := 8, flags := 2 } ∧
+    projectFc2FnParamView params 1 = fc2FnParamViewOob ∧
+    projectFc2LayoutView layouts 0 =
+      { valid := true, id := 0, size_b := 16, align_b := 8, stride_b := 16, op := 3 } ∧
+    projectFc2LayoutView layouts 1 = fc2LayoutViewOob := by
+  decide
+
 end FermixFormal.CoreIrLowering
+
 
