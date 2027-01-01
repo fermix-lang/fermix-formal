@@ -1683,4 +1683,458 @@ theorem validateEnvelopedModule_rejects_bad_refs_witness :
 
 end EnvelopeWitnesses
 
+/-! ## 7. Phase 2 — IR-of-IR Unification & Typed Handle Safety (`fermix#1227` / `fermix#552`)
+
+Pure-kernel Lean 4 formalization of strongly-typed table index handles and canonical
+primitive-type unification across the three legacy Stage-1 parallel type encodings
+(`FC2_TY_*`, `HIR_TY_*`, `ABI_PRIM_*`):
+
+1. **Strongly-Typed Index Handle Newtypes**:
+   `TypeHandle`, `ExprHandle`, `StmtHandle`, `BlockHandle`, `FnHandle`, and `LayoutHandle`
+   are distinct `structure` wrappers over `idx : Nat` preventing accidental cross-table
+   index substitution at compile time.
+2. **Canonical Primitive Type (`CanonicalPrimType`) & Fail-Closed Normalization**:
+   - `normalizeFc2Prim` (tag space `1..16`), `normalizeHirPrim` (tag space `0..15`), and
+     `normalizeAbiPrim` (tag space `10..25`) are total functions returning `Option CanonicalPrimType`
+     that fail closed (`none`) on every unknown or out-of-range tag.
+   - Injectivity, round-trip preservation, and direct cross-table commutativity
+     (`lowerFc2PrimToAbi tag = (normalizeFc2Prim tag).map toAbiPrim`) are proved universally.
+3. **Typed-Handle Bounds-Checked Table Lookup Soundness**:
+   `ValidHandles` on a `LayeredIrModule` guarantees every referenced `TypeHandle`, `LayoutHandle`,
+   and `FnHandle` resolves cleanly via `resolveType?` / `resolveLayout?` / `resolveFn?`, and
+   every `ExprHandle` / `StmtHandle` / `BlockHandle` is strictly within its table bound.
+4. **Kernel-Checked `decide` Witnesses**:
+   Positive cross-encoding unification and negative fail-closed rejection witnesses for both
+   unknown primitive tags and out-of-bounds typed handles. -/
+
+/-- Strongly-typed index handle into the `types` table. -/
+structure TypeHandle where
+  idx : Nat
+  deriving DecidableEq, Repr
+
+/-- Strongly-typed index handle into the `exprs` table. -/
+structure ExprHandle where
+  idx : Nat
+  deriving DecidableEq, Repr
+
+/-- Strongly-typed index handle into the `stmts` table. -/
+structure StmtHandle where
+  idx : Nat
+  deriving DecidableEq, Repr
+
+/-- Strongly-typed index handle into the CFG `blocks` table. -/
+structure BlockHandle where
+  idx : Nat
+  deriving DecidableEq, Repr
+
+/-- Strongly-typed index handle into the `fn_sigs` table. -/
+structure FnHandle where
+  idx : Nat
+  deriving DecidableEq, Repr
+
+/-- Strongly-typed index handle into the `layouts` table. -/
+structure LayoutHandle where
+  idx : Nat
+  deriving DecidableEq, Repr
+
+/-- Unified canonical scalar/primitive type tag bridging the three legacy Stage-1
+parallel encodings (`FC2_TY_*`, `HIR_TY_*`, `ABI_PRIM_*`). -/
+inductive CanonicalPrimType where
+  | unit
+  | bool
+  | i8
+  | i16
+  | i32
+  | i64
+  | u8
+  | u16
+  | u32
+  | u64
+  | f32
+  | f64
+  | usize
+  | isize
+  | char
+  | ptr
+  deriving DecidableEq, Repr
+
+/-- Encode a `CanonicalPrimType` into the legacy `FC2_TY_*` primitive tag space (`1..16`). -/
+def toFc2Prim : CanonicalPrimType → Nat
+  | .unit  => 1
+  | .bool  => 2
+  | .i8    => 3
+  | .i16   => 4
+  | .i32   => 5
+  | .i64   => 6
+  | .u8    => 7
+  | .u16   => 8
+  | .u32   => 9
+  | .u64   => 10
+  | .f32   => 11
+  | .f64   => 12
+  | .usize => 13
+  | .isize => 14
+  | .char  => 15
+  | .ptr   => 16
+
+/-- Encode a `CanonicalPrimType` into the legacy `HIR_TY_*` primitive tag space (`0..15`). -/
+def toHirPrim : CanonicalPrimType → Nat
+  | .unit  => 0
+  | .bool  => 1
+  | .i8    => 2
+  | .i16   => 3
+  | .i32   => 4
+  | .i64   => 5
+  | .u8    => 6
+  | .u16   => 7
+  | .u32   => 8
+  | .u64   => 9
+  | .f32   => 10
+  | .f64   => 11
+  | .usize => 12
+  | .isize => 13
+  | .char  => 14
+  | .ptr   => 15
+
+/-- Encode a `CanonicalPrimType` into the legacy `ABI_PRIM_*` primitive tag space (`10..25`). -/
+def toAbiPrim : CanonicalPrimType → Nat
+  | .unit  => 10
+  | .bool  => 11
+  | .i8    => 12
+  | .i16   => 13
+  | .i32   => 14
+  | .i64   => 15
+  | .u8    => 16
+  | .u16   => 17
+  | .u32   => 18
+  | .u64   => 19
+  | .f32   => 20
+  | .f64   => 21
+  | .usize => 22
+  | .isize => 23
+  | .char  => 24
+  | .ptr   => 25
+
+/-- Total fail-closed normalizer from legacy `FC2_TY_*` tags (`1..16`) to `CanonicalPrimType`. -/
+def normalizeFc2Prim : Nat → Option CanonicalPrimType
+  | 1  => some .unit
+  | 2  => some .bool
+  | 3  => some .i8
+  | 4  => some .i16
+  | 5  => some .i32
+  | 6  => some .i64
+  | 7  => some .u8
+  | 8  => some .u16
+  | 9  => some .u32
+  | 10 => some .u64
+  | 11 => some .f32
+  | 12 => some .f64
+  | 13 => some .usize
+  | 14 => some .isize
+  | 15 => some .char
+  | 16 => some .ptr
+  | _  => none
+
+/-- Total fail-closed normalizer from legacy `HIR_TY_*` tags (`0..15`) to `CanonicalPrimType`. -/
+def normalizeHirPrim : Nat → Option CanonicalPrimType
+  | 0  => some .unit
+  | 1  => some .bool
+  | 2  => some .i8
+  | 3  => some .i16
+  | 4  => some .i32
+  | 5  => some .i64
+  | 6  => some .u8
+  | 7  => some .u16
+  | 8  => some .u32
+  | 9  => some .u64
+  | 10 => some .f32
+  | 11 => some .f64
+  | 12 => some .usize
+  | 13 => some .isize
+  | 14 => some .char
+  | 15 => some .ptr
+  | _  => none
+
+/-- Total fail-closed normalizer from legacy `ABI_PRIM_*` tags (`10..25`) to `CanonicalPrimType`. -/
+def normalizeAbiPrim : Nat → Option CanonicalPrimType
+  | 10 => some .unit
+  | 11 => some .bool
+  | 12 => some .i8
+  | 13 => some .i16
+  | 14 => some .i32
+  | 15 => some .i64
+  | 16 => some .u8
+  | 17 => some .u16
+  | 18 => some .u32
+  | 19 => some .u64
+  | 20 => some .f32
+  | 21 => some .f64
+  | 22 => some .usize
+  | 23 => some .isize
+  | 24 => some .char
+  | 25 => some .ptr
+  | _  => none
+
+/-- Direct legacy lowering from `FC2_TY_*` (`1..16`) to `ABI_PRIM_*` (`10..25`). -/
+def lowerFc2PrimToAbi (tag : Nat) : Option Nat :=
+  if 1 ≤ tag && tag ≤ 16 then some (tag + 9) else none
+
+/-- Round-trip preservation: normalizing `toFc2Prim p` recovers `some p`. -/
+theorem normalizeFc2Prim_toFc2Prim (p : CanonicalPrimType) :
+    normalizeFc2Prim (toFc2Prim p) = some p := by
+  cases p <;> rfl
+
+/-- Round-trip preservation: normalizing `toHirPrim p` recovers `some p`. -/
+theorem normalizeHirPrim_toHirPrim (p : CanonicalPrimType) :
+    normalizeHirPrim (toHirPrim p) = some p := by
+  cases p <;> rfl
+
+/-- Round-trip preservation: normalizing `toAbiPrim p` recovers `some p`. -/
+theorem normalizeAbiPrim_toAbiPrim (p : CanonicalPrimType) :
+    normalizeAbiPrim (toAbiPrim p) = some p := by
+  cases p <;> rfl
+
+/-- Inverse round-trip: re-encoding a normalized `FC2_TY_*` tag recovers the exact tag. -/
+theorem toFc2Prim_normalizeFc2Prim (tag : Nat) (p : CanonicalPrimType)
+    (h : normalizeFc2Prim tag = some p) : toFc2Prim p = tag := by
+  match tag with
+  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 =>
+    simp [normalizeFc2Prim] at h; subst h; rfl
+  | 0 => simp [normalizeFc2Prim] at h
+  | n + 17 => simp [normalizeFc2Prim] at h
+
+/-- Inverse round-trip: re-encoding a normalized `HIR_TY_*` tag recovers the exact tag. -/
+theorem toHirPrim_normalizeHirPrim (tag : Nat) (p : CanonicalPrimType)
+    (h : normalizeHirPrim tag = some p) : toHirPrim p = tag := by
+  match tag with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 =>
+    simp [normalizeHirPrim] at h; subst h; rfl
+  | n + 16 => simp [normalizeHirPrim] at h
+
+/-- Inverse round-trip: re-encoding a normalized `ABI_PRIM_*` tag recovers the exact tag. -/
+theorem toAbiPrim_normalizeAbiPrim (tag : Nat) (p : CanonicalPrimType)
+    (h : normalizeAbiPrim tag = some p) : toAbiPrim p = tag := by
+  match tag with
+  | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 =>
+    simp [normalizeAbiPrim] at h; subst h; rfl
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => simp [normalizeAbiPrim] at h
+  | n + 26 => simp [normalizeAbiPrim] at h
+
+/-- Uniqueness (injectivity) of `normalizeFc2Prim` on valid `FC2_TY_*` tags. -/
+theorem normalizeFc2Prim_injective (t1 t2 : Nat) (p : CanonicalPrimType)
+    (h1 : normalizeFc2Prim t1 = some p) (h2 : normalizeFc2Prim t2 = some p) :
+    t1 = t2 := by
+  rw [← toFc2Prim_normalizeFc2Prim t1 p h1, ← toFc2Prim_normalizeFc2Prim t2 p h2]
+
+/-- Uniqueness (injectivity) of `normalizeHirPrim` on valid `HIR_TY_*` tags. -/
+theorem normalizeHirPrim_injective (t1 t2 : Nat) (p : CanonicalPrimType)
+    (h1 : normalizeHirPrim t1 = some p) (h2 : normalizeHirPrim t2 = some p) :
+    t1 = t2 := by
+  rw [← toHirPrim_normalizeHirPrim t1 p h1, ← toHirPrim_normalizeHirPrim t2 p h2]
+
+/-- Uniqueness (injectivity) of `normalizeAbiPrim` on valid `ABI_PRIM_*` tags. -/
+theorem normalizeAbiPrim_injective (t1 t2 : Nat) (p : CanonicalPrimType)
+    (h1 : normalizeAbiPrim t1 = some p) (h2 : normalizeAbiPrim t2 = some p) :
+    t1 = t2 := by
+  rw [← toAbiPrim_normalizeAbiPrim t1 p h1, ← toAbiPrim_normalizeAbiPrim t2 p h2]
+
+/-- Fail-closed rejection: any `FC2_TY_*` tag outside `1..16` normalizes to `none`. -/
+theorem normalizeFc2Prim_fail_closed (tag : Nat) (h : tag = 0 ∨ 16 < tag) :
+    normalizeFc2Prim tag = none := by
+  match tag with
+  | 0 => rfl
+  | n + 17 => rfl
+  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => omega
+
+/-- Fail-closed rejection: any `HIR_TY_*` tag above `15` normalizes to `none`. -/
+theorem normalizeHirPrim_fail_closed (tag : Nat) (h : 15 < tag) :
+    normalizeHirPrim tag = none := by
+  match tag with
+  | n + 16 => rfl
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => omega
+
+/-- Fail-closed rejection: any `ABI_PRIM_*` tag outside `10..25` normalizes to `none`. -/
+theorem normalizeAbiPrim_fail_closed (tag : Nat) (h : tag < 10 ∨ 25 < tag) :
+    normalizeAbiPrim tag = none := by
+  match tag with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl
+  | n + 26 => rfl
+  | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 => omega
+
+/-- Cross-table commutativity: direct lowering `FC2_TY_* -> ABI_PRIM_*` equals normalizing
+through `CanonicalPrimType` and re-encoding to `ABI_PRIM_*` for every input tag (valid or invalid). -/
+theorem lowerFc2PrimToAbi_commutes (tag : Nat) :
+    lowerFc2PrimToAbi tag = (normalizeFc2Prim tag).map toAbiPrim := by
+  match tag with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => rfl
+  | n + 17 =>
+    have hgt : ¬ (n + 17 ≤ 16) := by omega
+    simp [lowerFc2PrimToAbi, hgt, normalizeFc2Prim]
+
+/-- Cross-encoding agreement: every `CanonicalPrimType` round-trips identically through
+all three legacy Stage-1 primitive tables (`FC2_TY`, `HIR_TY`, `ABI_PRIM`). -/
+theorem prim_cross_encoding_agreement (p : CanonicalPrimType) :
+    normalizeFc2Prim (toFc2Prim p) = some p ∧
+    normalizeHirPrim (toHirPrim p) = some p ∧
+    normalizeAbiPrim (toAbiPrim p) = some p ∧
+    lowerFc2PrimToAbi (toFc2Prim p) = some (toAbiPrim p) := by
+  refine ⟨normalizeFc2Prim_toFc2Prim p, normalizeHirPrim_toHirPrim p,
+    normalizeAbiPrim_toAbiPrim p, ?_⟩
+  rw [lowerFc2PrimToAbi_commutes, normalizeFc2Prim_toFc2Prim]
+  rfl
+
+/-- Layered IR module summary carrying the three metadata tables and dense IR table lengths
+for typed-handle bounds checking. -/
+structure LayeredIrModule where
+  types : List TypeEntry
+  layouts : List LayoutEntry
+  fnSigs : List FnSigEntry
+  exprCount : Nat
+  stmtCount : Nat
+  blockCount : Nat
+  deriving DecidableEq, Repr
+
+/-- Collection of strongly-typed handles referenced by a layered IR unit. -/
+structure HandleRefSet where
+  types : List TypeHandle
+  layouts : List LayoutHandle
+  fns : List FnHandle
+  exprs : List ExprHandle
+  stmts : List StmtHandle
+  blocks : List BlockHandle
+  deriving DecidableEq, Repr
+
+/-- Bounds-checked typed-handle lookup in `types`. -/
+def resolveType? (m : LayeredIrModule) (h : TypeHandle) : Option TypeEntry :=
+  m.types[h.idx]?
+
+/-- Bounds-checked typed-handle lookup in `layouts`. -/
+def resolveLayout? (m : LayeredIrModule) (h : LayoutHandle) : Option LayoutEntry :=
+  m.layouts[h.idx]?
+
+/-- Bounds-checked typed-handle lookup in `fnSigs`. -/
+def resolveFn? (m : LayeredIrModule) (h : FnHandle) : Option FnSigEntry :=
+  m.fnSigs[h.idx]?
+
+/-- Propositional `ValidHandles` invariant: every typed handle in `refs` lies strictly within
+the bounds of its corresponding table in `m`. -/
+def ValidHandles (m : LayeredIrModule) (refs : HandleRefSet) : Prop :=
+  (∀ h ∈ refs.types, h.idx < m.types.length) ∧
+  (∀ h ∈ refs.layouts, h.idx < m.layouts.length) ∧
+  (∀ h ∈ refs.fns, h.idx < m.fnSigs.length) ∧
+  (∀ h ∈ refs.exprs, h.idx < m.exprCount) ∧
+  (∀ h ∈ refs.stmts, h.idx < m.stmtCount) ∧
+  (∀ h ∈ refs.blocks, h.idx < m.blockCount)
+
+/-- Decidable bounds checker for `ValidHandles`. -/
+def checkValidHandles (m : LayeredIrModule) (refs : HandleRefSet) : Bool :=
+  refs.types.all   (fun h => decide (h.idx < m.types.length)) &&
+  refs.layouts.all (fun h => decide (h.idx < m.layouts.length)) &&
+  refs.fns.all     (fun h => decide (h.idx < m.fnSigs.length)) &&
+  refs.exprs.all   (fun h => decide (h.idx < m.exprCount)) &&
+  refs.stmts.all   (fun h => decide (h.idx < m.stmtCount)) &&
+  refs.blocks.all  (fun h => decide (h.idx < m.blockCount))
+
+/-- Soundness of the decidable typed-handle validator: `checkValidHandles m refs = true`
+implies `ValidHandles m refs`. -/
+theorem checkValidHandles_sound (m : LayeredIrModule) (refs : HandleRefSet)
+    (h : checkValidHandles m refs = true) : ValidHandles m refs := by
+  unfold checkValidHandles at h
+  simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨ht, hl⟩, hf⟩, he⟩, hs⟩, hb⟩
+  exact ⟨ht, hl, hf, he, hs, hb⟩
+
+/-- **Typed-Handle Resolution Soundness**: Under `ValidHandles m refs`, every `TypeHandle`,
+`LayoutHandle`, and `FnHandle` in `refs` resolves cleanly to a table entry without out-of-bounds
+index failure, and every `ExprHandle`/`StmtHandle`/`BlockHandle` is strictly in-bounds. -/
+theorem validHandles_resolve_cleanly (m : LayeredIrModule) (refs : HandleRefSet)
+    (hValid : ValidHandles m refs) :
+    (∀ th ∈ refs.types, ∃ t, resolveType? m th = some t) ∧
+    (∀ lh ∈ refs.layouts, ∃ l, resolveLayout? m lh = some l) ∧
+    (∀ fh ∈ refs.fns, ∃ f, resolveFn? m fh = some f) ∧
+    (∀ eh ∈ refs.exprs, eh.idx < m.exprCount) ∧
+    (∀ sh ∈ refs.stmts, sh.idx < m.stmtCount) ∧
+    (∀ bh ∈ refs.blocks, bh.idx < m.blockCount) := by
+  rcases hValid with ⟨ht, hl, hf, he, hs, hb⟩
+  refine ⟨?_, ?_, ?_, he, hs, hb⟩
+  · intro th hmem
+    have hlt := ht th hmem
+    exact ⟨m.types[th.idx], List.getElem?_eq_getElem hlt⟩
+  · intro lh hmem
+    have hlt := hl lh hmem
+    exact ⟨m.layouts[lh.idx], List.getElem?_eq_getElem hlt⟩
+  · intro fh hmem
+    have hlt := hf fh hmem
+    exact ⟨m.fnSigs[fh.idx], List.getElem?_eq_getElem hlt⟩
+
+/-- Bridge lemma: any structurally valid `FCoreV2Module` guarantees every function signature's
+return `TypeHandle` resolves cleanly inside its `types` table. -/
+theorem moduleValid_fnRet_handle_resolves (mod : FCoreV2Module) (sig : FnSigEntry)
+    (hValid : ModuleValid mod) (hMem : sig ∈ mod.fnSigs) :
+    ∃ t, mod.types[(TypeHandle.mk sig.retTypeId).idx]? = some t := by
+  have hlt : sig.retTypeId < mod.types.length := (hValid.2.1 sig hMem).1
+  exact ⟨mod.types[sig.retTypeId], List.getElem?_eq_getElem hlt⟩
+
+/-- Concrete kernel-checked witness of valid cross-encoding unification and direct lowering
+commutativity across `FC2_TY`, `HIR_TY`, and `ABI_PRIM`. -/
+theorem ir_unification_cross_encoding_witness :
+    normalizeFc2Prim 5 = some .i32 ∧
+    normalizeHirPrim 4 = some .i32 ∧
+    normalizeAbiPrim 14 = some .i32 ∧
+    lowerFc2PrimToAbi 5 = some 14 ∧
+    normalizeFc2Prim 11 = some .f32 ∧
+    normalizeHirPrim 10 = some .f32 ∧
+    normalizeAbiPrim 20 = some .f32 ∧
+    lowerFc2PrimToAbi 11 = some 20 ∧
+    normalizeFc2Prim 16 = some .ptr ∧
+    normalizeHirPrim 15 = some .ptr ∧
+    normalizeAbiPrim 25 = some .ptr ∧
+    lowerFc2PrimToAbi 16 = some 25 := by
+  decide
+
+/-- Concrete kernel-checked witness of fail-closed rejection for unknown/out-of-range primitive
+tags across all three legacy encodings and `lowerFc2PrimToAbi`. -/
+theorem ir_unification_rejects_unknown_tags_witness :
+    normalizeFc2Prim 0 = none ∧
+    normalizeFc2Prim 17 = none ∧
+    normalizeHirPrim 16 = none ∧
+    normalizeHirPrim 99 = none ∧
+    normalizeAbiPrim 9 = none ∧
+    normalizeAbiPrim 26 = none ∧
+    lowerFc2PrimToAbi 0 = none ∧
+    lowerFc2PrimToAbi 17 = none := by
+  decide
+
+/-- Concrete kernel-checked witness for typed-handle bounds checking: valid handles resolve
+cleanly while out-of-bounds handles fail closed (`none` / `false`). -/
+theorem typed_handles_valid_and_oob_witness :
+    let m : LayeredIrModule :=
+      { types := [⟨.prim, 0, 0, { frozen := true }⟩, ⟨.struct, 0, 0, { resilient := true }⟩]
+      , layouts := [⟨.opaqueVwt fmx1Magic⟩]
+      , fnSigs := [⟨1, 0, 0, 0, none, {}, { isPub := true }⟩]
+      , exprCount := 4
+      , stmtCount := 3
+      , blockCount := 2 }
+    let okRefs : HandleRefSet :=
+      { types := [⟨0⟩, ⟨1⟩]
+      , layouts := [⟨0⟩]
+      , fns := [⟨0⟩]
+      , exprs := [⟨0⟩, ⟨3⟩]
+      , stmts := [⟨2⟩]
+      , blocks := [⟨1⟩] }
+    let badTypeRefs : HandleRefSet := { okRefs with types := [⟨2⟩] }
+    let badLayoutRefs : HandleRefSet := { okRefs with layouts := [⟨1⟩] }
+    let badFnRefs : HandleRefSet := { okRefs with fns := [⟨1⟩] }
+    checkValidHandles m okRefs = true ∧
+    checkValidHandles m badTypeRefs = false ∧
+    checkValidHandles m badLayoutRefs = false ∧
+    checkValidHandles m badFnRefs = false ∧
+    (resolveType? m ⟨0⟩).isSome = true ∧
+    resolveType? m ⟨2⟩ = none ∧
+    (resolveLayout? m ⟨0⟩).isSome = true ∧
+    resolveLayout? m ⟨1⟩ = none ∧
+    (resolveFn? m ⟨0⟩).isSome = true ∧
+    resolveFn? m ⟨1⟩ = none := by
+  decide
+
 end FermixFormal.FCoreV2
