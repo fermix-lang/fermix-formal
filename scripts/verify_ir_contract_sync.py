@@ -522,6 +522,168 @@ def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
     return errors
 
 
+_ABI_SYNC_PREFIXES = (
+    "FMX_ABI_INCOMPAT_",
+    "FMX_TRAP_RANGE_",
+    "FMX_EXT_ID_",
+    "FMX_ABI_ERR_",
+)
+
+_ABI_SYNC_EXACT = (
+    "FMX_EXT_MAGIC",
+    "FMX_EXT_CRITICAL_BIT",
+    "FMX_EXT_MAX_NODES",
+    "FMX_EXT_MAX_TOTAL_BYTES",
+    "FMX_ABI_OK",
+)
+
+
+def _strip_c_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+
+
+def _eval_c_int_expr(expr: str) -> int | None:
+    """Safely parse integer literals and `(1u << N)` / `(-N)` C macro expressions."""
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        wraps = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(s) - 1:
+                    wraps = False
+                    break
+        if wraps:
+            s = s[1:-1].strip()
+        else:
+            break
+    # Strip leading type casts like (uint32_t)
+    s = re.sub(r"^\(\s*(?:uint32_t|int32_t|uint64_t|int64_t|size_t|int|unsigned)\s*\)\s*", "", s)
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    m_shift = re.fullmatch(r"(\d+)[uUlL]*\s*<<\s*(\d+)[uUlL]*", s)
+    if m_shift:
+        return int(m_shift.group(1)) << int(m_shift.group(2))
+    m_int = re.fullmatch(r"(-?(?:0x[0-9a-fA-F]+|\d+))[uUlL]*", s)
+    if m_int:
+        return int(m_int.group(1), 0)
+    return None
+
+
+def _is_tracked_abi_macro(name: str) -> bool:
+    return name in _ABI_SYNC_EXACT or any(name.startswith(p) for p in _ABI_SYNC_PREFIXES)
+
+
+def extract_c_abi_constants(text: str) -> dict[str, int]:
+    """Extract tracked `#define FMX_*` integer constants from `runtime/fermix_abi.h`."""
+    clean = _strip_c_comments(text)
+    out: dict[str, int] = {}
+    for m in re.finditer(r"^\s*#define\s+([A-Z0-9_]+)\s+(.+?)\s*$", clean, re.MULTILINE):
+        name, raw_val = m.group(1), m.group(2)
+        if not _is_tracked_abi_macro(name):
+            continue
+        val = _eval_c_int_expr(raw_val)
+        if val is not None:
+            out[name] = val
+    return out
+
+
+def extract_c_struct_fields(text: str, struct_name: str) -> list[str] | None:
+    """Extract field names in order from `typedef struct <name> { ... } <name>;`."""
+    clean = _strip_c_comments(text)
+    m = re.search(
+        rf"typedef\s+struct\s+{re.escape(struct_name)}\s*\{{([^}}]*)\}}\s*{re.escape(struct_name)}\s*;",
+        clean,
+        re.DOTALL,
+    )
+    if not m:
+        return None
+    fields: list[str] = []
+    for raw_decl in m.group(1).split(";"):
+        decl = raw_decl.strip()
+        if not decl:
+            continue
+        fm = re.search(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\[[^\]]*\])?$", decl)
+        if fm:
+            fields.append(fm.group(1))
+    return fields
+
+
+def extract_lean_abi_constants(text: str) -> dict[str, int]:
+    """Extract tracked `def FMX_* : (Nat|Int|UInt32) := <val>` from `ResilientABI.lean`."""
+    clean = _strip_lean_line_comments(text)
+    out: dict[str, int] = {}
+    for m in re.finditer(
+        r"^\s*def\s+([A-Z0-9_]+)\s*:\s*(?:Nat|Int|UInt32)\s*:=\s*(-?(?:0x[0-9a-fA-F]+|\d+))\s*$",
+        clean,
+        re.MULTILINE,
+    ):
+        name, raw_val = m.group(1), m.group(2)
+        if _is_tracked_abi_macro(name):
+            out[name] = int(raw_val, 0)
+    return out
+
+
+def check_fermix_abi_sync(fermix_root: Path, formal_root: Path) -> list[str]:
+    """Verify `runtime/fermix_abi.h` constants and `FmxExtHeader` 5 fields match `ResilientABI.lean`."""
+    errors: list[str] = []
+    c_hdr_path = fermix_root / "runtime" / "fermix_abi.h"
+    lean_abi_path = formal_root / "FermixFormal" / "ResilientABI.lean"
+
+    if not c_hdr_path.is_file():
+        return [f"missing C ABI header: {c_hdr_path}"]
+    if not lean_abi_path.is_file():
+        return [f"missing Lean ABI module: {lean_abi_path}"]
+
+    c_text = c_hdr_path.read_text(encoding="utf-8")
+    lean_text = lean_abi_path.read_text(encoding="utf-8")
+
+    c_consts = extract_c_abi_constants(c_text)
+    lean_consts = extract_lean_abi_constants(lean_text)
+
+    if not c_consts:
+        errors.append(f"parsed 0 tracked FMX_* constants from {c_hdr_path}")
+
+    all_names = sorted(set(c_consts.keys()) | set(lean_consts.keys()))
+    for name in all_names:
+        in_c = name in c_consts
+        in_lean = name in lean_consts
+        if in_c and not in_lean:
+            errors.append(
+                f"ABI constant {name}={c_consts[name]} present in runtime/fermix_abi.h "
+                f"but missing from FermixFormal/ResilientABI.lean"
+            )
+        elif in_lean and not in_c:
+            errors.append(
+                f"ABI constant {name}={lean_consts[name]} present in FermixFormal/ResilientABI.lean "
+                f"but missing from runtime/fermix_abi.h"
+            )
+        elif c_consts[name] != lean_consts[name]:
+            errors.append(
+                f"ABI constant {name} drifted: "
+                f"fermix_abi.h={c_consts[name]} != ResilientABI.lean={lean_consts[name]}"
+            )
+
+    c_ext_fields = extract_c_struct_fields(c_text, "FmxExtHeader")
+    lean_structs = extract_lean_struct_fields(lean_text)
+    lean_ext_fields = lean_structs.get("FmxExtHeader")
+    if c_ext_fields is None:
+        errors.append("runtime/fermix_abi.h missing typedef struct FmxExtHeader")
+    elif lean_ext_fields is None:
+        errors.append("FermixFormal/ResilientABI.lean missing structure FmxExtHeader")
+    elif c_ext_fields != lean_ext_fields:
+        errors.append(
+            f"FmxExtHeader fields drifted: "
+            f"fermix_abi.h={c_ext_fields} != ResilientABI.lean={lean_ext_fields}"
+        )
+
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -540,7 +702,7 @@ def main(argv: list[str] | None = None) -> int:
         "--fermix-root",
         type=Path,
         default=None,
-        help="Optional path to fermix repository root for live Stage-1 cross-repo verification.",
+        help="Optional path to fermix repository root for live Stage-1 & C ABI cross-repo verification.",
     )
     args = parser.parse_args(argv)
 
@@ -548,6 +710,7 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     if args.fermix_root is not None:
         errors.extend(check_stage1_against_snapshot(args.fermix_root, snapshot))
+        errors.extend(check_fermix_abi_sync(args.fermix_root, args.formal_root))
     errors.extend(check_lean_against_snapshot(args.formal_root, snapshot))
 
     if errors:
@@ -560,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tier1_n = len(snapshot["lean_proved_views"])
     tier2_n = len(snapshot["stage1_structural_views"])
-    mode = "cross-repo+lean" if args.fermix_root is not None else "snapshot+lean"
+    mode = "cross-repo+abi+lean" if args.fermix_root is not None else "snapshot+lean"
     print(
         f"verify_ir_contract_sync: OK ({mode}; "
         f"{tier1_n} lean-proved, {tier2_n} stage1-structural [lean_verified=false])"
