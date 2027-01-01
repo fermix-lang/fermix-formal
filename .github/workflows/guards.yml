@@ -46,7 +46,9 @@ jobs:
           repository: fermix-lang/fermix
           ref: main
           path: _fermix_ref
-          sparse-checkout: bootstrap/stage1/src
+          sparse-checkout: |
+            bootstrap/stage1/src
+            runtime
           sparse-checkout-cone-mode: true
           persist-credentials: false
 
