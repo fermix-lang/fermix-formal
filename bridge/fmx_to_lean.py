@@ -201,8 +201,52 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
     if m:
         scrut, arms_raw = m.group(1).strip(), m.group(2).strip()
         lines = [f"{pad}match {fmx_expr_to_lean(scrut)} with"]
-        for am in re.finditer(r"([\w.]+)\s*=>\s*\{([^}]*)\}", arms_raw, re.DOTALL):
-            pat, abody = am.group(1).strip(), am.group(2).strip()
+        arms = []
+        pos = 0
+        n = len(arms_raw)
+        while pos < n:
+            while pos < n and arms_raw[pos].isspace():
+                pos += 1
+            if pos >= n:
+                break
+            arrow = arms_raw.find("=>", pos)
+            if arrow < 0:
+                raise ValueError(
+                    f"Malformed or unconsumed match arm in extractor: {arms_raw[pos:].strip()!r}"
+                )
+            pat = arms_raw[pos:arrow].strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", pat):
+                raise ValueError(f"Unsupported match arm pattern in extractor: {pat!r}")
+            pos = arrow + 2
+            while pos < n and arms_raw[pos].isspace():
+                pos += 1
+            if pos >= n or arms_raw[pos] != "{":
+                raise ValueError(f"Match arm {pat!r} must have a braced body in extractor")
+            body_start = pos + 1
+            pos = body_start
+            close_idx = -1
+            while pos < n:
+                ch = arms_raw[pos]
+                if ch == "{":
+                    raise ValueError(
+                        f"Nested brace in match arm {pat!r} body is unsupported in extractor"
+                    )
+                if ch == "}":
+                    close_idx = pos
+                    break
+                pos += 1
+            if close_idx < 0:
+                raise ValueError(f"Unmatched '{{' in match arm {pat!r} body in extractor")
+            abody = arms_raw[body_start:close_idx].strip()
+            arms.append((pat, abody))
+            pos = close_idx + 1
+            while pos < n and arms_raw[pos].isspace():
+                pos += 1
+            if pos < n and arms_raw[pos] == ",":
+                pos += 1
+        if not arms:
+            raise ValueError(f"Empty match block in extractor: {stmt}")
+        for pat, abody in arms:
             a_stmts = split_top_stmts(abody)
             acode = (
                 translate_block_to_lean(rest, indent + 4)
