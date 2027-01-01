@@ -102,6 +102,9 @@ def UnitWellWired (u : PipelineUnit) : Prop :=
   u.stOp.flags.unalignedOk = true ∧
   v2MemBoundsGuarded u.proven u.stOp.proofId u.stOp.flags = true ∧
   u.stOp.flags.overlapSafe = true ∧
+  u.ldOp.flags.unalignedOk = true ∧
+  v2MemBoundsGuarded u.proven u.ldOp.proofId u.ldOp.flags = true ∧
+  u.ldOp.flags.overlapSafe = true ∧
   u.oobTraps = true ∧
   u.c23Fn ∈ u.c23Witness.functions ∧
   u.c23Fn.ops = v2MemFlagsToC23Ops u.proven u.stOp.width u.stOp.proofId u.stOp.flags u.oobTraps ∧
@@ -116,13 +119,16 @@ For any well-wired `PipelineUnit u` and word `val`, derives ALL of the following
 1. Target execution of `u.body` finishes with `ts'.lastBytes = u.payload` and restores `u.stk`.
 2. Target execution of `u.expr` pushes `v` matching `evalExprC23 true u.st.env u.expr = .ok v`
    with zero signed-overflow `.ub` (under `-fwrapv` certified by `u.c23Witness`).
-3. The fixed-width `memcpy` derived from `u.stOp.flags` is UB-free for any `u.ptrAddr`, and
-   every op in `u.c23Fn.ops` satisfies `C23StepSafe u.c23Fn.stackFrames`.
+3. Fixed-width `memcpy` derived from both `u.stOp.flags` and `u.ldOp.flags` is UB-free for any
+   `u.ptrAddr`, and every op in `u.c23Fn.ops` and `v2MemFlagsToC23Ops` for `u.ldOp` satisfies
+   `C23StepSafe u.c23Fn.stackFrames`.
 4. For any evolved resilient definition `v2` sharing `fmx1Magic`,
-   `lowerResilientToC23 u.resilientDef u.frame = lowerResilientToC23 v2 u.frame` and reading
-   `u.frame` is UB-free (`evalC23StackRead u.frame true val = .ok val ∧ ≠ .ub`).
-5. `"-std=c23"` and `"-fwrapv"` belong to `u.c23Witness.compilerFlags`, and
-   `c23FunctionValid u.c23Fn`. -/
+   `lowerResilientToC23 u.resilientDef u.frame = lowerResilientToC23 v2 u.frame`,
+   `u.frame ∈ u.c23Fn.stackFrames`, and reading `u.frame` is UB-free
+   (`evalC23StackRead u.frame true val = .ok val ∧ ≠ .ub`).
+5. `"-std=c23"` and `"-fwrapv"` belong to `u.c23Witness.compilerFlags`, `c23FunctionValid u.c23Fn`,
+   `u.fnSig` is in-bounds in `u.mod` (`retTypeId` and parameter slice), and every resilient type
+   in `u.mod.types` maps to an `.opaqueVwt fmx1Magic` layout. -/
 theorem fcore_v2_pipeline_e2e_sound (u : PipelineUnit) (hw : UnitWellWired u) (val : Word) :
     (∃ ts',
       evalTargetProg u.proven (liftState u.st u.stk) (lowerV2Stmt u.body) = some ts' ∧
@@ -136,32 +142,65 @@ theorem fcore_v2_pipeline_e2e_sound (u : PipelineUnit) (hw : UnitWellWired u) (v
     (evalC23MemcpyFixed u.src u.srcOff u.dst u.dstOff u.stOp.width u.ptrAddr
         (!u.stOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.stOp.proofId u.stOp.flags)
         u.stOp.flags.overlapSafe ≠ .ub ∧
-      ∀ op ∈ u.c23Fn.ops, C23StepSafe u.c23Fn.stackFrames op) ∧
+      (∀ op ∈ u.c23Fn.ops, C23StepSafe u.c23Fn.stackFrames op) ∧
+      evalC23MemcpyFixed u.src u.srcOff u.dst u.dstOff u.ldOp.width u.ptrAddr
+        (!u.ldOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.ldOp.proofId u.ldOp.flags)
+        u.ldOp.flags.overlapSafe ≠ .ub ∧
+      ∀ op ∈ v2MemFlagsToC23Ops u.proven u.ldOp.width u.ldOp.proofId u.ldOp.flags u.oobTraps,
+        C23StepSafe u.c23Fn.stackFrames op) ∧
     (∀ v2 : ResilientStructDef, v2.vwtMagic = fmx1Magic →
       lowerResilientToC23 u.resilientDef u.frame = lowerResilientToC23 v2 u.frame ∧
+      u.frame ∈ u.c23Fn.stackFrames ∧
       evalC23StackRead u.frame true val = .ok val ∧
       evalC23StackRead u.frame true val ≠ .ub) ∧
     ("-std=c23" ∈ u.c23Witness.compilerFlags ∧
       "-fwrapv" ∈ u.c23Witness.compilerFlags ∧
-      c23FunctionValid u.c23Fn) := by
+      c23FunctionValid u.c23Fn ∧
+      u.fnSig ∈ u.mod.fnSigs ∧
+      u.fnSig.retTypeId < u.mod.types.length ∧
+      u.fnSig.paramStart + u.fnSig.paramCount ≤ u.mod.params.length ∧
+      ∀ t ∈ u.mod.types,
+        t.flags.resilient = true →
+        ∃ lay, u.mod.layouts[t.countOrLayoutId]? = some lay ∧ lay.kind = .opaqueVwt fmx1Magic) := by
   rcases hw with
-    ⟨_hMod, _hFnSig, hstProof, hlen, hldProof, haddr, hwidth,
-     hFixed, hUnalignedOk, hBounds, hNonOverlap, hOobTraps,
-     hc23Mem, hc23Ops, _hFrameMem, hFrameValid, hMagic, hWitOk⟩
+    ⟨hMod, hFnSig, hstProof, hlen, hldProof, haddr, hwidth,
+     hFixed, hUnalignedOk, hBounds, hNonOverlap,
+     hLdUnalignedOk, hLdBounds, hLdNonOverlap, hOobTraps,
+     hc23Mem, hc23Ops, hFrameMem, hFrameValid, hMagic, hWitOk⟩
   have hMem := v2_load_store_c23_ub_free u.proven u.st u.stk u.stOp u.ldOp u.payload
     hstProof hlen hldProof haddr hwidth hFixed hUnalignedOk hBounds hNonOverlap
     u.oobTraps hOobTraps u.src u.dst u.srcOff u.dstOff u.ptrAddr u.c23Fn.stackFrames
+  have hLdFixed : isValidFixedWidth u.ldOp.width = true := by
+    rwa [hwidth]
+  have hLdMemcpy : evalC23MemcpyFixed u.src u.srcOff u.dst u.dstOff u.ldOp.width u.ptrAddr
+      (!u.ldOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.ldOp.proofId u.ldOp.flags)
+      u.ldOp.flags.overlapSafe ≠ .ub :=
+    memcpy_fixed_alignment_free_ub_free u.src u.srcOff u.dst u.dstOff u.ldOp.width u.ptrAddr
+      (!u.ldOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.ldOp.proofId u.ldOp.flags)
+      u.ldOp.flags.overlapSafe hLdFixed (by simp [hLdUnalignedOk]) hLdBounds hLdNonOverlap
+  have hLdOpsSafe :
+      ∀ op ∈ v2MemFlagsToC23Ops u.proven u.ldOp.width u.ldOp.proofId u.ldOp.flags u.oobTraps,
+        C23StepSafe u.c23Fn.stackFrames op := by
+    intro op hop
+    simp only [v2MemFlagsToC23Ops, v2MemWidthToC23Ops,
+      List.mem_cons, List.not_mem_nil, or_false] at hop
+    rcases hop with rfl | rfl
+    · exact ⟨hLdBounds, hOobTraps⟩
+    · exact ⟨hLdFixed, by simp [hLdUnalignedOk], hLdBounds, hLdNonOverlap⟩
   have hExpr := expr_v2_lowering_c23_wrapv_bridge u.proven (liftState u.st u.stk) u.expr
   have hWit := validateC23Witness_sound u.c23Witness hWitOk
   have hFnValid : c23FunctionValid u.c23Fn := hWit.2.2.2 u.c23Fn hc23Mem
-  refine ⟨hMem.1, ?_, ?_, ?_, hWit.1, hWit.2.1, hFnValid⟩
+  have hSigMem : u.fnSig ∈ u.mod.fnSigs := List.mem_of_getElem? hFnSig
+  have hSigBounds := hMod.2.1 u.fnSig hSigMem
+  refine ⟨hMem.1, ?_, ?_, ?_, hWit.1, hWit.2.1, hFnValid, hSigMem,
+    hSigBounds.1, hSigBounds.2, hMod.1⟩
   · simpa [liftState] using hExpr
-  · refine ⟨hMem.2.1, ?_⟩
+  · refine ⟨hMem.2.1, ?_, hLdMemcpy, hLdOpsSafe⟩
     rw [hc23Ops]
     exact hMem.2.2
   · intro v2 hm2
     have hRes := resilient_v2_c23_abi_safe u.resilientDef v2 u.frame hMagic hm2 hFrameValid val
-    exact ⟨hRes.2.1, hRes.2.2.2.2.1, hRes.2.2.2.2.2⟩
+    exact ⟨hRes.2.1, hFrameMem, hRes.2.2.2.2.1, hRes.2.2.2.2.2⟩
 
 /-- Non-vacuity witness: constructs a concrete `PipelineUnit` satisfying `UnitWellWired`. -/
 theorem pipeline_well_wired_concrete_witness :
@@ -217,7 +256,7 @@ theorem pipeline_well_wired_concrete_witness :
     , dstOff := 0
     , ptrAddr := 3 }
   refine ⟨u, ?_⟩
-  refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, by decide, rfl, rfl, rfl, rfl,
+  refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     by simp [u, wit], rfl, by simp [u, c23Fn], ?_, rfl, by decide⟩
   · refine ⟨?_, ?_, ?_⟩
     · intro t ht hres
@@ -470,21 +509,26 @@ theorem vwt_evolution_byte_read_safe
     (buf2 : ByteBuf)
     (hReloc : ∀ off2, v2.fieldOffset fid = some off2 →
       ∀ k < sz, buf2 (off2 + k) = writeBufBytes base off1 bs (off1 + k)) :
-    let _ := hoff1
     ∃ off2,
       v2.fieldOffset fid = some off2 ∧
       off2 + sz ≤ v2.size ∧
+      execVwtFieldRead v1 (writeBufBytes base off1 bs) fid = some bs ∧
       execVwtFieldRead v2 buf2 fid = some bs ∧
       (∀ fid' off2' sz',
         fid' ≠ fid →
         v2.fieldOffset fid' = some off2' →
         v2.fieldSize fid' = some sz' →
         off2 + sz ≤ off2' ∨ off2' + sz' ≤ off2) := by
+  have hbound1 : off1 + sz ≤ v1.size := hevo.1.2.2.2.2.1 fid off1 sz hoff1 hsz1
+  have hRead1 : execVwtFieldRead v1 (writeBufBytes base off1 bs) fid = some bs := by
+    have hSelf : readBufBytes (writeBufBytes base off1 bs) off1 sz = bs := by
+      rw [← hbsLen, readBufBytes_writeBufBytes_self]
+    simp [execVwtFieldRead, hoff1, hsz1, hbound1, hSelf]
   obtain ⟨off2, hoff2, hsz2, hbound, hdisj⟩ := vwt_evolution_field_access_safe hevo hmem hsz1
   have hBytesEq : readBufBytes buf2 off2 sz = bs := by
     rw [readBufBytes_congr (writeBufBytes base off1 bs) buf2 off1 off2 sz (hReloc off2 hoff2)]
     rw [← hbsLen, readBufBytes_writeBufBytes_self]
-  refine ⟨off2, hoff2, hbound, ?_, hdisj⟩
+  refine ⟨off2, hoff2, hbound, hRead1, ?_, hdisj⟩
   simp [execVwtFieldRead, hoff2, hsz2, hbound, hBytesEq]
 
 /-- **Operational `ResilientABI` Destructor Dispatch Safety**:

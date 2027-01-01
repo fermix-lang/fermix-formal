@@ -4162,14 +4162,26 @@ example (u : PipelineUnit) (hw : UnitWellWired u) (val : Word) :
     (evalC23MemcpyFixed u.src u.srcOff u.dst u.dstOff u.stOp.width u.ptrAddr
         (!u.stOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.stOp.proofId u.stOp.flags)
         u.stOp.flags.overlapSafe ≠ .ub ∧
-      ∀ op ∈ u.c23Fn.ops, C23StepSafe u.c23Fn.stackFrames op) ∧
+      (∀ op ∈ u.c23Fn.ops, C23StepSafe u.c23Fn.stackFrames op) ∧
+      evalC23MemcpyFixed u.src u.srcOff u.dst u.dstOff u.ldOp.width u.ptrAddr
+        (!u.ldOp.flags.unalignedOk) (v2MemBoundsGuarded u.proven u.ldOp.proofId u.ldOp.flags)
+        u.ldOp.flags.overlapSafe ≠ .ub ∧
+      ∀ op ∈ v2MemFlagsToC23Ops u.proven u.ldOp.width u.ldOp.proofId u.ldOp.flags u.oobTraps,
+        C23StepSafe u.c23Fn.stackFrames op) ∧
     (∀ v2 : ResilientStructDef, v2.vwtMagic = fmx1Magic →
       lowerResilientToC23 u.resilientDef u.frame = lowerResilientToC23 v2 u.frame ∧
+      u.frame ∈ u.c23Fn.stackFrames ∧
       evalC23StackRead u.frame true val = .ok val ∧
       evalC23StackRead u.frame true val ≠ .ub) ∧
     ("-std=c23" ∈ u.c23Witness.compilerFlags ∧
       "-fwrapv" ∈ u.c23Witness.compilerFlags ∧
-      c23FunctionValid u.c23Fn) :=
+      c23FunctionValid u.c23Fn ∧
+      u.fnSig ∈ u.mod.fnSigs ∧
+      u.fnSig.retTypeId < u.mod.types.length ∧
+      u.fnSig.paramStart + u.fnSig.paramCount ≤ u.mod.params.length ∧
+      ∀ t ∈ u.mod.types,
+        t.flags.resilient = true →
+        ∃ lay, u.mod.layouts[t.countOrLayoutId]? = some lay ∧ lay.kind = .opaqueVwt fmx1Magic) :=
   FermixFormal.VerifiedPipeline.fcore_v2_pipeline_e2e_sound u hw val
 
 example : ∃ u : PipelineUnit, UnitWellWired u :=
@@ -4231,10 +4243,10 @@ example {v1 v2 : VWT} {clientFields : List FieldId}
     (buf2 : ByteBuf)
     (hReloc : ∀ off2, v2.fieldOffset fid = some off2 →
       ∀ k < sz, buf2 (off2 + k) = writeBufBytes base off1 bs (off1 + k)) :
-    let _ := hoff1
     ∃ off2,
       v2.fieldOffset fid = some off2 ∧
       off2 + sz ≤ v2.size ∧
+      execVwtFieldRead v1 (writeBufBytes base off1 bs) fid = some bs ∧
       execVwtFieldRead v2 buf2 fid = some bs ∧
       (∀ fid' off2' sz',
         fid' ≠ fid →
