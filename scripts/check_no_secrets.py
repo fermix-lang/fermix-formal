@@ -124,6 +124,37 @@ def main(argv: list[str]) -> int:
         scope = "tracked"
     elif "--paths" in argv:
         paths = argv[argv.index("--paths") + 1 :]
+        if not paths:
+            print(
+                "check_no_secrets: --paths requires at least one path argument",
+                file=sys.stderr,
+            )
+            return 2
+        for path in paths:
+            if not path:
+                print(
+                    "check_no_secrets: --paths received an empty path argument",
+                    file=sys.stderr,
+                )
+                return 2
+            if path.startswith("-"):
+                print(
+                    f"check_no_secrets: unexpected flag after --paths: {path}",
+                    file=sys.stderr,
+                )
+                return 2
+            if not os.path.lexists(path):
+                print(
+                    f"check_no_secrets: path does not exist: {path}",
+                    file=sys.stderr,
+                )
+                return 2
+            if not os.path.islink(path) and os.path.isdir(path):
+                print(
+                    f"check_no_secrets: path is a directory, expected a file: {path}",
+                    file=sys.stderr,
+                )
+                return 2
         scope = "given"
     else:
         print(__doc__)
