@@ -886,72 +886,110 @@ Pure-kernel formalization of the read-only layered IR projection views mirroring
 Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
 -/
 
-/-- Underlying type-table entry stored in the `types` layer. -/
+/-- Underlying type-table entry stored in the `types` layer (`fcore_v2.fmx`). -/
 structure Fc2TypeEntry where
-  kindTag : Int
-  elemTypeIdx : Int
-  sizeBytes : Nat
-  flags : Nat
+  kind : Int
+  elem : Int
+  count_or_lanes : Int
+  layout : Int
+  flags : Int
   deriving Repr, DecidableEq
 
-/-- Underlying function-table entry stored in the `fns` layer. -/
+/-- Underlying function-table entry stored in the `fns` layer (`fcore_v2.fmx`). -/
 structure Fc2FnEntry where
-  nameSym : Int
-  retTypeIdx : Int
-  paramCount : Nat
-  entryExprIdx : Int
-  flags : Nat
+  name_sym : Int
+  ret_type : Int
+  param_start : Int
+  param_count : Int
+  err_type : Int
+  eff_mask : Int
+  abi_flags : Int
   deriving Repr, DecidableEq
 
-/-- Underlying expression-table entry stored in the `exprs` layer. -/
+/-- Underlying expression-table entry stored in the `exprs` layer (`fcore_v2.fmx`). -/
 structure Fc2ExprEntry where
-  opTag : Int
-  typeIdx : Int
-  lhsIdx : Int
-  rhsIdx : Int
-  flags : Nat
+  op : Int
+  ty : Int
+  lhs : Int
+  rhs : Int
+  aux : Int
+  flags : Int
+  fn_idx : Int
   deriving Repr, DecidableEq
 
 /-- Read-only projected view over a `Fc2TypeEntry` (`fcore_v2.fmx` `Fc2TypeView`). -/
 structure Fc2TypeView where
   valid : Bool
-  kindTag : Int
-  elemTypeIdx : Int
-  sizeBytes : Nat
-  flags : Nat
+  id : Int
+  kind : Int
+  elem : Int
+  count_or_lanes : Int
+  layout : Int
+  flags : Int
   deriving Repr, DecidableEq
 
 /-- Read-only projected view over a `Fc2FnEntry` (`fcore_v2.fmx` `Fc2FnView`). -/
 structure Fc2FnView where
   valid : Bool
-  nameSym : Int
-  retTypeIdx : Int
-  paramCount : Nat
-  entryExprIdx : Int
-  flags : Nat
+  id : Int
+  name_sym : Int
+  ret_type : Int
+  param_start : Int
+  param_count : Int
+  err_type : Int
+  eff_mask : Int
+  abi_flags : Int
   deriving Repr, DecidableEq
 
 /-- Read-only projected view over a `Fc2ExprEntry` (`fcore_v2.fmx` `Fc2ExprView`). -/
 structure Fc2ExprView where
   valid : Bool
-  opTag : Int
-  typeIdx : Int
-  lhsIdx : Int
-  rhsIdx : Int
-  flags : Nat
+  id : Int
+  op : Int
+  ty : Int
+  lhs : Int
+  rhs : Int
+  aux : Int
+  flags : Int
+  fn_idx : Int
   deriving Repr, DecidableEq
 
-/-- Fail-closed sentinel `Fc2TypeView` returned for out-of-bounds type handles. -/
+/-- Fail-closed sentinel `Fc2TypeView` returned for out-of-bounds type handles
+(`fcore_v2.fmx` `fc2_type_view`). -/
 def invalidTypeView : Fc2TypeView :=
-  { valid := false, kindTag := -1, elemTypeIdx := -1, sizeBytes := 0, flags := 0 }
+  { valid := false
+    id := -1
+    kind := -1
+    elem := -1
+    count_or_lanes := -1
+    layout := -1
+    flags := 0 }
 
-/-- Fail-closed sentinel `Fc2FnView` returned for out-of-bounds function handles. -/
+/-- Fail-closed sentinel `Fc2FnView` returned for out-of-bounds function handles
+(`fcore_v2.fmx` `fc2_fn_view`). -/
 def invalidFnView : Fc2FnView :=
-  { valid := false, nameSym := -1, retTypeIdx := -1, paramCount := 0, entryExprIdx := -1, flags := 0 }
+  { valid := false
+    id := -1
+    name_sym := -1
+    ret_type := -1
+    param_start := -1
+    param_count := 0
+    err_type := -1
+    eff_mask := 0
+    abi_flags := 0 }
 
-/-- Fail-closed sentinel `Fc2ExprView` returned for out-of-bounds expression handles. -/
+/-- Fail-closed sentinel `Fc2ExprView` returned for out-of-bounds expression handles
+(`fcore_v2.fmx` `fc2_expr_view`). -/
 def invalidExprView : Fc2ExprView :=
-  { valid := false, opTag := -1, typeIdx := -1, lhsIdx := -1, rhsIdx := -1, flags := 0 }
+  { valid := false
+    id := -1
+    op := -1
+    ty := -1
+    lhs := -1
+    rhs := -1
+    aux := 0
+    flags := 0
+    fn_idx := -1 }
 
 /-- Layered unidirectional IR arena separating `types` → `fns` → `exprs`. -/
 structure LayeredIrArena where
@@ -960,41 +998,49 @@ structure LayeredIrArena where
   exprs : List Fc2ExprEntry
   deriving Repr, DecidableEq
 
-/-- Bounds-checked read-only projection into the `types` layer. -/
+/-- Bounds-checked read-only projection into the `types` layer (`fc2_type_view`). -/
 def projectTypeView (arena : LayeredIrArena) (idx : Nat) : Fc2TypeView :=
   if h : idx < arena.types.length then
     let e := arena.types[idx]
     { valid := true
-      kindTag := e.kindTag
-      elemTypeIdx := e.elemTypeIdx
-      sizeBytes := e.sizeBytes
+      id := Int.ofNat idx
+      kind := e.kind
+      elem := e.elem
+      count_or_lanes := e.count_or_lanes
+      layout := e.layout
       flags := e.flags }
   else
     invalidTypeView
 
-/-- Bounds-checked read-only projection into the `fns` layer. -/
+/-- Bounds-checked read-only projection into the `fns` layer (`fc2_fn_view`). -/
 def projectFnView (arena : LayeredIrArena) (idx : Nat) : Fc2FnView :=
   if h : idx < arena.fns.length then
     let e := arena.fns[idx]
     { valid := true
-      nameSym := e.nameSym
-      retTypeIdx := e.retTypeIdx
-      paramCount := e.paramCount
-      entryExprIdx := e.entryExprIdx
-      flags := e.flags }
+      id := Int.ofNat idx
+      name_sym := e.name_sym
+      ret_type := e.ret_type
+      param_start := e.param_start
+      param_count := e.param_count
+      err_type := e.err_type
+      eff_mask := e.eff_mask
+      abi_flags := e.abi_flags }
   else
     invalidFnView
 
-/-- Bounds-checked read-only projection into the `exprs` layer. -/
+/-- Bounds-checked read-only projection into the `exprs` layer (`fc2_expr_view`). -/
 def projectExprView (arena : LayeredIrArena) (idx : Nat) : Fc2ExprView :=
   if h : idx < arena.exprs.length then
     let e := arena.exprs[idx]
     { valid := true
-      opTag := e.opTag
-      typeIdx := e.typeIdx
-      lhsIdx := e.lhsIdx
-      rhsIdx := e.rhsIdx
-      flags := e.flags }
+      id := Int.ofNat idx
+      op := e.op
+      ty := e.ty
+      lhs := e.lhs
+      rhs := e.rhs
+      aux := e.aux
+      flags := e.flags
+      fn_idx := e.fn_idx }
   else
     invalidExprView
 
@@ -1037,44 +1083,52 @@ theorem projectExprView_valid_iff (arena : LayeredIrArena) (idx : Nat) :
   · simp [h, invalidExprView]
 
 /-- When `idx < arena.types.length`, every projected field of `projectTypeView` matches
-the underlying table entry verbatim. -/
+the handle index and underlying table entry verbatim. -/
 theorem projectTypeView_sound_valid (arena : LayeredIrArena) (idx : Nat)
     (h : idx < arena.types.length) :
     let v := projectTypeView arena idx
     let e := arena.types[idx]
     v.valid = true ∧
-    v.kindTag = e.kindTag ∧
-    v.elemTypeIdx = e.elemTypeIdx ∧
-    v.sizeBytes = e.sizeBytes ∧
+    v.id = Int.ofNat idx ∧
+    v.kind = e.kind ∧
+    v.elem = e.elem ∧
+    v.count_or_lanes = e.count_or_lanes ∧
+    v.layout = e.layout ∧
     v.flags = e.flags := by
   simp [projectTypeView, h]
 
 /-- When `idx < arena.fns.length`, every projected field of `projectFnView` matches
-the underlying table entry verbatim. -/
+the handle index and underlying table entry verbatim. -/
 theorem projectFnView_sound_valid (arena : LayeredIrArena) (idx : Nat)
     (h : idx < arena.fns.length) :
     let v := projectFnView arena idx
     let e := arena.fns[idx]
     v.valid = true ∧
-    v.nameSym = e.nameSym ∧
-    v.retTypeIdx = e.retTypeIdx ∧
-    v.paramCount = e.paramCount ∧
-    v.entryExprIdx = e.entryExprIdx ∧
-    v.flags = e.flags := by
+    v.id = Int.ofNat idx ∧
+    v.name_sym = e.name_sym ∧
+    v.ret_type = e.ret_type ∧
+    v.param_start = e.param_start ∧
+    v.param_count = e.param_count ∧
+    v.err_type = e.err_type ∧
+    v.eff_mask = e.eff_mask ∧
+    v.abi_flags = e.abi_flags := by
   simp [projectFnView, h]
 
 /-- When `idx < arena.exprs.length`, every projected field of `projectExprView` matches
-the underlying table entry verbatim. -/
+the handle index and underlying table entry verbatim. -/
 theorem projectExprView_sound_valid (arena : LayeredIrArena) (idx : Nat)
     (h : idx < arena.exprs.length) :
     let v := projectExprView arena idx
     let e := arena.exprs[idx]
     v.valid = true ∧
-    v.opTag = e.opTag ∧
-    v.typeIdx = e.typeIdx ∧
-    v.lhsIdx = e.lhsIdx ∧
-    v.rhsIdx = e.rhsIdx ∧
-    v.flags = e.flags := by
+    v.id = Int.ofNat idx ∧
+    v.op = e.op ∧
+    v.ty = e.ty ∧
+    v.lhs = e.lhs ∧
+    v.rhs = e.rhs ∧
+    v.aux = e.aux ∧
+    v.flags = e.flags ∧
+    v.fn_idx = e.fn_idx := by
   simp [projectExprView, h]
 
 /-- Out-of-bounds `projectTypeView` fails closed with `invalidTypeView` (`-1` / `0` sentinels). -/
@@ -1164,27 +1218,41 @@ theorem projectExprView_append_stable (arena : LayeredIrArena) (entry : Fc2ExprE
 
 private def sampleLayeredArena : LayeredIrArena :=
   { types := [
-      { kindTag := 1, elemTypeIdx := -1, sizeBytes := 8, flags := 0 },
-      { kindTag := 2, elemTypeIdx := 0, sizeBytes := 8, flags := 1 }
+      { kind := 1, elem := -1, count_or_lanes := 0, layout := 0, flags := 0 },
+      { kind := 2, elem := 0, count_or_lanes := 4, layout := 1, flags := 1 }
     ]
     fns := [
-      { nameSym := 100, retTypeIdx := 0, paramCount := 1, entryExprIdx := 0, flags := 0 }
+      { name_sym := 100
+        ret_type := 0
+        param_start := 0
+        param_count := 1
+        err_type := -1
+        eff_mask := 0
+        abi_flags := 0 }
     ]
     exprs := [
-      { opTag := 10, typeIdx := 0, lhsIdx := -1, rhsIdx := -1, flags := 0 }
+      { op := 10, ty := 0, lhs := -1, rhs := -1, aux := 0, flags := 0, fn_idx := 0 }
     ] }
 
-/-- Witness: in-bounds projections return `valid = true` and exact table fields. -/
+/-- Witness: in-bounds projections return `valid = true`, handle `id`, and exact table fields. -/
 theorem layered_view_valid_projection_witness :
     projectTypeView sampleLayeredArena 1 =
-      { valid := true, kindTag := 2, elemTypeIdx := 0, sizeBytes := 8, flags := 1 } ∧
+      { valid := true, id := 1, kind := 2, elem := 0, count_or_lanes := 4, layout := 1, flags := 1 } ∧
     projectFnView sampleLayeredArena 0 =
-      { valid := true, nameSym := 100, retTypeIdx := 0, paramCount := 1, entryExprIdx := 0, flags := 0 } ∧
+      { valid := true
+        id := 0
+        name_sym := 100
+        ret_type := 0
+        param_start := 0
+        param_count := 1
+        err_type := -1
+        eff_mask := 0
+        abi_flags := 0 } ∧
     projectExprView sampleLayeredArena 0 =
-      { valid := true, opTag := 10, typeIdx := 0, lhsIdx := -1, rhsIdx := -1, flags := 0 } := by
+      { valid := true, id := 0, op := 10, ty := 0, lhs := -1, rhs := -1, aux := 0, flags := 0, fn_idx := 0 } := by
   decide
 
-/-- Witness: out-of-bounds handles fail closed with `valid = false` and sentinel fields (`-1` / `0`). -/
+/-- Witness: out-of-bounds handles fail closed with `valid = false` and exact Stage-1 sentinels. -/
 theorem layered_view_oob_fail_closed_witness :
     projectTypeView sampleLayeredArena 2 = invalidTypeView ∧
     projectFnView sampleLayeredArena 1 = invalidFnView ∧
@@ -1193,8 +1261,16 @@ theorem layered_view_oob_fail_closed_witness :
 
 /-- Witness: appending to downstream layers (`exprs`, `fns`) leaves upstream projections unchanged. -/
 theorem layered_view_non_interference_witness :
-    let eNew : Fc2ExprEntry := { opTag := 20, typeIdx := 1, lhsIdx := 0, rhsIdx := 0, flags := 3 }
-    let fNew : Fc2FnEntry := { nameSym := 200, retTypeIdx := 1, paramCount := 2, entryExprIdx := 1, flags := 1 }
+    let eNew : Fc2ExprEntry :=
+      { op := 20, ty := 1, lhs := 0, rhs := 0, aux := 2, flags := 3, fn_idx := 0 }
+    let fNew : Fc2FnEntry :=
+      { name_sym := 200
+        ret_type := 1
+        param_start := 1
+        param_count := 2
+        err_type := 0
+        eff_mask := 1
+        abi_flags := 1 }
     let arena1 := appendExpr sampleLayeredArena eNew
     let arena2 := appendFn arena1 fNew
     projectTypeView arena2 0 = projectTypeView sampleLayeredArena 0 ∧
@@ -1203,7 +1279,8 @@ theorem layered_view_non_interference_witness :
 
 /-- Witness: appending a new expression preserves previously valid expression handle projections. -/
 theorem layered_view_monotonic_append_witness :
-    let eNew : Fc2ExprEntry := { opTag := 20, typeIdx := 1, lhsIdx := 0, rhsIdx := 0, flags := 3 }
+    let eNew : Fc2ExprEntry :=
+      { op := 20, ty := 1, lhs := 0, rhs := 0, aux := 2, flags := 3, fn_idx := 0 }
     let arena1 := appendExpr sampleLayeredArena eNew
     projectExprView arena1 0 = projectExprView sampleLayeredArena 0 ∧
     (projectExprView arena1 1).valid = true := by
