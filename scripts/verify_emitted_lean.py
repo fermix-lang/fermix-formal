@@ -37,7 +37,7 @@ AXIOM_LINE = re.compile(
 
 
 AXIOM_DECL_RE = re.compile(
-    r"(?:^[ \t]*|;\s*|\bin\s+)"
+    r"(?:^[ \t]*|;\s*|\bin\s+|\bwhere\s+|\bmutual\s+|\)\s*|\]\s*)"
     r"(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|unsafe|scoped|local)\s+)*"
     r"axiom\b",
     re.MULTILINE,
@@ -48,6 +48,31 @@ IMPORT_DECL_RE = re.compile(
     r"import\b",
     re.MULTILINE,
 )
+THEOREM_DECL_RE = re.compile(
+    r"(?:^[ \t]*|;\s*)"
+    r"(?:@\[[^\]]*\]\s*|(?:private|protected|public|noncomputable|scoped|local)\s+)*"
+    r"(?:theorem|lemma)\s+([^\s:({\[]+)",
+    re.MULTILINE,
+)
+DISALLOWED_AXIOMS = {"sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler"}
+FORBIDDEN_KEYWORDS = (
+    "sorry",
+    "admit",
+    "native_decide",
+    "axiom",
+    "partial",
+    "unsafe",
+    "opaque",
+    "implemented_by",
+    "extern",
+    "run_cmd",
+    "elab",
+    "macro",
+    "syntax",
+    "initialize",
+    "builtin_initialize",
+)
+FORBIDDEN_DIRECTIVES_RE = re.compile(r"(?:^[ \t]*|;\s*)#eval\b", re.MULTILINE)
 _CHAR_LITERAL_RE = re.compile(
     r"'(?:"
     r"\\(?:['\"\\nrt0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]+\}|U[0-9A-Fa-f]{8})"
@@ -141,6 +166,23 @@ def strip_comments(src: str) -> str:
     return "".join(out)
 
 
+def find_declared_theorems(code: str) -> list[str]:
+    """Return every top-level `theorem` / `lemma` name declared in stripped Lean code."""
+    seen_names: list[str] = []
+    for m in THEOREM_DECL_RE.finditer(code):
+        name = m.group(1).strip("«»")
+        if name not in seen_names:
+            seen_names.append(name)
+    return seen_names
+
+
+def _theorem_covered(declared: str, printed_names: set[str]) -> bool:
+    if declared in printed_names:
+        return True
+    suffix = f".{declared}"
+    return any(p.endswith(suffix) for p in printed_names)
+
+
 def verify_file(path: Path) -> int:
     if not path.is_file():
         print(f"ERROR: file not found: {path}", file=sys.stderr)
@@ -164,18 +206,24 @@ def verify_file(path: Path) -> int:
         return 1
 
     code = strip_comments(raw)
-    if IMPORT_DECL_RE.search(code):
+    if IMPORT_DECL_RE.search(code) or re.search(r"\bmeta\s+import\b", code):
         print(f"ERROR: emitted obligation {path} must not contain `import` statements", file=sys.stderr)
         return 1
-
-    for kw in ("sorry", "admit", "native_decide"):
-        if re.search(rf"\b{kw}\b", code):
-            print(f"ERROR: forbidden `{kw}` in {path}", file=sys.stderr)
-            return 1
 
     if AXIOM_DECL_RE.search(code):
         print(f"ERROR: custom `axiom` declaration forbidden in {path}", file=sys.stderr)
         return 1
+
+    for kw in FORBIDDEN_KEYWORDS:
+        if re.search(rf"\b{kw}\b", code):
+            print(f"ERROR: forbidden `{kw}` in {path}", file=sys.stderr)
+            return 1
+
+    if FORBIDDEN_DIRECTIVES_RE.search(code):
+        print(f"ERROR: forbidden `#eval` directive in {path}", file=sys.stderr)
+        return 1
+
+    declared_theorems = find_declared_theorems(code)
 
     proc = subprocess.run(
         ["lean", "-D", "warningAsError=true", str(path)],
@@ -190,14 +238,17 @@ def verify_file(path: Path) -> int:
         print(f"ERROR: `lean -D warningAsError=true {path}` failed", file=sys.stderr)
         return 1
 
-    if "sorryAx" in output:
-        print(f"ERROR: `sorryAx` detected in {path}", file=sys.stderr)
-        return 1
+    for bad_ax in sorted(DISALLOWED_AXIOMS):
+        if bad_ax in output:
+            print(f"ERROR: `{bad_ax}` detected in {path}", file=sys.stderr)
+            return 1
 
     seen = 0
+    printed_names: set[str] = set()
     for m in AXIOM_LINE.finditer(output):
         seen += 1
         name = m.group(1)
+        printed_names.add(name)
         axioms_str = m.group(2)
         used = {a.strip() for a in axioms_str.split(",") if a.strip()} if axioms_str else set()
         extra = used - ALLOWED_AXIOMS
@@ -207,6 +258,15 @@ def verify_file(path: Path) -> int:
 
     if seen == 0:
         print(f"ERROR: no `#print axioms` audit output found in {path}", file=sys.stderr)
+        return 1
+
+    missing = [t for t in declared_theorems if not _theorem_covered(t, printed_names)]
+    if missing:
+        print(
+            f"ERROR: missing `#print axioms` verification for theorem(s) in {path}: "
+            f"{', '.join(missing)}",
+            file=sys.stderr,
+        )
         return 1
 
     print(
