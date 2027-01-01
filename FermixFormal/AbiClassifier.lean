@@ -3370,4 +3370,284 @@ theorem witness_i128_u128_sysv_vs_win64 :
     (classifyCall .win64Msvc .externC false tyI128 [tyU128]).args = [.byPtrInReg .rdx] := by
   decide
 
+/-! ## Canonical Primitive Type SSOT (`ABI_PRIM_*` ↔ `FC2_PRIM_*`, codes `0..16`)
+
+Formalizes the canonical 17-code primitive tag table shared by `fcore_v2.fmx` and `abi_ir.fmx`
+(`fermix-lang/fermix#1227`, `fermix-lang/fermix#1268`), ensuring exact round-trip bijection,
+fail-closed out-of-range guards, signed/unsigned and int/float disjointness, and partition laws.
+-/
+
+/-- Canonical primitive type tags shared across `ABI_PRIM_*` and `FC2_PRIM_*` (codes `0..16`). -/
+inductive CanonicalPrimTag where
+  | void  -- 0
+  | bool  -- 1
+  | i8    -- 2
+  | i16   -- 3
+  | i32   -- 4
+  | i64   -- 5
+  | u8    -- 6
+  | u16   -- 7
+  | u32   -- 8
+  | u64   -- 9
+  | usize -- 10
+  | isize -- 11
+  | f32   -- 12
+  | f64   -- 13
+  | char  -- 14
+  | str   -- 15
+  | cstr  -- 16
+  deriving DecidableEq, Repr, BEq
+
+namespace CanonicalPrimTag
+
+/-- Canonical integer code (`0..16`) matching `FC2_PRIM_VOID=0 .. FC2_PRIM_CSTR=16`. -/
+def toCode : CanonicalPrimTag → Int
+  | .void  => 0
+  | .bool  => 1
+  | .i8    => 2
+  | .i16   => 3
+  | .i32   => 4
+  | .i64   => 5
+  | .u8    => 6
+  | .u16   => 7
+  | .u32   => 8
+  | .u64   => 9
+  | .usize => 10
+  | .isize => 11
+  | .f32   => 12
+  | .f64   => 13
+  | .char  => 14
+  | .str   => 15
+  | .cstr  => 16
+
+/-- Fail-closed partial decoder from canonical integer code (`0..16`) to `CanonicalPrimTag`. -/
+def ofCode (c : Int) : Option CanonicalPrimTag :=
+  match c with
+  | 0  => some .void
+  | 1  => some .bool
+  | 2  => some .i8
+  | 3  => some .i16
+  | 4  => some .i32
+  | 5  => some .i64
+  | 6  => some .u8
+  | 7  => some .u16
+  | 8  => some .u32
+  | 9  => some .u64
+  | 10 => some .usize
+  | 11 => some .isize
+  | 12 => some .f32
+  | 13 => some .f64
+  | 14 => some .char
+  | 15 => some .str
+  | 16 => some .cstr
+  | _  => none
+
+/-- All 17 canonical primitive tags in ascending code order (`0..16`). -/
+def allTags : List CanonicalPrimTag :=
+  [.void, .bool, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64,
+   .usize, .isize, .f32, .f64, .char, .str, .cstr]
+
+end CanonicalPrimTag
+
+/-- Signed integer primitive predicate (`i8`, `i16`, `i32`, `i64`, `isize`). -/
+def fc2PrimIsSigned (c : Int) : Bool :=
+  (c >= 2 && c <= 5) || c == 11
+
+/-- Unsigned integer primitive predicate (`u8`, `u16`, `u32`, `u64`, `usize`). -/
+def fc2PrimIsUnsigned (c : Int) : Bool :=
+  c >= 6 && c <= 10
+
+/-- Integer primitive predicate (`i8..i64`, `u8..u64`, `usize`, `isize`, i.e. codes `2..11`). -/
+def fc2PrimIsInt (c : Int) : Bool :=
+  c >= 2 && c <= 11
+
+/-- Floating-point primitive predicate (`f32`, `f64`, i.e. codes `12..13`). -/
+def fc2PrimIsFloat (c : Int) : Bool :=
+  c == 12 || c == 13
+
+/-- Numeric primitive predicate (integers and floats, i.e. codes `2..13`). -/
+def fc2PrimIsNumeric (c : Int) : Bool :=
+  c >= 2 && c <= 13
+
+/-- Valid canonical primitive code predicate (`0..16`). -/
+def fc2PrimIsValid (c : Int) : Bool :=
+  c >= 0 && c <= 16
+
+/-- Canonical bit-width for primitive codes (`usize`/`isize` modeled as 64-bit on LP64/LLP64/AAPCS64;
+`char` is 32-bit Unicode scalar; `void`/`str`/`cstr` and OOB codes return `0`). -/
+def fc2PrimBitWidth (c : Int) : Nat :=
+  match c with
+  | 1  => 1
+  | 2  => 8
+  | 3  => 16
+  | 4  => 32
+  | 5  => 64
+  | 6  => 8
+  | 7  => 16
+  | 8  => 32
+  | 9  => 64
+  | 10 => 64
+  | 11 => 64
+  | 12 => 32
+  | 13 => 64
+  | 14 => 32
+  | _  => 0
+
+/-! ### Round-Trip Bijection Theorems -/
+
+/-- Encoding then decoding any `CanonicalPrimTag` recovers the exact tag. -/
+theorem canonicalPrim_ofCode_toCode (t : CanonicalPrimTag) :
+    CanonicalPrimTag.ofCode t.toCode = some t := by
+  cases t <;> rfl
+
+/-- Decoding a code `c` to `t` implies `t.toCode = c`. -/
+theorem canonicalPrim_toCode_ofCode {c : Int} {t : CanonicalPrimTag}
+    (h : CanonicalPrimTag.ofCode c = some t) :
+    t.toCode = c := by
+  unfold CanonicalPrimTag.ofCode at h
+  split at h <;> cases h <;> rfl
+
+/-- `toCode` is strictly injective across all 17 canonical tags. -/
+theorem canonicalPrim_toCode_injective {a b : CanonicalPrimTag}
+    (h : a.toCode = b.toCode) : a = b := by
+  have ha := canonicalPrim_ofCode_toCode a
+  have hb := canonicalPrim_ofCode_toCode b
+  rw [h] at ha
+  rw [ha] at hb
+  cases hb
+  rfl
+
+/-- `toCode` always lies within the canonical closed interval `[0, 16]`. -/
+theorem canonicalPrim_toCode_bounds (t : CanonicalPrimTag) :
+    0 ≤ t.toCode ∧ t.toCode ≤ 16 := by
+  cases t <;> decide
+
+/-! ### Fail-Closed Out-of-Range Guards -/
+
+/-- Any integer code outside `[0, 16]` fails closed to `none`. -/
+theorem canonicalPrim_ofCode_oob {c : Int} (h : c < 0 ∨ c > 16) :
+    CanonicalPrimTag.ofCode c = none := by
+  unfold CanonicalPrimTag.ofCode
+  split <;> try rfl
+  all_goals omega
+
+/-- Every classification predicate returns `false` on any out-of-range code (`c < 0 ∨ c > 16`). -/
+theorem fc2Prim_predicates_oob {c : Int} (h : c < 0 ∨ c > 16) :
+    fc2PrimIsSigned c = false ∧
+    fc2PrimIsUnsigned c = false ∧
+    fc2PrimIsInt c = false ∧
+    fc2PrimIsFloat c = false ∧
+    fc2PrimIsNumeric c = false ∧
+    fc2PrimIsValid c = false := by
+  unfold fc2PrimIsSigned fc2PrimIsUnsigned fc2PrimIsInt fc2PrimIsFloat
+    fc2PrimIsNumeric fc2PrimIsValid
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp <;> omega
+
+/-- `fc2PrimBitWidth` returns `0` on any out-of-range code (`c < 0 ∨ c > 16`). -/
+theorem fc2PrimBitWidth_oob {c : Int} (h : c < 0 ∨ c > 16) :
+    fc2PrimBitWidth c = 0 := by
+  unfold fc2PrimBitWidth
+  split <;> try rfl
+  all_goals omega
+
+/-! ### Disjointness & Partition Laws -/
+
+/-- Signed and unsigned primitive predicates are strictly disjoint. -/
+theorem fc2Prim_signed_unsigned_disjoint (c : Int) (h : fc2PrimIsSigned c = true) :
+    fc2PrimIsUnsigned c = false := by
+  unfold fc2PrimIsSigned at h
+  unfold fc2PrimIsUnsigned
+  simp at h ⊢
+  omega
+
+/-- `fc2PrimIsInt` partitions exactly into signed or unsigned primitive tags. -/
+theorem fc2Prim_int_eq_signed_or_unsigned (c : Int) :
+    fc2PrimIsInt c = (fc2PrimIsSigned c || fc2PrimIsUnsigned c) := by
+  unfold fc2PrimIsInt fc2PrimIsSigned fc2PrimIsUnsigned
+  apply Bool.eq_iff_iff.mpr
+  simp
+  omega
+
+/-- Integer and floating-point primitive predicates are strictly disjoint. -/
+theorem fc2Prim_int_float_disjoint (c : Int) (h : fc2PrimIsInt c = true) :
+    fc2PrimIsFloat c = false := by
+  unfold fc2PrimIsInt at h
+  unfold fc2PrimIsFloat
+  simp at h ⊢
+  omega
+
+/-- `fc2PrimIsNumeric` partitions exactly into integer or floating-point primitive tags. -/
+theorem fc2Prim_numeric_eq_int_or_float (c : Int) :
+    fc2PrimIsNumeric c = (fc2PrimIsInt c || fc2PrimIsFloat c) := by
+  unfold fc2PrimIsNumeric fc2PrimIsInt fc2PrimIsFloat
+  apply Bool.eq_iff_iff.mpr
+  simp
+  omega
+
+/-- `fc2PrimIsValid` holds iff `0 ≤ c ≤ 16`. -/
+theorem fc2Prim_valid_iff_range (c : Int) :
+    fc2PrimIsValid c = true ↔ 0 ≤ c ∧ c ≤ 16 := by
+  unfold fc2PrimIsValid
+  simp
+
+/-- Every canonical `CanonicalPrimTag` encodes to a valid code (`fc2PrimIsValid = true`). -/
+theorem fc2Prim_valid_of_toCode (t : CanonicalPrimTag) :
+    fc2PrimIsValid t.toCode = true := by
+  cases t <;> rfl
+
+/-- Every numeric code is a valid canonical primitive code. -/
+theorem fc2Prim_valid_of_numeric (c : Int) (h : fc2PrimIsNumeric c = true) :
+    fc2PrimIsValid c = true := by
+  unfold fc2PrimIsNumeric at h
+  unfold fc2PrimIsValid
+  simp at h ⊢
+  omega
+
+/-- Every valid code decodes to some `CanonicalPrimTag` (`isSome = true`). -/
+theorem canonicalPrim_ofCode_isSome_of_valid {c : Int} (h : fc2PrimIsValid c = true) :
+    (CanonicalPrimTag.ofCode c).isSome = true := by
+  rw [fc2Prim_valid_iff_range] at h
+  have : c = 0 ∨ c = 1 ∨ c = 2 ∨ c = 3 ∨ c = 4 ∨ c = 5 ∨ c = 6 ∨ c = 7 ∨ c = 8 ∨
+      c = 9 ∨ c = 10 ∨ c = 11 ∨ c = 12 ∨ c = 13 ∨ c = 14 ∨ c = 15 ∨ c = 16 := by omega
+  rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
+
+/-! ### Kernel-Checked `decide` Witnesses (`0..16` and OOB Sentinels `-1`, `17`, `99`) -/
+
+/-- Exact 17-entry code table and round-trip witness across all canonical primitives `0..16`. -/
+theorem witness_canonicalPrim_all17_roundtrip :
+    CanonicalPrimTag.allTags.length = 17 ∧
+    CanonicalPrimTag.allTags.map CanonicalPrimTag.toCode =
+      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] ∧
+    CanonicalPrimTag.allTags.all (fun t => CanonicalPrimTag.ofCode t.toCode == some t) = true ∧
+    CanonicalPrimTag.allTags.all (fun t => fc2PrimIsValid t.toCode) = true := by
+  decide
+
+/-- Classification witness covering all 17 canonical codes (`0..16`). -/
+theorem witness_fc2Prim_classifications_0_to_16 :
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsSigned = [2, 3, 4, 5, 11] ∧
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsUnsigned = [6, 7, 8, 9, 10] ∧
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsInt = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] ∧
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsFloat = [12, 13] ∧
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsNumeric =
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] ∧
+    ((List.range 17).map Int.ofNat).map fc2PrimBitWidth =
+      [0, 1, 8, 16, 32, 64, 8, 16, 32, 64, 64, 64, 32, 64, 32, 0, 0] := by
+  decide
+
+/-- Out-of-range sentinel witness (`-1`, `17`, `99`): fail-closed to `none`, all predicates `false`,
+bit-width `0`. -/
+theorem witness_fc2Prim_oob_sentinels :
+    let sentinels : List Int := [-1, 17, 99]
+    sentinels.all (fun c =>
+      CanonicalPrimTag.ofCode c == none &&
+      !fc2PrimIsSigned c &&
+      !fc2PrimIsUnsigned c &&
+      !fc2PrimIsInt c &&
+      !fc2PrimIsFloat c &&
+      !fc2PrimIsNumeric c &&
+      !fc2PrimIsValid c &&
+      fc2PrimBitWidth c == 0) = true := by
+  decide
+
 end FermixFormal.AbiClassifier
