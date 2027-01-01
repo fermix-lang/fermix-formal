@@ -154,6 +154,79 @@
       "name_pos",
       "tid",
       "mode"
+    ],
+    "Fc2FnHeaderView": [
+      "valid",
+      "fn_id",
+      "name_pos",
+      "ret_type",
+      "param_start",
+      "param_count",
+      "err_type",
+      "eff_mask",
+      "abi_flags",
+      "lparen_pos",
+      "body_lb",
+      "body_end",
+      "span_flags",
+      "where_start",
+      "where_end",
+      "where_first",
+      "where_count",
+      "expr_body_kind",
+      "body_blk",
+      "hdr_id",
+      "hdr_after_params",
+      "hdr_flags",
+      "hdr_res_ok",
+      "hdr_res_err",
+      "hdr_ret_tuple_pos",
+      "hdr_body_pos",
+      "hdr_body_end",
+      "hdr_has_block_body"
+    ],
+    "Fc2FnParamView": [
+      "valid",
+      "idx",
+      "ty",
+      "mode",
+      "name_pos",
+      "flags"
+    ],
+    "Fc2LayoutView": [
+      "valid",
+      "id",
+      "size_b",
+      "align_b",
+      "stride_b",
+      "op"
+    ],
+    "HirSymView": [
+      "valid",
+      "name_tok",
+      "ty_kind",
+      "ty_tok",
+      "flags",
+      "scope_depth",
+      "buf_len",
+      "buf_slot",
+      "decl_tok"
+    ],
+    "AbiStructView": [
+      "valid",
+      "idx",
+      "flags",
+      "name_pos",
+      "first_field",
+      "field_count"
+    ],
+    "AbiEnumView": [
+      "valid",
+      "idx",
+      "flags",
+      "name_pos",
+      "first_variant",
+      "variant_count"
     ]
   },
   "oob_sentinels": {
@@ -237,6 +310,79 @@
       "name_pos": -1,
       "tid": -1,
       "mode": 0
+    },
+    "Fc2FnHeaderView": {
+      "valid": false,
+      "fn_id": -1,
+      "name_pos": -1,
+      "ret_type": -1,
+      "param_start": -1,
+      "param_count": -1,
+      "err_type": -1,
+      "eff_mask": -1,
+      "abi_flags": -1,
+      "lparen_pos": -1,
+      "body_lb": -1,
+      "body_end": -1,
+      "span_flags": -1,
+      "where_start": -1,
+      "where_end": -1,
+      "where_first": -1,
+      "where_count": -1,
+      "expr_body_kind": -1,
+      "body_blk": -1,
+      "hdr_id": -1,
+      "hdr_after_params": -1,
+      "hdr_flags": -1,
+      "hdr_res_ok": -1,
+      "hdr_res_err": -1,
+      "hdr_ret_tuple_pos": -1,
+      "hdr_body_pos": -1,
+      "hdr_body_end": -1,
+      "hdr_has_block_body": false
+    },
+    "Fc2FnParamView": {
+      "valid": false,
+      "idx": -1,
+      "ty": -1,
+      "mode": -1,
+      "name_pos": -1,
+      "flags": 0
+    },
+    "Fc2LayoutView": {
+      "valid": false,
+      "id": -1,
+      "size_b": -1,
+      "align_b": -1,
+      "stride_b": -1,
+      "op": -1
+    },
+    "HirSymView": {
+      "valid": false,
+      "name_tok": -1,
+      "ty_kind": -1,
+      "ty_tok": -1,
+      "flags": 0,
+      "scope_depth": -1,
+      "buf_len": -1,
+      "buf_slot": -1,
+      "decl_tok": -1
+    },
+    "AbiStructView": {
+      "valid": false,
+      "idx": -1,
+      "flags": 0,
+      "name_pos": -1,
+      "first_field": -1,
+      "field_count": 0
+    },
+    "AbiEnumView": {
+      "valid": false,
+      "idx": -1,
+      "flags": 0,
+      "name_pos": -1,
+      "first_variant": -1,
+      "variant_count": 0
     }
   }
 }
