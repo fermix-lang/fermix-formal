@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "source_files": {
+    "fcore_v2": "bootstrap/stage1/src/fcore_v2.fmx",
+    "hir_cfg": "bootstrap/stage1/src/hir_cfg.fmx"
+  },
+  "constants": {
+    "FC2_PRIM": {
+      "VOID": 0,
+      "BOOL": 1,
+      "I8": 2,
+      "I16": 3,
+      "I32": 4,
+      "I64": 5,
+      "U8": 6,
+      "U16": 7,
+      "U32": 8,
+      "U64": 9,
+      "ISIZE": 10,
+      "USIZE": 11,
+      "F32": 12,
+      "F64": 13,
+      "STR": 14,
+      "CLOSURE": 15,
+      "CSTR": 16
+    },
+    "HIR_STMT": {
+      "DECL": 1,
+      "ASSIGN": 2,
+      "EXPR": 3,
+      "BUF_FILL": 4,
+      "BUF_WRITE": 5,
+      "COND": 6,
+      "RETURN": 7
+    },
+    "CFG_TERM": {
+      "JUMP": 1,
+      "BRANCH": 2,
+      "SWITCH": 3,
+      "RETURN": 4,
+      "BREAK": 5,
+      "CONTINUE": 6,
+      "UNREACHABLE": 7
+    },
+    "CFG_EDGE": {
+      "FALLTHROUGH": 1,
+      "TRUE": 2,
+      "FALSE": 3,
+      "SWITCH_ARM": 4,
+      "BACK": 5,
+      "BREAK": 6,
+      "CONTINUE": 7
+    }
+  },
+  "views": {
+    "Fc2TypeView": [
+      "valid",
+      "id",
+      "kind",
+      "elem",
+      "count_or_lanes",
+      "layout",
+      "flags"
+    ],
+    "Fc2FnView": [
+      "valid",
+      "id",
+      "name_sym",
+      "ret_type",
+      "param_start",
+      "param_count",
+      "err_type",
+      "eff_mask",
+      "abi_flags"
+    ],
+    "Fc2ExprView": [
+      "valid",
+      "id",
+      "op",
+      "ty",
+      "lhs",
+      "rhs",
+      "aux",
+      "flags",
+      "fn_idx"
+    ],
+    "HirStmtView": [
+      "valid",
+      "kind",
+      "a",
+      "b",
+      "c",
+      "extra"
+    ],
+    "HirBbSealView": [
+      "valid",
+      "tag",
+      "a",
+      "b",
+      "c"
+    ],
+    "HirEdgeView": [
+      "valid",
+      "tag",
+      "a",
+      "b",
+      "c"
+    ]
+  }
+}
