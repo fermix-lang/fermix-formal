@@ -5,10 +5,12 @@ Validates two boundaries:
 1. Optional Stage-1 source <-> snapshot sync (`--fermix-root <dir>`): parses live
    `bootstrap/stage1/src/fcore_v2.fmx` and `bootstrap/stage1/src/hir_cfg.fmx` and
    verifies every tracked constant table (`FC2_PRIM_*`, `HIR_STMT_*`, `CFG_TERM_*`,
-   `CFG_EDGE_*`) and read-only view struct (`Fc2*View`, `Hir*View`) matches
-   `scripts/ir_contract_snapshot.json` 1:1.
+   `CFG_EDGE_*`), read-only view struct (`Fc2*View`, `Hir*View`), and fail-closed
+   OOB sentinel literal matches `scripts/ir_contract_snapshot.json` 1:1.
 2. Snapshot <-> Lean 4 formalization sync (always runs): parses `FermixFormal/*.lean`
-   and rejects any tag-code swap, phantom/missing variant, or view-struct field drift.
+   and strictly requires every tracked tag classifier, view struct, and OOB sentinel
+   to exist and match the snapshot 1:1 (rejecting tag swaps, phantom/missing variants,
+   field drift, sentinel drift, or silently deleted definitions).
 """
 
 from __future__ import annotations
@@ -22,17 +24,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SNAPSHOT = ROOT / "scripts" / "ir_contract_snapshot.json"
 
-_CONST_RE = re.compile(r"^\s*(?:pub\s+)?const\s+([A-Z0-9_]+)\s*:\s*i64\s*=\s*(-?\d+)\s*;", re.MULTILINE)
+_CONST_RE = re.compile(
+    r"^\s*(?:pub\s+)?const\s+([A-Z0-9_]+)\s*:\s*i64\s*=\s*(-?\d+)\s*;", re.MULTILINE
+)
 _FMX_STRUCT_RE = re.compile(r"(?:pub\s+)?struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}", re.DOTALL)
 _FMX_FIELD_RE = re.compile(r"^\s*(?:pub\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*:", re.MULTILINE)
+_FMX_LIT_FIELD_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*([^,\n}]+)")
 
 _LEAN_STRUCT_RE = re.compile(
     r"structure\s+([A-Za-z0-9_]+)\s+where\b(.*?)(?=\n(?:deriving\b|structure\b|inductive\b|def\b|theorem\b|lemma\b|private\b|end\b|--\s*=|/-!)|\Z)",
     re.DOTALL,
 )
 _LEAN_FIELD_RE = re.compile(r"^\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*:", re.MULTILINE)
+_LEAN_ASSIGN_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*:=\s*(true|false|-?\d+)")
 
 # Canonical alias maps for Lean constructor names -> Stage-1 constant suffix
+_HIR_STMT_ALIASES = {
+    "decl": "DECL",
+    "assign": "ASSIGN",
+    "expr": "EXPR",
+    "buffill": "BUF_FILL",
+    "bufwrite": "BUF_WRITE",
+    "cond": "COND",
+    "ret": "RETURN",
+    "return": "RETURN",
+}
+
 _CFG_TERM_ALIASES = {
     "jump": "JUMP",
     "branch": "BRANCH",
@@ -60,6 +77,18 @@ _CFG_EDGE_ALIASES = {
     "continue": "CONTINUE",
 }
 
+_FC2_LEAN_OOB_DEFS = {
+    "Fc2TypeView": "invalidTypeView",
+    "Fc2FnView": "invalidFnView",
+    "Fc2ExprView": "invalidExprView",
+}
+
+_HIR_LEAN_OOB_DEFS = {
+    "HirStmtView": "projectHirStmtView",
+    "HirBbSealView": "projectHirBbSealView",
+    "HirEdgeView": "projectHirEdgeView",
+}
+
 
 def _strip_fmx_comments(text: str) -> str:
     return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
@@ -67,6 +96,19 @@ def _strip_fmx_comments(text: str) -> str:
 
 def _strip_lean_line_comments(text: str) -> str:
     return "\n".join(line.split("--", 1)[0] for line in text.splitlines())
+
+
+def _parse_sentinel_scalar(raw: str) -> bool | int | str:
+    val = raw.strip().rstrip(",").strip()
+    if val == "false":
+        return False
+    if val == "true":
+        return True
+    if re.fullmatch(r"-?\d+", val):
+        return int(val)
+    if re.fullmatch(r"[a-zA-Z0-9_]+_id_none\(\)", val):
+        return -1
+    return val
 
 
 def extract_fmx_constants(text: str, prefix: str) -> dict[str, int]:
@@ -89,6 +131,19 @@ def extract_fmx_struct_fields(text: str) -> dict[str, list[str]]:
     return out
 
 
+def extract_fmx_oob_sentinel(text: str, struct_name: str) -> dict[str, bool | int | str] | None:
+    """Extract the `return <struct_name>.{ valid: false, ... };` OOB sentinel literal."""
+    clean = _strip_fmx_comments(text)
+    pat = re.compile(rf"return\s+{re.escape(struct_name)}\.\{{([^}}]*)\}}", re.DOTALL)
+    for m in pat.finditer(clean):
+        fields: dict[str, bool | int | str] = {}
+        for fname, raw_val in _FMX_LIT_FIELD_RE.findall(m.group(1)):
+            fields[fname] = _parse_sentinel_scalar(raw_val)
+        if fields.get("valid") is False:
+            return fields
+    return None
+
+
 def extract_lean_struct_fields(text: str) -> dict[str, list[str]]:
     """Extract `{structure_name: [field_names...]}` from a `.lean` file."""
     clean = _strip_lean_line_comments(text)
@@ -106,12 +161,47 @@ def extract_lean_struct_fields(text: str) -> dict[str, list[str]]:
     return out
 
 
+def _extract_lean_def_block(text: str, def_name: str) -> str | None:
+    m = re.search(
+        rf"def\s+{re.escape(def_name)}\b.*?(?=\n(?:def\s|theorem\s|lemma\s|structure\s|inductive\s|/--|/-!)|\Z)",
+        text,
+        re.DOTALL,
+    )
+    return _strip_lean_line_comments(m.group(0)) if m else None
+
+
+def extract_lean_oob_sentinel(
+    text: str, def_name: str, *, after_none_arm: bool = False
+) -> dict[str, bool | int] | None:
+    """Extract a `{ valid := false, ... }` OOB sentinel struct literal from a Lean `def`."""
+    block = _extract_lean_def_block(text, def_name)
+    if block is None:
+        return None
+    region = block
+    if after_none_arm:
+        none_m = re.search(r"\|\s*none\s*=>\s*(.*)", block, re.DOTALL)
+        if not none_m:
+            return None
+        region = none_m.group(1)
+    brace_m = re.search(r"\{([^}]*)\}", region, re.DOTALL)
+    if not brace_m:
+        return None
+    fields: dict[str, bool | int] = {}
+    for fname, raw_val in _LEAN_ASSIGN_RE.findall(brace_m.group(1)):
+        if raw_val == "false":
+            fields[fname] = False
+        elif raw_val == "true":
+            fields[fname] = True
+        else:
+            fields[fname] = int(raw_val)
+    return fields if fields.get("valid") is False else None
+
+
 def extract_lean_to_code_map(text: str, fn_header: str) -> dict[str, int]:
     """Parse `def <fn_header> ... | .ctor => N` match arms."""
-    m = re.search(rf"def\s+{re.escape(fn_header)}\b.*?(?=\n(?:def\s|theorem\s|lemma\s|structure\s|inductive\s|/--|/-!)|\Z)", text, re.DOTALL)
-    if not m:
+    block = _extract_lean_def_block(text, fn_header)
+    if block is None:
         return {}
-    block = _strip_lean_line_comments(m.group(0))
     out: dict[str, int] = {}
     for ctor, val in re.findall(r"\|\s*\.([a-zA-Z0-9_]+)\s*=>\s*(-?\d+)", block):
         out[ctor.upper()] = int(val)
@@ -122,10 +212,9 @@ def extract_lean_tag_classifier_map(
     text: str, fn_name: str, aliases: dict[str, str]
 ) -> dict[str, int]:
     """Parse `def <fn_name> ... | N => .ctor` match arms into `{CANON_NAME: N}`."""
-    m = re.search(rf"def\s+{re.escape(fn_name)}\b.*?(?=\n(?:def\s|theorem\s|lemma\s|structure\s|inductive\s|/--|/-!)|\Z)", text, re.DOTALL)
-    if not m:
+    block = _extract_lean_def_block(text, fn_name)
+    if block is None:
         return {}
-    block = _strip_lean_line_comments(m.group(0))
     out: dict[str, int] = {}
     for val, ctor in re.findall(r"\|\s*(-?\d+)\s*=>\s*\.([a-zA-Z0-9_]+)", block):
         key = aliases.get(ctor.lower(), ctor.upper())
@@ -160,7 +249,7 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
                 f"stage1={actual} != snapshot={expected}"
             )
 
-    stage1_structs = {}
+    stage1_structs: dict[str, list[str]] = {}
     stage1_structs.update(extract_fmx_struct_fields(fc2_text))
     stage1_structs.update(extract_fmx_struct_fields(hir_text))
     for vname, expected_fields in snapshot["views"].items():
@@ -172,72 +261,110 @@ def check_stage1_against_snapshot(fermix_root: Path, snapshot: dict) -> list[str
                 f"Stage-1 view struct {vname} fields drifted from snapshot: "
                 f"stage1={actual_fields} != snapshot={expected_fields}"
             )
+
+    for vname, expected_oob in snapshot.get("oob_sentinels", {}).items():
+        src_text = fc2_text if vname.startswith("Fc2") else hir_text
+        actual_oob = extract_fmx_oob_sentinel(src_text, vname)
+        if actual_oob is None:
+            errors.append(f"Stage-1 missing OOB sentinel literal for {vname}")
+        elif actual_oob != expected_oob:
+            errors.append(
+                f"Stage-1 {vname} OOB sentinel drifted from snapshot: "
+                f"stage1={actual_oob} != snapshot={expected_oob}"
+            )
+
     return errors
 
 
 def check_lean_against_snapshot(formal_root: Path, snapshot: dict) -> list[str]:
-    """Verify Lean 4 formalization files match `ir_contract_snapshot.json` 1:1."""
+    """Verify Lean 4 formalization files strictly contain and match `ir_contract_snapshot.json` 1:1."""
     errors: list[str] = []
     expected_prim = snapshot["constants"]["FC2_PRIM"]
+    expected_oob_map = snapshot.get("oob_sentinels", {})
 
-    # 1. AbiClassifier.lean: CanonicalPrimTag.toCode must match FC2_PRIM 0..16 1:1
+    # 1. AbiClassifier.lean: CanonicalPrimTag.toCode must exist and match FC2_PRIM 0..16 1:1
     abi_path = formal_root / "FermixFormal" / "AbiClassifier.lean"
-    if abi_path.is_file():
+    if not abi_path.is_file():
+        errors.append("missing Lean module: FermixFormal/AbiClassifier.lean")
+    else:
         abi_text = abi_path.read_text(encoding="utf-8")
-        if "inductive CanonicalPrimTag" in abi_text:
-            actual_prim = extract_lean_to_code_map(abi_text, "toCode")
-            if not actual_prim:
-                actual_prim = extract_lean_to_code_map(abi_text, "CanonicalPrimTag.toCode")
-            if actual_prim != expected_prim:
-                errors.append(
-                    f"AbiClassifier.lean CanonicalPrimTag.toCode drifted from FC2_PRIM: "
-                    f"lean={actual_prim} != expected={expected_prim}"
-                )
+        actual_prim = extract_lean_to_code_map(abi_text, "toCode")
+        if not actual_prim:
+            actual_prim = extract_lean_to_code_map(abi_text, "CanonicalPrimTag.toCode")
+        if actual_prim != expected_prim:
+            errors.append(
+                f"AbiClassifier.lean CanonicalPrimTag.toCode drifted from FC2_PRIM: "
+                f"lean={actual_prim} != expected={expected_prim}"
+            )
 
-    # 2. CoreIrLowering.lean: Fc2TypeView / Fc2FnView / Fc2ExprView fields (when present)
+    # 2. CoreIrLowering.lean: Fc2TypeView / Fc2FnView / Fc2ExprView fields + OOB sentinels
     cil_path = formal_root / "FermixFormal" / "CoreIrLowering.lean"
-    if cil_path.is_file():
-        cil_structs = extract_lean_struct_fields(cil_path.read_text(encoding="utf-8"))
-        for vname in ("Fc2TypeView", "Fc2FnView", "Fc2ExprView"):
-            if vname in cil_structs:
-                expected_fields = snapshot["views"][vname]
-                if cil_structs[vname] != expected_fields:
+    if not cil_path.is_file():
+        errors.append("missing Lean module: FermixFormal/CoreIrLowering.lean")
+    else:
+        cil_text = cil_path.read_text(encoding="utf-8")
+        cil_structs = extract_lean_struct_fields(cil_text)
+        for vname, oob_def in _FC2_LEAN_OOB_DEFS.items():
+            expected_fields = snapshot["views"][vname]
+            if vname not in cil_structs:
+                errors.append(f"CoreIrLowering.lean missing required view structure {vname}")
+            elif cil_structs[vname] != expected_fields:
+                errors.append(
+                    f"CoreIrLowering.lean {vname} fields drifted from Stage-1: "
+                    f"lean={cil_structs[vname]} != expected={expected_fields}"
+                )
+            if vname in expected_oob_map:
+                actual_oob = extract_lean_oob_sentinel(cil_text, oob_def)
+                if actual_oob is None:
                     errors.append(
-                        f"CoreIrLowering.lean {vname} fields drifted from Stage-1: "
-                        f"lean={cil_structs[vname]} != expected={expected_fields}"
+                        f"CoreIrLowering.lean missing required OOB sentinel def {oob_def}"
+                    )
+                elif actual_oob != expected_oob_map[vname]:
+                    errors.append(
+                        f"CoreIrLowering.lean {oob_def} OOB sentinel drifted from Stage-1: "
+                        f"lean={actual_oob} != expected={expected_oob_map[vname]}"
                     )
 
-    # 3. VerifiedLowering.lean: Hir*View fields and CFG_TERM / CFG_EDGE tag maps (when present)
+    # 3. VerifiedLowering.lean: Hir*View fields + OOB sentinels + HIR_STMT / CFG_TERM / CFG_EDGE maps
     vl_path = formal_root / "FermixFormal" / "VerifiedLowering.lean"
-    if vl_path.is_file():
+    if not vl_path.is_file():
+        errors.append("missing Lean module: FermixFormal/VerifiedLowering.lean")
+    else:
         vl_text = vl_path.read_text(encoding="utf-8")
         vl_structs = extract_lean_struct_fields(vl_text)
-        for vname in ("HirStmtView", "HirBbSealView", "HirEdgeView"):
-            if vname in vl_structs:
-                expected_fields = snapshot["views"][vname]
-                if vl_structs[vname] != expected_fields:
-                    errors.append(
-                        f"VerifiedLowering.lean {vname} fields drifted from Stage-1: "
-                        f"lean={vl_structs[vname]} != expected={expected_fields}"
-                    )
-        if "def classifyCfgTermTag" in vl_text or "def classifyHirTermTag" in vl_text:
-            fn = "classifyCfgTermTag" if "def classifyCfgTermTag" in vl_text else "classifyHirTermTag"
-            actual_term = extract_lean_tag_classifier_map(vl_text, fn, _CFG_TERM_ALIASES)
-            expected_term = snapshot["constants"]["CFG_TERM"]
-            if actual_term != expected_term:
+        for vname, proj_def in _HIR_LEAN_OOB_DEFS.items():
+            expected_fields = snapshot["views"][vname]
+            if vname not in vl_structs:
+                errors.append(f"VerifiedLowering.lean missing required view structure {vname}")
+            elif vl_structs[vname] != expected_fields:
                 errors.append(
-                    f"VerifiedLowering.lean {fn} drifted from CFG_TERM: "
-                    f"lean={actual_term} != expected={expected_term}"
+                    f"VerifiedLowering.lean {vname} fields drifted from Stage-1: "
+                    f"lean={vl_structs[vname]} != expected={expected_fields}"
                 )
-        if "def classifyCfgEdgeTag" in vl_text:
-            actual_edge = extract_lean_tag_classifier_map(
-                vl_text, "classifyCfgEdgeTag", _CFG_EDGE_ALIASES
-            )
-            expected_edge = snapshot["constants"]["CFG_EDGE"]
-            if actual_edge != expected_edge:
+            if vname in expected_oob_map:
+                actual_oob = extract_lean_oob_sentinel(vl_text, proj_def, after_none_arm=True)
+                if actual_oob is None:
+                    errors.append(
+                        f"VerifiedLowering.lean missing required OOB sentinel in {proj_def}"
+                    )
+                elif actual_oob != expected_oob_map[vname]:
+                    errors.append(
+                        f"VerifiedLowering.lean {proj_def} OOB sentinel drifted from Stage-1: "
+                        f"lean={actual_oob} != expected={expected_oob_map[vname]}"
+                    )
+
+        classifiers = (
+            ("classifyHirStmtTag", _HIR_STMT_ALIASES, "HIR_STMT"),
+            ("classifyCfgTermTag", _CFG_TERM_ALIASES, "CFG_TERM"),
+            ("classifyCfgEdgeTag", _CFG_EDGE_ALIASES, "CFG_EDGE"),
+        )
+        for fn_name, aliases, group in classifiers:
+            actual_map = extract_lean_tag_classifier_map(vl_text, fn_name, aliases)
+            expected_map = snapshot["constants"][group]
+            if actual_map != expected_map:
                 errors.append(
-                    f"VerifiedLowering.lean classifyCfgEdgeTag drifted from CFG_EDGE: "
-                    f"lean={actual_edge} != expected={expected_edge}"
+                    f"VerifiedLowering.lean {fn_name} drifted from {group}: "
+                    f"lean={actual_map} != expected={expected_map}"
                 )
 
     return errors

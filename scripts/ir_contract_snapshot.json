@@ -1,5 +1,6 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "fermix_repo": "fermix-lang/fermix",
   "source_files": {
     "fcore_v2": "bootstrap/stage1/src/fcore_v2.fmx",
     "hir_cfg": "bootstrap/stage1/src/hir_cfg.fmx"
@@ -106,5 +107,60 @@
       "b",
       "c"
     ]
+  },
+  "oob_sentinels": {
+    "Fc2TypeView": {
+      "valid": false,
+      "id": -1,
+      "kind": -1,
+      "elem": -1,
+      "count_or_lanes": -1,
+      "layout": -1,
+      "flags": 0
+    },
+    "Fc2FnView": {
+      "valid": false,
+      "id": -1,
+      "name_sym": -1,
+      "ret_type": -1,
+      "param_start": -1,
+      "param_count": 0,
+      "err_type": -1,
+      "eff_mask": 0,
+      "abi_flags": 0
+    },
+    "Fc2ExprView": {
+      "valid": false,
+      "id": -1,
+      "op": -1,
+      "ty": -1,
+      "lhs": -1,
+      "rhs": -1,
+      "aux": 0,
+      "flags": 0,
+      "fn_idx": -1
+    },
+    "HirStmtView": {
+      "valid": false,
+      "kind": -1,
+      "a": -1,
+      "b": -1,
+      "c": -1,
+      "extra": -1
+    },
+    "HirBbSealView": {
+      "valid": false,
+      "tag": -1,
+      "a": -1,
+      "b": -1,
+      "c": -1
+    },
+    "HirEdgeView": {
+      "valid": false,
+      "tag": -1,
+      "a": -1,
+      "b": -1,
+      "c": 0
+    }
   }
 }

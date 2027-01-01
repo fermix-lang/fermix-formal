@@ -245,7 +245,7 @@ class TestVerifySsotGovernance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             _build_valid_repo(tmp)
-            with mock.patch.object(ssot, "ROOT", tmp):
+            with mock.patch.object(ssot, "ROOT", tmp), mock.patch.object(ssot, "check_ir_contract_sync"):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     rc = ssot.main()
