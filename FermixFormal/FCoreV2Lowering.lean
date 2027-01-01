@@ -759,4 +759,343 @@ theorem enveloped_lowering_rejects_bad_envelope_and_refs_witness :
 
 end EnvelopeLoweringWitnesses
 
+/-! ## 6. Checked / Guarded 64-Bit Integer Div/Rem/Shift Lowering (`fermix#552`) -/
+
+/-- Minimum signed 64-bit two's-complement word (`INT64_MIN = -2^63`). -/
+def checkedInt64MinWord : Word := 0x8000000000000000#64
+
+/-- Signed 64-bit two's-complement representation of `-1`. -/
+def checkedNegOneWord : Word := 0xFFFFFFFFFFFFFFFF#64
+
+/-- Bitmask `63` (`0x3F`) bounding a 64-bit shift count to `[0, 63]`. -/
+def checkedShiftMask63 : Word := 63#64
+
+/-- High-risk 64-bit integer div/rem/shift operators lowered with explicit C23 UB guards,
+corresponding 1:1 with `FCoreV2C23Bridge.C23IntUbOp`. -/
+inductive CheckedIntOp where
+  | sdiv
+  | srem
+  | udiv
+  | urem
+  | shl
+  | lshr
+  | ashr
+  deriving DecidableEq, Repr
+
+/-- Exact C23 UB-elimination guard for signed 64-bit `/` and `%`:
+`rhs ≠ 0 ∧ ¬(lhs = INT64_MIN ∧ rhs = -1)`. -/
+def checkedSignedDivGuard (lhs rhs : Word) : Bool :=
+  rhs != 0#64 && !(lhs == checkedInt64MinWord && rhs == checkedNegOneWord)
+
+/-- Exact C23 UB-elimination guard for unsigned 64-bit `/` and `%`: `rhs ≠ 0`. -/
+def checkedUnsignedDivGuard (rhs : Word) : Bool :=
+  rhs != 0#64
+
+/-- Exact C23 UB-elimination guard for 64-bit shifts: `0 ≤ shift.toInt ∧ shift.toInt < 64`. -/
+def checkedShiftAmountGuard64 (shift : Word) : Bool :=
+  decide (0 ≤ shift.toInt ∧ shift.toInt < 64)
+
+/-- Mask a 64-bit shift count with `& 63`. -/
+def checkedMaskShift64 (shift : Word) : Word :=
+  shift &&& checkedShiftMask63
+
+/-- Unified guard for `CheckedIntOp`, mirroring `FCoreV2C23Bridge.c23IntUbOpGuard`. -/
+def checkedIntOpGuard : CheckedIntOp → Word → Word → Bool
+  | .sdiv, l, r => checkedSignedDivGuard l r
+  | .srem, l, r => checkedSignedDivGuard l r
+  | .udiv, _, r => checkedUnsignedDivGuard r
+  | .urem, _, r => checkedUnsignedDivGuard r
+  | .shl, _, r => checkedShiftAmountGuard64 r
+  | .lshr, _, r => checkedShiftAmountGuard64 r
+  | .ashr, _, r => checkedShiftAmountGuard64 r
+
+/-- Exact `BitVec 64` reference semantics for `CheckedIntOp`, mirroring
+`FCoreV2C23Bridge.evalIntUbBv64`. -/
+def evalCheckedIntBv64 : CheckedIntOp → Word → Word → Word
+  | .sdiv, l, r => l.sdiv r
+  | .srem, l, r => l.srem r
+  | .udiv, l, r => l.udiv r
+  | .urem, l, r => l.umod r
+  | .shl, l, r => l <<< r.toNat
+  | .lshr, l, r => l >>> r.toNat
+  | .ashr, l, r => l.sshiftRight r.toNat
+
+/-- Source-level statement language extending `V2Stmt` with guarded 64-bit div/rem/shift
+operations and masked shifts over `V2State`. -/
+inductive V2CheckedStmt where
+  | base (s : V2Stmt)
+  | checkedAssign (dst : Nat) (op : CheckedIntOp) (lhs rhs : Expr)
+  | checkedShiftMaskedAssign (dst : Nat) (op : CheckedIntOp) (lhs rhs : Expr)
+  | seq (s1 s2 : V2CheckedStmt)
+  deriving DecidableEq, Repr
+
+/-- Big-step operational semantics for `V2CheckedStmt` over `V2State`:
+traps cleanly (`none`) iff the C23 UB guard fails (or a nested `V2Stmt` traps). -/
+def execV2CheckedStmt (proven : Nat → Bool) (st : V2State) : V2CheckedStmt → Option V2State
+  | .base s => execV2Stmt proven st s
+  | .checkedAssign dst op lhs rhs =>
+    let vl := evalExpr st.env lhs
+    let vr := evalExpr st.env rhs
+    if checkedIntOpGuard op vl vr then
+      some { st with env := updEnv st.env dst (evalCheckedIntBv64 op vl vr) }
+    else
+      none
+  | .checkedShiftMaskedAssign dst op lhs rhs =>
+    let vl := evalExpr st.env lhs
+    let vr := checkedMaskShift64 (evalExpr st.env rhs)
+    if checkedIntOpGuard op vl vr then
+      some { st with env := updEnv st.env dst (evalCheckedIntBv64 op vl vr) }
+    else
+      none
+  | .seq s1 s2 =>
+    match execV2CheckedStmt proven st s1 with
+    | some st1 => execV2CheckedStmt proven st1 s2
+    | none => none
+
+/-- Lowered target instructions extending `TargetInstr` with guarded 64-bit div/rem/shift and
+shift-mask instructions. -/
+inductive CheckedTargetInstr where
+  | base (i : TargetInstr)
+  | maskShift63
+  | applyCheckedIntOp (op : CheckedIntOp)
+  deriving DecidableEq, Repr
+
+/-- Single-step operational semantics for `CheckedTargetInstr` over `TargetState`. -/
+def stepCheckedTarget (proven : Nat → Bool) (ts : TargetState) :
+    CheckedTargetInstr → Option TargetState
+  | .base i => stepTarget proven ts i
+  | .maskShift63 =>
+    match ts.evalStack with
+    | r :: rest => some { ts with evalStack := checkedMaskShift64 r :: rest }
+    | [] => none
+  | .applyCheckedIntOp op =>
+    match ts.evalStack with
+    | r :: l :: rest =>
+      if checkedIntOpGuard op l r then
+        some { ts with evalStack := evalCheckedIntBv64 op l r :: rest }
+      else
+        none
+    | _ => none
+
+/-- Sequential execution of a lowered checked target instruction list. -/
+def evalCheckedTargetProg (proven : Nat → Bool) (ts : TargetState) :
+    List CheckedTargetInstr → Option TargetState
+  | [] => some ts
+  | i :: rest =>
+    match stepCheckedTarget proven ts i with
+    | some ts1 => evalCheckedTargetProg proven ts1 rest
+    | none => none
+
+theorem evalCheckedTargetProg_append (proven : Nat → Bool) (ts : TargetState)
+    (p1 p2 : List CheckedTargetInstr) :
+    evalCheckedTargetProg proven ts (p1 ++ p2) =
+      match evalCheckedTargetProg proven ts p1 with
+      | some ts1 => evalCheckedTargetProg proven ts1 p2
+      | none => none := by
+  induction p1 generalizing ts with
+  | nil => rfl
+  | cons i rest ih =>
+    simp only [List.cons_append, evalCheckedTargetProg]
+    cases stepCheckedTarget proven ts i with
+    | none => rfl
+    | some ts1 => exact ih ts1
+
+/-- Lift a base `TargetInstr` list into `CheckedTargetInstr`. -/
+def liftTargetInstrs (instrs : List TargetInstr) : List CheckedTargetInstr :=
+  instrs.map CheckedTargetInstr.base
+
+theorem evalCheckedTargetProg_lift (proven : Nat → Bool) (ts : TargetState)
+    (instrs : List TargetInstr) :
+    evalCheckedTargetProg proven ts (liftTargetInstrs instrs) =
+      evalTargetProg proven ts instrs := by
+  induction instrs generalizing ts with
+  | nil => rfl
+  | cons i rest ih =>
+    simp only [liftTargetInstrs, List.map_cons, evalCheckedTargetProg, stepCheckedTarget,
+      evalTargetProg]
+    cases stepTarget proven ts i with
+    | none => rfl
+    | some ts1 => exact ih ts1
+
+/-- Multi-step lowering of `V2CheckedStmt` into `CheckedTargetInstr`. -/
+def lowerV2CheckedStmt : V2CheckedStmt → List CheckedTargetInstr
+  | .base s => liftTargetInstrs (lowerV2Stmt s)
+  | .checkedAssign dst op lhs rhs =>
+    liftTargetInstrs (lowerExpr lhs) ++
+    liftTargetInstrs (lowerExpr rhs) ++
+    [.applyCheckedIntOp op, .base (.popReg dst)]
+  | .checkedShiftMaskedAssign dst op lhs rhs =>
+    liftTargetInstrs (lowerExpr lhs) ++
+    liftTargetInstrs (lowerExpr rhs) ++
+    [.maskShift63, .applyCheckedIntOp op, .base (.popReg dst)]
+  | .seq s1 s2 => lowerV2CheckedStmt s1 ++ lowerV2CheckedStmt s2
+
+/-- **Checked Div/Rem/Shift Statement Lowering Soundness**:
+Executing `lowerV2CheckedStmt s` on `liftState st stk` matches `execV2CheckedStmt proven st s`
+verbatim, trapping cleanly (`none`) iff the C23 UB guard (or a nested base `V2Stmt`) fails and
+otherwise storing the exact `BitVec 64` result while preserving `stk`. -/
+theorem lowerV2CheckedStmt_sound (proven : Nat → Bool) (st : V2State) (stk : List Word)
+    (s : V2CheckedStmt) :
+    evalCheckedTargetProg proven (liftState st stk) (lowerV2CheckedStmt s) =
+      (execV2CheckedStmt proven st s).map (fun st' => liftState st' stk) := by
+  induction s generalizing st stk with
+  | base s =>
+    simp only [lowerV2CheckedStmt, evalCheckedTargetProg_lift, execV2CheckedStmt]
+    exact lowerV2Stmt_sound proven st stk s
+  | checkedAssign dst op lhs rhs =>
+    simp only [lowerV2CheckedStmt, evalCheckedTargetProg_append, evalCheckedTargetProg_lift,
+      lowerExpr_sound, evalCheckedTargetProg, stepCheckedTarget, stepTarget, execV2CheckedStmt,
+      liftState]
+    cases h : checkedIntOpGuard op (evalExpr st.env lhs) (evalExpr st.env rhs) <;> rfl
+  | checkedShiftMaskedAssign dst op lhs rhs =>
+    simp only [lowerV2CheckedStmt, evalCheckedTargetProg_append, evalCheckedTargetProg_lift,
+      lowerExpr_sound, evalCheckedTargetProg, stepCheckedTarget, stepTarget, execV2CheckedStmt,
+      liftState]
+    cases h : checkedIntOpGuard op (evalExpr st.env lhs)
+        (checkedMaskShift64 (evalExpr st.env rhs)) <;> rfl
+  | seq s1 s2 ih1 ih2 =>
+    simp only [lowerV2CheckedStmt, evalCheckedTargetProg_append, ih1, execV2CheckedStmt]
+    cases h1 : execV2CheckedStmt proven st s1 with
+    | none => rfl
+    | some st1 => exact ih2 st1 stk
+
+/-- **Exact Trap-iff-Guard-Fails Characterization**:
+Lowering and executing a single `checkedAssign` traps (`= none`) iff `checkedIntOpGuard` fails,
+and otherwise succeeds with the exact `evalCheckedIntBv64` result written to register `dst`. -/
+theorem lowerCheckedAssign_trap_iff_guard_fails (proven : Nat → Bool) (st : V2State)
+    (stk : List Word) (dst : Nat) (op : CheckedIntOp) (lhs rhs : Expr) :
+    let vl := evalExpr st.env lhs
+    let vr := evalExpr st.env rhs
+    (evalCheckedTargetProg proven (liftState st stk)
+      (lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)) = none ↔
+      checkedIntOpGuard op vl vr = false) ∧
+    (checkedIntOpGuard op vl vr = true →
+      evalCheckedTargetProg proven (liftState st stk)
+        (lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)) =
+        some (liftState { st with env := updEnv st.env dst (evalCheckedIntBv64 op vl vr) } stk)) := by
+  intro vl vr
+  rw [lowerV2CheckedStmt_sound]
+  simp only [execV2CheckedStmt]
+  cases h : checkedIntOpGuard op vl vr with
+  | false => simp [vl, vr]
+  | true => simp [vl, vr]
+
+/-- Compile-time Seam 1 envelope-guarded gate for `V2CheckedStmt`. -/
+def compileEnvelopedCheckedV2Stmt (envBuf : List Byte) (mod : FCoreV2Module) (s : V2CheckedStmt) :
+    Except WireEnvelopeError (ValidatedWireEnvelope × List CheckedTargetInstr) :=
+  match validateEnvelopedModule envBuf mod with
+  | .error e => .error e
+  | .ok ve => .ok (ve, lowerV2CheckedStmt s)
+
+/-- Execute Seam 1 envelope-validated checked div/rem/shift lowering. -/
+def lowerEnvelopedCheckedV2Stmt (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2CheckedStmt) :
+    Except WireEnvelopeError (ValidatedWireEnvelope × Option TargetState) :=
+  match compileEnvelopedCheckedV2Stmt envBuf mod s with
+  | .error e => .error e
+  | .ok (ve, instrs) => .ok (ve, evalCheckedTargetProg proven (liftState st stk) instrs)
+
+/-- **Seam 1 Fail-Closed Gate for Checked Div/Rem/Shift Lowering**:
+Any envelope error or malformed module reference immediately halts compilation and execution. -/
+theorem lowerEnvelopedCheckedV2Stmt_fail_closed (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2CheckedStmt)
+    (e : WireEnvelopeError) (herr : validateEnvelopedModule envBuf mod = .error e) :
+    compileEnvelopedCheckedV2Stmt envBuf mod s = .error e ∧
+    lowerEnvelopedCheckedV2Stmt envBuf mod proven st stk s = .error e := by
+  simp [compileEnvelopedCheckedV2Stmt, lowerEnvelopedCheckedV2Stmt, herr]
+
+/-- **Seam 1 Envelope-Guarded Checked Lowering Soundness**:
+Whenever `lowerEnvelopedCheckedV2Stmt` accepts and lowers a `V2CheckedStmt`, the envelope satisfies
+`WireEnvelopeValid`, the module satisfies `ModuleValid`, and target execution matches
+`execV2CheckedStmt` verbatim (trapping cleanly iff a C23 UB guard or nested base statement fails). -/
+theorem lowerEnvelopedCheckedV2Stmt_sound (envBuf : List Byte) (mod : FCoreV2Module)
+    (proven : Nat → Bool) (st : V2State) (stk : List Word) (s : V2CheckedStmt)
+    (ve : ValidatedWireEnvelope) (res : Option TargetState)
+    (h : lowerEnvelopedCheckedV2Stmt envBuf mod proven st stk s = .ok (ve, res)) :
+    validateWireEnvelope envBuf = .ok ve ∧
+    WireEnvelopeValid ve ∧
+    ModuleValid mod ∧
+    res = (execV2CheckedStmt proven st s).map (fun st' => liftState st' stk) := by
+  unfold lowerEnvelopedCheckedV2Stmt compileEnvelopedCheckedV2Stmt at h
+  cases hVal : validateEnvelopedModule envBuf mod with
+  | error e => simp [hVal] at h
+  | ok ve' =>
+    simp only [hVal, Except.ok.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨hVeEq, hResEq⟩
+    subst hVeEq
+    have hs := validateEnvelopedModule_sound envBuf mod ve' hVal
+    refine ⟨hs.1, hs.2.1, hs.2.2, ?_⟩
+    rw [← hResEq, lowerV2CheckedStmt_sound]
+
+/-- Kernel-checked witness: valid guarded execution of `sdiv`, `srem`, `udiv`, `urem`, `shl`,
+`lshr`, and `ashr` writes the exact `BitVec 64` result and preserves stack `stk`. -/
+theorem checked_div_shift_valid_witness :
+    let st : V2State := { env := fun _ => 0#64, mem := fun _ => 0#8, lastBytes := [] }
+    let proven : Nat → Bool := fun _ => false
+    let run := fun op l r =>
+      (evalCheckedTargetProg proven (liftState st [99#64])
+        (lowerV2CheckedStmt (.checkedAssign 0 op (.const l) (.const r)))).map
+        (fun ts => (ts.regs 0, ts.evalStack))
+    run .sdiv 42#64 3#64 = some (14#64, [99#64]) ∧
+    run .srem 42#64 5#64 = some (2#64, [99#64]) ∧
+    run .udiv 42#64 6#64 = some (7#64, [99#64]) ∧
+    run .urem 42#64 8#64 = some (2#64, [99#64]) ∧
+    run .shl 1#64 4#64 = some (16#64, [99#64]) ∧
+    run .lshr checkedInt64MinWord 1#64 = some (0x4000000000000000#64, [99#64]) ∧
+    run .ashr checkedInt64MinWord 1#64 = some (0xC000000000000000#64, [99#64]) := by
+  decide
+
+/-- Kernel-checked counterexample witness: guarded lowering traps cleanly (`none`) on
+division/remainder by zero, `INT64_MIN / -1`, `INT64_MIN % -1`, and shifts `>= 64` or negative,
+while masked shifts eliminate out-of-range shift traps. -/
+theorem checked_div_shift_trap_witness :
+    let st : V2State := { env := fun _ => 0#64, mem := fun _ => 0#8, lastBytes := [] }
+    let proven : Nat → Bool := fun _ => false
+    let isTrapped := fun op l r =>
+      (evalCheckedTargetProg proven (liftState st [])
+        (lowerV2CheckedStmt (.checkedAssign 0 op (.const l) (.const r)))).isNone
+    let runMasked := fun op l r =>
+      (evalCheckedTargetProg proven (liftState st [])
+        (lowerV2CheckedStmt (.checkedShiftMaskedAssign 0 op (.const l) (.const r)))).map
+        (fun ts => ts.regs 0)
+    isTrapped .sdiv 42#64 0#64 = true ∧
+    isTrapped .srem 42#64 0#64 = true ∧
+    isTrapped .udiv 42#64 0#64 = true ∧
+    isTrapped .urem 42#64 0#64 = true ∧
+    isTrapped .sdiv checkedInt64MinWord checkedNegOneWord = true ∧
+    isTrapped .srem checkedInt64MinWord checkedNegOneWord = true ∧
+    isTrapped .shl 1#64 64#64 = true ∧
+    isTrapped .lshr 1#64 64#64 = true ∧
+    isTrapped .ashr 1#64 65#64 = true ∧
+    isTrapped .shl 1#64 checkedNegOneWord = true ∧
+    runMasked .shl 1#64 64#64 = some 1#64 ∧
+    runMasked .ashr checkedInt64MinWord checkedNegOneWord = some checkedNegOneWord := by
+  decide
+
+section CheckedEnvelopeLoweringWitnesses
+set_option maxRecDepth 8192
+
+/-- Concrete witness: valid `FMX-ENV-V1` envelope + valid module lowers and executes checked
+`sdiv`, while bad schema, bad checksum, and bad section ref fail closed. -/
+theorem enveloped_checked_lowering_witness :
+    let okEnv := emitWireEnvelope sampleWireAbiHash sampleWirePayload
+    let badVer := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=1 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc5\n"
+    let badCsum := bytesOfAscii "; FMX-ENV-V1 schema=fcore_v2_hir_cfg ir_ver=2 abi_hash=1a2b3c4d hir_cfg_lowered=1 payload_len=0 checksum=811c9dc4\n"
+    let okMod : FCoreV2Module :=
+      { types := [⟨.struct, 0, 0, { resilient := true }⟩]
+      , layouts := [⟨.opaqueVwt fmx1Magic⟩]
+      , fnSigs := [⟨1, 0, 0, 1, none, {}, { isPub := true }⟩]
+      , params := [⟨0, .inMode, 2⟩]
+      , globals := [⟨0, .bytes, 0, 2, { isConst := true, tlsForbidden := true }⟩]
+      , dataBlob := [0x46#8, 0x4D#8] }
+    let badMod := { okMod with fnSigs := [⟨1, 7, 0, 1, none, {}, { isPub := true }⟩] }
+    let stmt : V2CheckedStmt := .checkedAssign 0 .sdiv (.const 42#64) (.const 3#64)
+    (compileEnvelopedCheckedV2Stmt okEnv okMod stmt).isOk = true ∧
+    compileEnvelopedCheckedV2Stmt badVer okMod stmt = .error .badSchema ∧
+    compileEnvelopedCheckedV2Stmt badCsum okMod stmt = .error .badChecksum ∧
+    compileEnvelopedCheckedV2Stmt okEnv badMod stmt = .error .badSectionRef := by
+  decide
+
+end CheckedEnvelopeLoweringWitnesses
+
 end FermixFormal.FCoreV2Lowering

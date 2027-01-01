@@ -441,4 +441,274 @@ theorem non_safe_mem_flags_rejected_witness :
   have hsafe := h _ hmem
   simp [C23StepSafe] at hsafe
 
+/-! ## 6. High-Risk C23 64-Bit Integer UB Semantics & Defense Theorems (`fermix#552` P1)
+
+Explicit restricted-C23 operational semantics, exact guards, UB-freedom defense theorems, and
+kernel-checked counterexample witnesses covering:
+- Signed 64-bit division and remainder (`sdiv`, `srem`): UB on `divisor = 0` or
+  `(dividend = INT64_MIN ∧ divisor = -1)`.
+- Unsigned 64-bit division and remainder (`udiv`, `urem`): UB on `divisor = 0`.
+- 64-bit shifts (`shl`, `lshr`, `ashr`): UB on `shift ≥ 64` or negative signed shift; UB-free
+  when `shift.toNat < 64` or masked with `& 63`.
+
+Pure-kernel Lean 4: zero `sorry`, zero `native_decide`, zero custom axioms. -/
+
+/-- Minimum signed 64-bit two's-complement word (`INT64_MIN = -2^63`). -/
+def int64MinWord : Word := 0x8000000000000000#64
+
+/-- Signed 64-bit two's-complement representation of `-1`. -/
+def negOneWord : Word := 0xFFFFFFFFFFFFFFFF#64
+
+/-- Bitmask `63` (`0x3F`) bounding a 64-bit shift amount to `[0, 63]`. -/
+def shiftMask63 : Word := 63#64
+
+/-- High-risk C23 64-bit integer operations with undefined-behavior boundaries. -/
+inductive C23IntUbOp where
+  | sdiv
+  | srem
+  | udiv
+  | urem
+  | shl
+  | lshr
+  | ashr
+  deriving Repr, DecidableEq
+
+/-- Exact guard for signed 64-bit `/` and `%`:
+`divisor ≠ 0 ∧ ¬(dividend = INT64_MIN ∧ divisor = -1)`. -/
+def signedDivGuard (lhs rhs : Word) : Bool :=
+  rhs != 0#64 && !(lhs == int64MinWord && rhs == negOneWord)
+
+/-- Exact guard for unsigned 64-bit `/` and `%`: `divisor ≠ 0`. -/
+def unsignedDivGuard (rhs : Word) : Bool :=
+  rhs != 0#64
+
+/-- Exact guard for 64-bit shifts: `0 ≤ shift.toInt ∧ shift.toInt < 64`. -/
+def shiftAmountGuard64 (shift : Word) : Bool :=
+  decide (0 ≤ shift.toInt ∧ shift.toInt < 64)
+
+/-- Mask a 64-bit shift count with `& 63`. -/
+def maskShift64 (shift : Word) : Word :=
+  shift &&& shiftMask63
+
+/-- Unified C23 UB-elimination guard for `C23IntUbOp`. -/
+def c23IntUbOpGuard : C23IntUbOp → Word → Word → Bool
+  | .sdiv, l, r => signedDivGuard l r
+  | .srem, l, r => signedDivGuard l r
+  | .udiv, _, r => unsignedDivGuard r
+  | .urem, _, r => unsignedDivGuard r
+  | .shl, _, r => shiftAmountGuard64 r
+  | .lshr, _, r => shiftAmountGuard64 r
+  | .ashr, _, r => shiftAmountGuard64 r
+
+/-- Exact `BitVec 64` reference semantics for `C23IntUbOp`. -/
+def evalIntUbBv64 : C23IntUbOp → Word → Word → Word
+  | .sdiv, l, r => l.sdiv r
+  | .srem, l, r => l.srem r
+  | .udiv, l, r => l.udiv r
+  | .urem, l, r => l.umod r
+  | .shl, l, r => l <<< r.toNat
+  | .lshr, l, r => l >>> r.toNat
+  | .ashr, l, r => l.sshiftRight r.toNat
+
+/-- Restricted C23 operational semantics for 64-bit div/mod/shift operations:
+returns `.ok (evalIntUbBv64 op l r)` iff `c23IntUbOpGuard op l r = true`, otherwise `.ub`. -/
+def evalC23IntUb (op : C23IntUbOp) (l r : Word) : C23Outcome Word :=
+  if c23IntUbOpGuard op l r then .ok (evalIntUbBv64 op l r) else .ub
+
+/-- Masked 64-bit shift evaluation applying `& 63` to the shift amount before shifting. -/
+def evalC23ShiftMasked (op : C23IntUbOp) (l r : Word) : C23Outcome Word :=
+  evalC23IntUb op l (maskShift64 r)
+
+theorem signedDivGuard_iff (l r : Word) :
+    signedDivGuard l r = true ↔ r ≠ 0#64 ∧ ¬(l = int64MinWord ∧ r = negOneWord) := by
+  by_cases hr : r = 0#64 <;>
+    by_cases hm : l = int64MinWord <;>
+    by_cases hn : r = negOneWord <;>
+    simp [signedDivGuard, hr, hm, hn]
+
+theorem unsignedDivGuard_iff (r : Word) :
+    unsignedDivGuard r = true ↔ r ≠ 0#64 := by
+  by_cases hr : r = 0#64 <;> simp [unsignedDivGuard, hr]
+
+/-- A 64-bit two's-complement shift count satisfies `0 ≤ r.toInt < 64` iff `r.toNat < 64`
+(negative signed shift amounts satisfy `r.toNat ≥ 2^63 ≥ 64`). -/
+theorem shiftAmountGuard64_iff_toNat_lt_64 (r : Word) :
+    shiftAmountGuard64 r = true ↔ r.toNat < 64 := by
+  simp only [shiftAmountGuard64, decide_eq_true_eq]
+  have htoInt : r.toInt =
+      if 2 * r.toNat < 2 ^ 64 then (r.toNat : Int)
+      else (r.toNat : Int) - (2 ^ 64 : Int) :=
+    BitVec.toInt_eq_toNat_cond r
+  have hlt : r.toNat < 2 ^ 64 := r.isLt
+  rw [htoInt]
+  split <;> omega
+
+theorem maskShift64_toNat_lt_64 (r : Word) :
+    (maskShift64 r).toNat < 64 := by
+  have h : (maskShift64 r).toNat = r.toNat &&& 63 := by
+    simp [maskShift64, shiftMask63]
+  rw [h]
+  have hle : r.toNat &&& 63 ≤ 63 := Nat.and_le_right
+  omega
+
+theorem shiftAmountGuard64_maskShift64 (r : Word) :
+    shiftAmountGuard64 (maskShift64 r) = true :=
+  (shiftAmountGuard64_iff_toNat_lt_64 (maskShift64 r)).mpr (maskShift64_toNat_lt_64 r)
+
+/-- **Unified Guarded Defense Theorem**: whenever `c23IntUbOpGuard op l r = true`,
+`evalC23IntUb op l r` refines `evalIntUbBv64 op l r` with zero C23 UB. -/
+theorem c23_int_ub_guarded_refines (op : C23IntUbOp) (l r : Word)
+    (hg : c23IntUbOpGuard op l r = true) :
+    evalC23IntUb op l r = .ok (evalIntUbBv64 op l r) ∧
+    evalC23IntUb op l r ≠ .ub := by
+  simp [evalC23IntUb, hg]
+
+/-- **Signed 64-bit Division Defense**: guarded `sdiv` is UB-free and exact. -/
+theorem sdiv_guarded_ub_free (l r : Word)
+    (hr : r ≠ 0#64) (hnoov : ¬(l = int64MinWord ∧ r = negOneWord)) :
+    evalC23IntUb .sdiv l r = .ok (l.sdiv r) ∧
+    evalC23IntUb .sdiv l r ≠ .ub :=
+  c23_int_ub_guarded_refines .sdiv l r ((signedDivGuard_iff l r).mpr ⟨hr, hnoov⟩)
+
+/-- **Signed 64-bit Remainder Defense**: guarded `srem` is UB-free and exact. -/
+theorem srem_guarded_ub_free (l r : Word)
+    (hr : r ≠ 0#64) (hnoov : ¬(l = int64MinWord ∧ r = negOneWord)) :
+    evalC23IntUb .srem l r = .ok (l.srem r) ∧
+    evalC23IntUb .srem l r ≠ .ub :=
+  c23_int_ub_guarded_refines .srem l r ((signedDivGuard_iff l r).mpr ⟨hr, hnoov⟩)
+
+/-- **Unsigned 64-bit Division Defense**: nonzero `udiv` is UB-free and exact. -/
+theorem udiv_guarded_ub_free (l r : Word) (hr : r ≠ 0#64) :
+    evalC23IntUb .udiv l r = .ok (l.udiv r) ∧
+    evalC23IntUb .udiv l r ≠ .ub :=
+  c23_int_ub_guarded_refines .udiv l r ((unsignedDivGuard_iff r).mpr hr)
+
+/-- **Unsigned 64-bit Remainder Defense**: nonzero `urem` is UB-free and exact. -/
+theorem urem_guarded_ub_free (l r : Word) (hr : r ≠ 0#64) :
+    evalC23IntUb .urem l r = .ok (l.umod r) ∧
+    evalC23IntUb .urem l r ≠ .ub :=
+  c23_int_ub_guarded_refines .urem l r ((unsignedDivGuard_iff r).mpr hr)
+
+/-- **64-bit Left Shift Defense**: `shl` with `r.toNat < 64` is UB-free and exact. -/
+theorem shl_guarded_ub_free (l r : Word) (hr : r.toNat < 64) :
+    evalC23IntUb .shl l r = .ok (l <<< r.toNat) ∧
+    evalC23IntUb .shl l r ≠ .ub :=
+  c23_int_ub_guarded_refines .shl l r ((shiftAmountGuard64_iff_toNat_lt_64 r).mpr hr)
+
+/-- **64-bit Logical Right Shift Defense**: `lshr` with `r.toNat < 64` is UB-free and exact. -/
+theorem lshr_guarded_ub_free (l r : Word) (hr : r.toNat < 64) :
+    evalC23IntUb .lshr l r = .ok (l >>> r.toNat) ∧
+    evalC23IntUb .lshr l r ≠ .ub :=
+  c23_int_ub_guarded_refines .lshr l r ((shiftAmountGuard64_iff_toNat_lt_64 r).mpr hr)
+
+/-- **64-bit Arithmetic Right Shift Defense**: `ashr` with `r.toNat < 64` is UB-free and exact. -/
+theorem ashr_guarded_ub_free (l r : Word) (hr : r.toNat < 64) :
+    evalC23IntUb .ashr l r = .ok (l.sshiftRight r.toNat) ∧
+    evalC23IntUb .ashr l r ≠ .ub :=
+  c23_int_ub_guarded_refines .ashr l r ((shiftAmountGuard64_iff_toNat_lt_64 r).mpr hr)
+
+/-- **Masked 64-bit Shift Defense**: masking the shift amount with `& 63` eliminates UB for
+every shift operator (`shl`, `lshr`, `ashr`) and every 64-bit shift count `r`. -/
+theorem masked_shift_ub_free (op : C23IntUbOp) (l r : Word)
+    (hop : op = .shl ∨ op = .lshr ∨ op = .ashr) :
+    evalC23ShiftMasked op l r = .ok (evalIntUbBv64 op l (maskShift64 r)) ∧
+    evalC23ShiftMasked op l r ≠ .ub := by
+  have hg : c23IntUbOpGuard op l (maskShift64 r) = true := by
+    rcases hop with rfl | rfl | rfl <;> exact shiftAmountGuard64_maskShift64 r
+  exact c23_int_ub_guarded_refines op l (maskShift64 r) hg
+
+/-- **Counterexample Witness 5 (Unguarded Division/Modulo by Zero Triggers C23 UB)**:
+All four 64-bit division/remainder operators evaluate to `.ub` when divisor is `0#64`,
+and evaluate to `.ok ... ≠ .ub` when divisor is nonzero (`3#64`). -/
+theorem div_by_zero_c23_ub_witness :
+    evalC23IntUb .sdiv 42#64 0#64 = .ub ∧
+    evalC23IntUb .srem 42#64 0#64 = .ub ∧
+    evalC23IntUb .udiv 42#64 0#64 = .ub ∧
+    evalC23IntUb .urem 42#64 0#64 = .ub ∧
+    evalC23IntUb .sdiv 42#64 3#64 = .ok 14#64 ∧
+    evalC23IntUb .srem 42#64 3#64 = .ok 0#64 ∧
+    evalC23IntUb .udiv 42#64 3#64 = .ok 14#64 ∧
+    evalC23IntUb .urem 42#64 3#64 = .ok 0#64 := by
+  decide
+
+/-- **Counterexample Witness 6 (`INT64_MIN / -1` and `INT64_MIN % -1` Trigger C23 UB)**:
+Signed 64-bit division/remainder overflow yields `.ub` for `(INT64_MIN, -1)`, while guarded
+division/remainder with divisor `2#64` yields `.ok ... ≠ .ub`. -/
+theorem int64_min_div_neg_one_c23_ub_witness :
+    evalC23IntUb .sdiv int64MinWord negOneWord = .ub ∧
+    evalC23IntUb .srem int64MinWord negOneWord = .ub ∧
+    evalC23IntUb .sdiv int64MinWord 2#64 = .ok 0xC000000000000000#64 ∧
+    evalC23IntUb .srem int64MinWord 2#64 = .ok 0#64 := by
+  decide
+
+/-- **Counterexample Witness 7 (Out-of-Range & Negative Shifts Trigger C23 UB)**:
+Shifting by `64#64`, `65#64`, or `-1#64` (`negOneWord`) produces `.ub` for `shl`, `lshr`, and
+`ashr`; shifting by `63#64` or applying `& 63` (`evalC23ShiftMasked`) yields `.ok ... ≠ .ub`. -/
+theorem shift_oob_c23_ub_witness :
+    evalC23IntUb .shl 1#64 64#64 = .ub ∧
+    evalC23IntUb .lshr 1#64 64#64 = .ub ∧
+    evalC23IntUb .ashr 1#64 64#64 = .ub ∧
+    evalC23IntUb .shl 1#64 65#64 = .ub ∧
+    evalC23IntUb .shl 1#64 negOneWord = .ub ∧
+    evalC23IntUb .lshr 1#64 negOneWord = .ub ∧
+    evalC23IntUb .ashr 1#64 negOneWord = .ub ∧
+    evalC23IntUb .shl 1#64 63#64 = .ok int64MinWord ∧
+    evalC23ShiftMasked .shl 1#64 64#64 = .ok 1#64 ∧
+    evalC23ShiftMasked .lshr int64MinWord 64#64 = .ok int64MinWord ∧
+    evalC23ShiftMasked .ashr int64MinWord negOneWord = .ok negOneWord := by
+  decide
+
+/-- Exact bijection mapping `FCoreV2Lowering.CheckedIntOp` to `C23IntUbOp`. -/
+def toC23IntUbOp : CheckedIntOp → C23IntUbOp
+  | .sdiv => .sdiv
+  | .srem => .srem
+  | .udiv => .udiv
+  | .urem => .urem
+  | .shl => .shl
+  | .lshr => .lshr
+  | .ashr => .ashr
+
+theorem checkedIntOpGuard_eq_c23 (op : CheckedIntOp) (l r : Word) :
+    checkedIntOpGuard op l r = c23IntUbOpGuard (toC23IntUbOp op) l r := by
+  cases op <;> rfl
+
+theorem evalCheckedIntBv64_eq_c23 (op : CheckedIntOp) (l r : Word) :
+    evalCheckedIntBv64 op l r = evalIntUbBv64 (toC23IntUbOp op) l r := by
+  cases op <;> rfl
+
+/-- **Checked Lowering ↔ C23 Integer UB-Freedom Bridge**:
+Executing `lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)` traps cleanly (`none`) iff
+`evalC23IntUb (toC23IntUbOp op) vl vr = .ub`, and otherwise succeeds with the exact `BitVec 64`
+word certified by `evalC23IntUb (toC23IntUbOp op) vl vr = .ok v`. -/
+theorem lowerCheckedAssign_refines_c23_int_ub (proven : Nat → Bool) (st : V2State)
+    (stk : List Word) (dst : Nat) (op : CheckedIntOp) (lhs rhs : Expr) :
+    let vl := evalExpr st.env lhs
+    let vr := evalExpr st.env rhs
+    (evalCheckedTargetProg proven (liftState st stk)
+      (lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)) = none ↔
+      evalC23IntUb (toC23IntUbOp op) vl vr = .ub) ∧
+    (∀ v : Word,
+      evalC23IntUb (toC23IntUbOp op) vl vr = .ok v →
+      evalCheckedTargetProg proven (liftState st stk)
+        (lowerV2CheckedStmt (.checkedAssign dst op lhs rhs)) =
+        some (liftState { st with env := updEnv st.env dst v } stk)) := by
+  intro vl vr
+  have hL := lowerCheckedAssign_trap_iff_guard_fails proven st stk dst op lhs rhs
+  have hG := checkedIntOpGuard_eq_c23 op vl vr
+  have hV := evalCheckedIntBv64_eq_c23 op vl vr
+  constructor
+  · rw [hL.1, hG]
+    unfold evalC23IntUb
+    cases hg : c23IntUbOpGuard (toC23IntUbOp op) vl vr <;> simp
+  · intro v hv
+    unfold evalC23IntUb at hv
+    cases hg : c23IntUbOpGuard (toC23IntUbOp op) vl vr with
+    | false => simp [hg] at hv
+    | true =>
+      simp only [hg, ↓reduceIte, C23Outcome.ok.injEq] at hv
+      have hguard : checkedIntOpGuard op vl vr = true := by rw [hG, hg]
+      have hres := hL.2 hguard
+      rw [hV, hv] at hres
+      exact hres
+
 end FermixFormal.FCoreV2C23Bridge
