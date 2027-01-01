@@ -869,4 +869,422 @@ theorem flatten_nested_if_match_catch_anchor :
     evalTaggedCore env0 (lowerSurfToTagged e) = 77 := by
   decide
 
+/-! ## 7. Unidirectional Layered Read-Only IR Views & Consumer Pass Non-Interference (`fermix#1227`)
+
+Pure-kernel formalization of the read-only layered IR projection views mirroring
+`fcore_v2.fmx`'s `Fc2TypeView`, `Fc2FnView`, and `Fc2ExprView`:
+1. **Bounds-checked projection soundness**: `view.valid = true ↔ idx < table.length`;
+   in-bounds projections match the underlying table entry field-for-field, while out-of-bounds
+   handles fail closed with `valid = false` and sentinel fields (`-1` / `0`).
+2. **Layer isolation / non-interference**: appending or mutating downstream layers (`exprs`,
+   `fns`) never alters upstream projections (`projectTypeView`, `projectFnView`).
+3. **Monotonic append stability**: appending new entries to a table preserves all previously
+   valid handle projections verbatim.
+4. **Kernel-checked `decide` witnesses** covering valid projections, fail-closed OOB sentinels,
+   cross-layer non-interference, and monotonic append stability.
+
+Zero external dependencies, zero `sorry`, zero `native_decide`, zero custom axioms.
+-/
+
+/-- Underlying type-table entry stored in the `types` layer (`fcore_v2.fmx`). -/
+structure Fc2TypeEntry where
+  kind : Int
+  elem : Int
+  count_or_lanes : Int
+  layout : Int
+  flags : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying function-table entry stored in the `fns` layer (`fcore_v2.fmx`). -/
+structure Fc2FnEntry where
+  name_sym : Int
+  ret_type : Int
+  param_start : Int
+  param_count : Int
+  err_type : Int
+  eff_mask : Int
+  abi_flags : Int
+  deriving Repr, DecidableEq
+
+/-- Underlying expression-table entry stored in the `exprs` layer (`fcore_v2.fmx`). -/
+structure Fc2ExprEntry where
+  op : Int
+  ty : Int
+  lhs : Int
+  rhs : Int
+  aux : Int
+  flags : Int
+  fn_idx : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over a `Fc2TypeEntry` (`fcore_v2.fmx` `Fc2TypeView`). -/
+structure Fc2TypeView where
+  valid : Bool
+  id : Int
+  kind : Int
+  elem : Int
+  count_or_lanes : Int
+  layout : Int
+  flags : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over a `Fc2FnEntry` (`fcore_v2.fmx` `Fc2FnView`). -/
+structure Fc2FnView where
+  valid : Bool
+  id : Int
+  name_sym : Int
+  ret_type : Int
+  param_start : Int
+  param_count : Int
+  err_type : Int
+  eff_mask : Int
+  abi_flags : Int
+  deriving Repr, DecidableEq
+
+/-- Read-only projected view over a `Fc2ExprEntry` (`fcore_v2.fmx` `Fc2ExprView`). -/
+structure Fc2ExprView where
+  valid : Bool
+  id : Int
+  op : Int
+  ty : Int
+  lhs : Int
+  rhs : Int
+  aux : Int
+  flags : Int
+  fn_idx : Int
+  deriving Repr, DecidableEq
+
+/-- Fail-closed sentinel `Fc2TypeView` returned for out-of-bounds type handles
+(`fcore_v2.fmx` `fc2_type_view`). -/
+def invalidTypeView : Fc2TypeView :=
+  { valid := false
+    id := -1
+    kind := -1
+    elem := -1
+    count_or_lanes := -1
+    layout := -1
+    flags := 0 }
+
+/-- Fail-closed sentinel `Fc2FnView` returned for out-of-bounds function handles
+(`fcore_v2.fmx` `fc2_fn_view`). -/
+def invalidFnView : Fc2FnView :=
+  { valid := false
+    id := -1
+    name_sym := -1
+    ret_type := -1
+    param_start := -1
+    param_count := 0
+    err_type := -1
+    eff_mask := 0
+    abi_flags := 0 }
+
+/-- Fail-closed sentinel `Fc2ExprView` returned for out-of-bounds expression handles
+(`fcore_v2.fmx` `fc2_expr_view`). -/
+def invalidExprView : Fc2ExprView :=
+  { valid := false
+    id := -1
+    op := -1
+    ty := -1
+    lhs := -1
+    rhs := -1
+    aux := 0
+    flags := 0
+    fn_idx := -1 }
+
+/-- Layered unidirectional IR arena separating `types` → `fns` → `exprs`. -/
+structure LayeredIrArena where
+  types : List Fc2TypeEntry
+  fns : List Fc2FnEntry
+  exprs : List Fc2ExprEntry
+  deriving Repr, DecidableEq
+
+/-- Bounds-checked read-only projection into the `types` layer (`fc2_type_view`). -/
+def projectTypeView (arena : LayeredIrArena) (idx : Nat) : Fc2TypeView :=
+  if h : idx < arena.types.length then
+    let e := arena.types[idx]
+    { valid := true
+      id := Int.ofNat idx
+      kind := e.kind
+      elem := e.elem
+      count_or_lanes := e.count_or_lanes
+      layout := e.layout
+      flags := e.flags }
+  else
+    invalidTypeView
+
+/-- Bounds-checked read-only projection into the `fns` layer (`fc2_fn_view`). -/
+def projectFnView (arena : LayeredIrArena) (idx : Nat) : Fc2FnView :=
+  if h : idx < arena.fns.length then
+    let e := arena.fns[idx]
+    { valid := true
+      id := Int.ofNat idx
+      name_sym := e.name_sym
+      ret_type := e.ret_type
+      param_start := e.param_start
+      param_count := e.param_count
+      err_type := e.err_type
+      eff_mask := e.eff_mask
+      abi_flags := e.abi_flags }
+  else
+    invalidFnView
+
+/-- Bounds-checked read-only projection into the `exprs` layer (`fc2_expr_view`). -/
+def projectExprView (arena : LayeredIrArena) (idx : Nat) : Fc2ExprView :=
+  if h : idx < arena.exprs.length then
+    let e := arena.exprs[idx]
+    { valid := true
+      id := Int.ofNat idx
+      op := e.op
+      ty := e.ty
+      lhs := e.lhs
+      rhs := e.rhs
+      aux := e.aux
+      flags := e.flags
+      fn_idx := e.fn_idx }
+  else
+    invalidExprView
+
+/-- Append a new entry to the `types` layer without touching `fns` or `exprs`. -/
+def appendType (arena : LayeredIrArena) (entry : Fc2TypeEntry) : LayeredIrArena :=
+  { arena with types := arena.types ++ [entry] }
+
+/-- Append a new entry to the `fns` layer without touching `types` or `exprs`. -/
+def appendFn (arena : LayeredIrArena) (entry : Fc2FnEntry) : LayeredIrArena :=
+  { arena with fns := arena.fns ++ [entry] }
+
+/-- Append a new entry to the `exprs` layer without touching `types` or `fns`. -/
+def appendExpr (arena : LayeredIrArena) (entry : Fc2ExprEntry) : LayeredIrArena :=
+  { arena with exprs := arena.exprs ++ [entry] }
+
+/-! ### 7.1 Bounds-Checked Projection Soundness -/
+
+/-- `projectTypeView` is valid if and only if `idx < arena.types.length`. -/
+theorem projectTypeView_valid_iff (arena : LayeredIrArena) (idx : Nat) :
+    (projectTypeView arena idx).valid = true ↔ idx < arena.types.length := by
+  unfold projectTypeView
+  by_cases h : idx < arena.types.length
+  · simp [h]
+  · simp [h, invalidTypeView]
+
+/-- `projectFnView` is valid if and only if `idx < arena.fns.length`. -/
+theorem projectFnView_valid_iff (arena : LayeredIrArena) (idx : Nat) :
+    (projectFnView arena idx).valid = true ↔ idx < arena.fns.length := by
+  unfold projectFnView
+  by_cases h : idx < arena.fns.length
+  · simp [h]
+  · simp [h, invalidFnView]
+
+/-- `projectExprView` is valid if and only if `idx < arena.exprs.length`. -/
+theorem projectExprView_valid_iff (arena : LayeredIrArena) (idx : Nat) :
+    (projectExprView arena idx).valid = true ↔ idx < arena.exprs.length := by
+  unfold projectExprView
+  by_cases h : idx < arena.exprs.length
+  · simp [h]
+  · simp [h, invalidExprView]
+
+/-- When `idx < arena.types.length`, every projected field of `projectTypeView` matches
+the handle index and underlying table entry verbatim. -/
+theorem projectTypeView_sound_valid (arena : LayeredIrArena) (idx : Nat)
+    (h : idx < arena.types.length) :
+    let v := projectTypeView arena idx
+    let e := arena.types[idx]
+    v.valid = true ∧
+    v.id = Int.ofNat idx ∧
+    v.kind = e.kind ∧
+    v.elem = e.elem ∧
+    v.count_or_lanes = e.count_or_lanes ∧
+    v.layout = e.layout ∧
+    v.flags = e.flags := by
+  simp [projectTypeView, h]
+
+/-- When `idx < arena.fns.length`, every projected field of `projectFnView` matches
+the handle index and underlying table entry verbatim. -/
+theorem projectFnView_sound_valid (arena : LayeredIrArena) (idx : Nat)
+    (h : idx < arena.fns.length) :
+    let v := projectFnView arena idx
+    let e := arena.fns[idx]
+    v.valid = true ∧
+    v.id = Int.ofNat idx ∧
+    v.name_sym = e.name_sym ∧
+    v.ret_type = e.ret_type ∧
+    v.param_start = e.param_start ∧
+    v.param_count = e.param_count ∧
+    v.err_type = e.err_type ∧
+    v.eff_mask = e.eff_mask ∧
+    v.abi_flags = e.abi_flags := by
+  simp [projectFnView, h]
+
+/-- When `idx < arena.exprs.length`, every projected field of `projectExprView` matches
+the handle index and underlying table entry verbatim. -/
+theorem projectExprView_sound_valid (arena : LayeredIrArena) (idx : Nat)
+    (h : idx < arena.exprs.length) :
+    let v := projectExprView arena idx
+    let e := arena.exprs[idx]
+    v.valid = true ∧
+    v.id = Int.ofNat idx ∧
+    v.op = e.op ∧
+    v.ty = e.ty ∧
+    v.lhs = e.lhs ∧
+    v.rhs = e.rhs ∧
+    v.aux = e.aux ∧
+    v.flags = e.flags ∧
+    v.fn_idx = e.fn_idx := by
+  simp [projectExprView, h]
+
+/-- Out-of-bounds `projectTypeView` fails closed with `invalidTypeView` (`-1` / `0` sentinels). -/
+theorem projectTypeView_fail_closed_oob (arena : LayeredIrArena) (idx : Nat)
+    (h : ¬ idx < arena.types.length) :
+    projectTypeView arena idx = invalidTypeView := by
+  simp [projectTypeView, h]
+
+/-- Out-of-bounds `projectFnView` fails closed with `invalidFnView` (`-1` / `0` sentinels). -/
+theorem projectFnView_fail_closed_oob (arena : LayeredIrArena) (idx : Nat)
+    (h : ¬ idx < arena.fns.length) :
+    projectFnView arena idx = invalidFnView := by
+  simp [projectFnView, h]
+
+/-- Out-of-bounds `projectExprView` fails closed with `invalidExprView` (`-1` / `0` sentinels). -/
+theorem projectExprView_fail_closed_oob (arena : LayeredIrArena) (idx : Nat)
+    (h : ¬ idx < arena.exprs.length) :
+    projectExprView arena idx = invalidExprView := by
+  simp [projectExprView, h]
+
+/-! ### 7.2 Layer Isolation / Non-Interference -/
+
+/-- Mutating or replacing the `exprs` layer never alters any `projectTypeView` result. -/
+theorem typeView_non_interference_exprs (arena : LayeredIrArena) (newExprs : List Fc2ExprEntry)
+    (idx : Nat) :
+    projectTypeView { arena with exprs := newExprs } idx = projectTypeView arena idx := by
+  simp [projectTypeView]
+
+/-- Mutating or replacing the `exprs` layer never alters any `projectFnView` result. -/
+theorem fnView_non_interference_exprs (arena : LayeredIrArena) (newExprs : List Fc2ExprEntry)
+    (idx : Nat) :
+    projectFnView { arena with exprs := newExprs } idx = projectFnView arena idx := by
+  simp [projectFnView]
+
+/-- Mutating or replacing the `fns` layer never alters any `projectTypeView` result. -/
+theorem typeView_non_interference_fns (arena : LayeredIrArena) (newFns : List Fc2FnEntry)
+    (idx : Nat) :
+    projectTypeView { arena with fns := newFns } idx = projectTypeView arena idx := by
+  simp [projectTypeView]
+
+/-- Appending an expression does not alter any `projectTypeView` or `projectFnView` result. -/
+theorem appendExpr_preserves_type_and_fn_views (arena : LayeredIrArena) (e : Fc2ExprEntry)
+    (typeIdx fnIdx : Nat) :
+    projectTypeView (appendExpr arena e) typeIdx = projectTypeView arena typeIdx ∧
+    projectFnView (appendExpr arena e) fnIdx = projectFnView arena fnIdx := by
+  exact ⟨typeView_non_interference_exprs arena (arena.exprs ++ [e]) typeIdx,
+         fnView_non_interference_exprs arena (arena.exprs ++ [e]) fnIdx⟩
+
+/-- Appending a function does not alter any `projectTypeView` result. -/
+theorem appendFn_preserves_type_view (arena : LayeredIrArena) (f : Fc2FnEntry) (typeIdx : Nat) :
+    projectTypeView (appendFn arena f) typeIdx = projectTypeView arena typeIdx :=
+  typeView_non_interference_fns arena (arena.fns ++ [f]) typeIdx
+
+/-! ### 7.3 Monotonic Append Stability -/
+
+/-- Appending a new type entry preserves all previously valid `projectTypeView` projections. -/
+theorem projectTypeView_append_stable (arena : LayeredIrArena) (entry : Fc2TypeEntry)
+    (idx : Nat) (h : idx < arena.types.length) :
+    projectTypeView (appendType arena entry) idx = projectTypeView arena idx := by
+  have hApp : idx < (arena.types ++ [entry]).length := by
+    simp only [List.length_append, List.length_singleton]
+    omega
+  simp only [projectTypeView, appendType, h, hApp, ↓reduceDIte]
+  rw [List.getElem_append_left h]
+
+/-- Appending a new function entry preserves all previously valid `projectFnView` projections. -/
+theorem projectFnView_append_stable (arena : LayeredIrArena) (entry : Fc2FnEntry)
+    (idx : Nat) (h : idx < arena.fns.length) :
+    projectFnView (appendFn arena entry) idx = projectFnView arena idx := by
+  have hApp : idx < (arena.fns ++ [entry]).length := by
+    simp only [List.length_append, List.length_singleton]
+    omega
+  simp only [projectFnView, appendFn, h, hApp, ↓reduceDIte]
+  rw [List.getElem_append_left h]
+
+/-- Appending a new expression entry preserves all previously valid `projectExprView` projections. -/
+theorem projectExprView_append_stable (arena : LayeredIrArena) (entry : Fc2ExprEntry)
+    (idx : Nat) (h : idx < arena.exprs.length) :
+    projectExprView (appendExpr arena entry) idx = projectExprView arena idx := by
+  have hApp : idx < (arena.exprs ++ [entry]).length := by
+    simp only [List.length_append, List.length_singleton]
+    omega
+  simp only [projectExprView, appendExpr, h, hApp, ↓reduceDIte]
+  rw [List.getElem_append_left h]
+
+/-! ### 7.4 Kernel-Checked `decide` Witnesses -/
+
+private def sampleLayeredArena : LayeredIrArena :=
+  { types := [
+      { kind := 1, elem := -1, count_or_lanes := 0, layout := 0, flags := 0 },
+      { kind := 2, elem := 0, count_or_lanes := 4, layout := 1, flags := 1 }
+    ]
+    fns := [
+      { name_sym := 100
+        ret_type := 0
+        param_start := 0
+        param_count := 1
+        err_type := -1
+        eff_mask := 0
+        abi_flags := 0 }
+    ]
+    exprs := [
+      { op := 10, ty := 0, lhs := -1, rhs := -1, aux := 0, flags := 0, fn_idx := 0 }
+    ] }
+
+/-- Witness: in-bounds projections return `valid = true`, handle `id`, and exact table fields. -/
+theorem layered_view_valid_projection_witness :
+    projectTypeView sampleLayeredArena 1 =
+      { valid := true, id := 1, kind := 2, elem := 0, count_or_lanes := 4, layout := 1, flags := 1 } ∧
+    projectFnView sampleLayeredArena 0 =
+      { valid := true
+        id := 0
+        name_sym := 100
+        ret_type := 0
+        param_start := 0
+        param_count := 1
+        err_type := -1
+        eff_mask := 0
+        abi_flags := 0 } ∧
+    projectExprView sampleLayeredArena 0 =
+      { valid := true, id := 0, op := 10, ty := 0, lhs := -1, rhs := -1, aux := 0, flags := 0, fn_idx := 0 } := by
+  decide
+
+/-- Witness: out-of-bounds handles fail closed with `valid = false` and exact Stage-1 sentinels. -/
+theorem layered_view_oob_fail_closed_witness :
+    projectTypeView sampleLayeredArena 2 = invalidTypeView ∧
+    projectFnView sampleLayeredArena 1 = invalidFnView ∧
+    projectExprView sampleLayeredArena 1 = invalidExprView := by
+  decide
+
+/-- Witness: appending to downstream layers (`exprs`, `fns`) leaves upstream projections unchanged. -/
+theorem layered_view_non_interference_witness :
+    let eNew : Fc2ExprEntry :=
+      { op := 20, ty := 1, lhs := 0, rhs := 0, aux := 2, flags := 3, fn_idx := 0 }
+    let fNew : Fc2FnEntry :=
+      { name_sym := 200
+        ret_type := 1
+        param_start := 1
+        param_count := 2
+        err_type := 0
+        eff_mask := 1
+        abi_flags := 1 }
+    let arena1 := appendExpr sampleLayeredArena eNew
+    let arena2 := appendFn arena1 fNew
+    projectTypeView arena2 0 = projectTypeView sampleLayeredArena 0 ∧
+    projectFnView arena1 0 = projectFnView sampleLayeredArena 0 := by
+  decide
+
+/-- Witness: appending a new expression preserves previously valid expression handle projections. -/
+theorem layered_view_monotonic_append_witness :
+    let eNew : Fc2ExprEntry :=
+      { op := 20, ty := 1, lhs := 0, rhs := 0, aux := 2, flags := 3, fn_idx := 0 }
+    let arena1 := appendExpr sampleLayeredArena eNew
+    projectExprView arena1 0 = projectExprView sampleLayeredArena 0 ∧
+    (projectExprView arena1 1).valid = true := by
+  decide
+
 end FermixFormal.CoreIrLowering
+
