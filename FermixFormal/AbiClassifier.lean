@@ -3388,37 +3388,37 @@ inductive CanonicalPrimTag where
   | u8    -- 6
   | u16   -- 7
   | u32   -- 8
-  | u64   -- 9
-  | usize -- 10
-  | isize -- 11
-  | f32   -- 12
-  | f64   -- 13
-  | char  -- 14
-  | str   -- 15
-  | cstr  -- 16
+  | u64     -- 9
+  | isize   -- 10
+  | usize   -- 11
+  | f32     -- 12
+  | f64     -- 13
+  | str     -- 14
+  | closure -- 15
+  | cstr    -- 16
   deriving DecidableEq, Repr, BEq
 
 namespace CanonicalPrimTag
 
 /-- Canonical integer code (`0..16`) matching `FC2_PRIM_VOID=0 .. FC2_PRIM_CSTR=16`. -/
 def toCode : CanonicalPrimTag → Int
-  | .void  => 0
-  | .bool  => 1
-  | .i8    => 2
-  | .i16   => 3
-  | .i32   => 4
-  | .i64   => 5
-  | .u8    => 6
-  | .u16   => 7
-  | .u32   => 8
-  | .u64   => 9
-  | .usize => 10
-  | .isize => 11
-  | .f32   => 12
-  | .f64   => 13
-  | .char  => 14
-  | .str   => 15
-  | .cstr  => 16
+  | .void    => 0
+  | .bool    => 1
+  | .i8      => 2
+  | .i16     => 3
+  | .i32     => 4
+  | .i64     => 5
+  | .u8      => 6
+  | .u16     => 7
+  | .u32     => 8
+  | .u64     => 9
+  | .isize   => 10
+  | .usize   => 11
+  | .f32     => 12
+  | .f64     => 13
+  | .str     => 14
+  | .closure => 15
+  | .cstr    => 16
 
 /-- Fail-closed partial decoder from canonical integer code (`0..16`) to `CanonicalPrimTag`. -/
 def ofCode (c : Int) : Option CanonicalPrimTag :=
@@ -3433,31 +3433,31 @@ def ofCode (c : Int) : Option CanonicalPrimTag :=
   | 7  => some .u16
   | 8  => some .u32
   | 9  => some .u64
-  | 10 => some .usize
-  | 11 => some .isize
+  | 10 => some .isize
+  | 11 => some .usize
   | 12 => some .f32
   | 13 => some .f64
-  | 14 => some .char
-  | 15 => some .str
+  | 14 => some .str
+  | 15 => some .closure
   | 16 => some .cstr
   | _  => none
 
 /-- All 17 canonical primitive tags in ascending code order (`0..16`). -/
 def allTags : List CanonicalPrimTag :=
   [.void, .bool, .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64,
-   .usize, .isize, .f32, .f64, .char, .str, .cstr]
+   .isize, .usize, .f32, .f64, .str, .closure, .cstr]
 
 end CanonicalPrimTag
 
-/-- Signed integer primitive predicate (`i8`, `i16`, `i32`, `i64`, `isize`). -/
+/-- Signed integer primitive predicate (`i8`, `i16`, `i32`, `i64`, `isize`, i.e. codes `{2, 3, 4, 5, 10}`). -/
 def fc2PrimIsSigned (c : Int) : Bool :=
-  (c >= 2 && c <= 5) || c == 11
+  (c >= 2 && c <= 5) || c == 10
 
-/-- Unsigned integer primitive predicate (`u8`, `u16`, `u32`, `u64`, `usize`). -/
+/-- Unsigned integer primitive predicate (`u8`, `u16`, `u32`, `u64`, `usize`, i.e. codes `{6, 7, 8, 9, 11}`). -/
 def fc2PrimIsUnsigned (c : Int) : Bool :=
-  c >= 6 && c <= 10
+  (c >= 6 && c <= 9) || c == 11
 
-/-- Integer primitive predicate (`i8..i64`, `u8..u64`, `usize`, `isize`, i.e. codes `2..11`). -/
+/-- Integer primitive predicate (`i8..i64`, `u8..u64`, `isize`, `usize`, i.e. codes `2..11`). -/
 def fc2PrimIsInt (c : Int) : Bool :=
   c >= 2 && c <= 11
 
@@ -3473,8 +3473,8 @@ def fc2PrimIsNumeric (c : Int) : Bool :=
 def fc2PrimIsValid (c : Int) : Bool :=
   c >= 0 && c <= 16
 
-/-- Canonical bit-width for primitive codes (`usize`/`isize` modeled as 64-bit on LP64/LLP64/AAPCS64;
-`char` is 32-bit Unicode scalar; `void`/`str`/`cstr` and OOB codes return `0`). -/
+/-- Canonical bit-width for primitive codes (`isize`/`usize` modeled as 64-bit on LP64/LLP64/AAPCS64;
+`void`/`str`/`closure`/`cstr` and OOB codes return `0`). -/
 def fc2PrimBitWidth (c : Int) : Nat :=
   match c with
   | 1  => 1
@@ -3490,7 +3490,6 @@ def fc2PrimBitWidth (c : Int) : Nat :=
   | 11 => 64
   | 12 => 32
   | 13 => 64
-  | 14 => 32
   | _  => 0
 
 /-! ### Round-Trip Bijection Theorems -/
@@ -3625,14 +3624,14 @@ theorem witness_canonicalPrim_all17_roundtrip :
 
 /-- Classification witness covering all 17 canonical codes (`0..16`). -/
 theorem witness_fc2Prim_classifications_0_to_16 :
-    ((List.range 17).map Int.ofNat).filter fc2PrimIsSigned = [2, 3, 4, 5, 11] ∧
-    ((List.range 17).map Int.ofNat).filter fc2PrimIsUnsigned = [6, 7, 8, 9, 10] ∧
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsSigned = [2, 3, 4, 5, 10] ∧
+    ((List.range 17).map Int.ofNat).filter fc2PrimIsUnsigned = [6, 7, 8, 9, 11] ∧
     ((List.range 17).map Int.ofNat).filter fc2PrimIsInt = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] ∧
     ((List.range 17).map Int.ofNat).filter fc2PrimIsFloat = [12, 13] ∧
     ((List.range 17).map Int.ofNat).filter fc2PrimIsNumeric =
       [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] ∧
     ((List.range 17).map Int.ofNat).map fc2PrimBitWidth =
-      [0, 1, 8, 16, 32, 64, 8, 16, 32, 64, 64, 64, 32, 64, 32, 0, 0] := by
+      [0, 1, 8, 16, 32, 64, 8, 16, 32, 64, 64, 64, 32, 64, 0, 0, 0] := by
   decide
 
 /-- Out-of-range sentinel witness (`-1`, `17`, `99`): fail-closed to `none`, all predicates `false`,
