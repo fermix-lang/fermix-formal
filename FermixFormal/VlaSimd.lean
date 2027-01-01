@@ -677,4 +677,203 @@ theorem vsetvlU64_high_bit_witness :
     rem.toNat ≥ 2 ^ 63 ∧ vsetvlU64 rem maxVl = maxVl ∧ (vsetvlU64 rem maxVl).toNat = 16 := by
   decide
 
+/-! ## 9. General Dependent-Step Policy, Associative Reduction & `E6002` Storage Rejection (`fermix#639`) -/
+
+/-- Valid active-lane step policy returning a subtype witness `1 ≤ vl ≤ rem` for every `rem > 0`.
+Generalizes fixed `min vlen rem` to non-minimal RVV `vsetvl` policies (e.g. balanced half-split
+`vl = ⌈rem / 2⌉`). -/
+abbrev VlStepPolicy : Type :=
+  (rem : Nat) → rem > 0 → { vl : Nat // 1 ≤ vl ∧ vl ≤ rem }
+
+/-- Canonical fixed-capacity `vsetvl` step policy (`vl = min vlen rem`) for any `vlen ≥ 1`. -/
+def vsetvlStep (vlen : Nat) (h_vlen : 1 ≤ vlen) : VlStepPolicy :=
+  fun rem hr => ⟨vsetvl vlen rem, vsetvl_active_lane_bound h_vlen hr⟩
+
+/-- Balanced half-split RVV `vsetvl` policy (`vl = ⌈rem / 2⌉ = (rem + 1) / 2`), demonstrating
+non-minimal active-lane selection is also admissible. -/
+def halfSplitStep : VlStepPolicy :=
+  fun rem hr => ⟨(rem + 1) / 2, by omega, by omega⟩
+
+/-- General `FMX_TRAP_OOB` safety for any valid active-lane count `1 ≤ vl ≤ rem` where
+`rem = len - off` and `off < len`: every active lane `j < vl` satisfies `off + j < len`. -/
+theorem active_lane_in_bounds_of_vl_le {len off vl j : Nat}
+    (hoff : off < len) (hvl : 1 ≤ vl ∧ vl ≤ len - off) (hj : j < vl) :
+    off + j < len := by
+  omega
+
+/-- Strict termination progress for any dependent `VlStepPolicy`. -/
+theorem vlStep_strict_progress (step : VlStepPolicy) {rem : Nat} (hr : rem > 0) :
+    rem - (step rem hr).val < rem := by
+  have h := (step rem hr).property
+  omega
+
+/-- Chunked VLA `map` parameterized directly by a dependent `VlStepPolicy`. -/
+def vlaMap {α β : Type} (f : α → β) (step : VlStepPolicy) (xs : List α) : List β :=
+  if h : xs.length > 0 then
+    let vl := (step xs.length h).val
+    (xs.take vl).map f ++ vlaMap f step (xs.drop vl)
+  else
+    []
+termination_by xs.length
+decreasing_by
+  simp only [List.length_drop]
+  exact vlStep_strict_progress step h
+
+/-- **Abstract-Policy Vector-vs-Scalar `map` Equivalence**:
+`vlaMap f step xs = xs.map f` for *any* valid `vsetvl` policy `step` (including `vsetvlStep vlen`
+for every `vlen ≥ 1` and `halfSplitStep`). -/
+theorem vlaMap_eq_scalar {α β : Type} (f : α → β) (step : VlStepPolicy) (xs : List α) :
+    vlaMap f step xs = xs.map f := by
+  rw [vlaMap]
+  split
+  · next hpos =>
+    dsimp only
+    rw [vlaMap_eq_scalar f step (xs.drop (step xs.length hpos).val),
+      ← List.map_append, List.take_append_drop]
+  · next hnot =>
+    cases xs with
+    | nil => rfl
+    | cons _ _ => simp at hnot
+termination_by xs.length
+decreasing_by
+  simp only [List.length_drop]
+  exact vlStep_strict_progress step (by assumption)
+
+/-- Chunked VLA `foldl` parameterized directly by a dependent `VlStepPolicy`. -/
+def vlaFoldl {α β : Type} (f : β → α → β) (step : VlStepPolicy) (acc : β) (xs : List α) : β :=
+  if h : xs.length > 0 then
+    let vl := (step xs.length h).val
+    vlaFoldl f step ((xs.take vl).foldl f acc) (xs.drop vl)
+  else
+    acc
+termination_by xs.length
+decreasing_by
+  simp only [List.length_drop]
+  exact vlStep_strict_progress step h
+
+/-- **Abstract-Policy Vector-vs-Scalar `foldl` Equivalence**. -/
+theorem vlaFoldl_eq_scalar {α β : Type} (f : β → α → β) (step : VlStepPolicy)
+    (acc : β) (xs : List α) :
+    vlaFoldl f step acc xs = xs.foldl f acc := by
+  rw [vlaFoldl]
+  split
+  · next hpos =>
+    dsimp only
+    rw [vlaFoldl_eq_scalar f step ((xs.take (step xs.length hpos).val).foldl f acc)
+      (xs.drop (step xs.length hpos).val), ← List.foldl_append, List.take_append_drop]
+  · next hnot =>
+    cases xs with
+    | nil => rfl
+    | cons _ _ => simp at hnot
+termination_by xs.length
+decreasing_by
+  simp only [List.length_drop]
+  exact vlStep_strict_progress step (by assumption)
+
+/-- Chunked associative horizontal reduction: computes each `vl`-lane chunk's partial reduction
+independently from `init` and combines the chunk result with `op` into the running accumulator. -/
+def vlaReduceAssoc {α : Type} (op : α → α → α) (init : α) (step : VlStepPolicy)
+    (acc : α) (xs : List α) : α :=
+  if h : xs.length > 0 then
+    let vl := (step xs.length h).val
+    let chunk := (xs.take vl).foldl op init
+    vlaReduceAssoc op init step (op acc chunk) (xs.drop vl)
+  else
+    acc
+termination_by xs.length
+decreasing_by
+  simp only [List.length_drop]
+  exact vlStep_strict_progress step h
+
+/-- **Width-Independent Associative Reduction Equivalence**:
+For any associative binary operator `op` with two-sided identity `init`, horizontal chunked
+reduction matches scalar `List.foldl op acc xs` for *every* valid `vsetvl` policy `step`. -/
+theorem vlaReduceAssoc_eq_foldl {α : Type} (op : α → α → α) (init : α)
+    (h_assoc : ∀ a b c, op (op a b) c = op a (op b c))
+    (h_left_id : ∀ a, op init a = a)
+    (h_right_id : ∀ a, op a init = a)
+    (step : VlStepPolicy) (acc : α) (xs : List α) :
+    vlaReduceAssoc op init step acc xs = xs.foldl op acc := by
+  have shift : ∀ (ys : List α) (a : α), ys.foldl op a = op a (ys.foldl op init) := by
+    intro ys
+    induction ys with
+    | nil => intro a; simp [h_right_id]
+    | cons y ys ih =>
+      intro a
+      simp only [List.foldl_cons]
+      rw [ih (op a y), ih (op init y), h_left_id, h_assoc]
+  rw [vlaReduceAssoc]
+  split
+  · next hpos =>
+    dsimp only
+    rw [vlaReduceAssoc_eq_foldl op init h_assoc h_left_id h_right_id step
+      (op acc ((xs.take (step xs.length hpos).val).foldl op init))
+      (xs.drop (step xs.length hpos).val)]
+    rw [← shift (xs.take (step xs.length hpos).val) acc,
+      ← List.foldl_append, List.take_append_drop]
+  · next hnot =>
+    cases xs with
+    | nil => rfl
+    | cons _ _ => simp at hnot
+termination_by xs.length
+decreasing_by
+  simp only [List.length_drop]
+  exact vlStep_strict_progress step (by assumption)
+
+/-- **Width-Independent `Nat` Sum Reduction** across any two valid `vsetvl` policies. -/
+theorem vlaNatSum_eq_foldl (step : VlStepPolicy) (xs : List Nat) :
+    vlaReduceAssoc (· + ·) 0 step 0 xs = xs.foldl (· + ·) 0 :=
+  vlaReduceAssoc_eq_foldl (· + ·) 0 Nat.add_assoc Nat.zero_add Nat.add_zero step 0 xs
+
+/-- **Width-Independent `Nat` Dot Product** via `List.zipWith (· * ·)` and `vlaReduceAssoc`. -/
+theorem vlaDotNat_width_independent (s1 s2 : VlStepPolicy) (xs ys : List Nat) :
+    vlaReduceAssoc (· + ·) 0 s1 0 (List.zipWith (· * ·) xs ys) =
+    vlaReduceAssoc (· + ·) 0 s2 0 (List.zipWith (· * ·) xs ys) := by
+  rw [vlaNatSum_eq_foldl, vlaNatSum_eq_foldl]
+
+/-- **Width-Independent `Int` Sum Reduction** across any two valid `vsetvl` policies. -/
+theorem vlaIntSum_eq_foldl (step : VlStepPolicy) (xs : List Int) :
+    vlaReduceAssoc (· + ·) 0 step 0 xs = xs.foldl (· + ·) 0 :=
+  vlaReduceAssoc_eq_foldl (· + ·) 0 Int.add_assoc Int.zero_add Int.add_zero step 0 xs
+
+/-- Kernel-checked `decide` witness verifying balanced `halfSplitStep` matches `vsetvlStep 4`
+and scalar `List.map` on a 7-element list. -/
+theorem vla_halfSplit_vs_fixed_witness :
+    let xs : List Nat := [1, 2, 3, 4, 5, 6, 7]
+    let f : Nat → Nat := fun x => x * 3 + 1
+    vlaMap f halfSplitStep xs = xs.map f ∧
+    vlaMap f (vsetvlStep 4 (by decide)) xs = xs.map f :=
+  ⟨vlaMap_eq_scalar _ _ _, vlaMap_eq_scalar _ _ _⟩
+
+/-! ### Sizeless VLA Storage Context Rejection Witness (`E6002`) -/
+
+/-- Storage / ABI contexts where a sizeless VLA vector type may appear. -/
+inductive SimdStorageContext where
+  | registerOnly
+  | structField
+  | sizeofQuery
+  | cAbiBoundary
+  | fmx1Boundary
+  deriving DecidableEq, Repr
+
+/-- Sizeless VLA types are permitted *only* in register-only contexts; all sized-layout
+and ABI-boundary contexts are rejected (`E6002`). -/
+def vlaAllowed : SimdStorageContext → Bool
+  | .registerOnly => true
+  | .structField => false
+  | .sizeofQuery => false
+  | .cAbiBoundary => false
+  | .fmx1Boundary => false
+
+/-- **`E6002` Sizeless Storage Rejection Witness**:
+`vlaAllowed ctx = true` if and only if `ctx = .registerOnly`. -/
+theorem vlaAllowed_eq_true_iff (ctx : SimdStorageContext) :
+    vlaAllowed ctx = true ↔ ctx = .registerOnly := by
+  cases ctx <;> decide
+
+/-- Every non-register-only context is deterministically rejected (`vlaAllowed ctx = false`). -/
+theorem vlaRejected_of_ne_registerOnly {ctx : SimdStorageContext}
+    (hne : ctx ≠ .registerOnly) : vlaAllowed ctx = false := by
+  cases ctx <;> simp_all [vlaAllowed]
+
 end FermixFormal.VlaSimd
