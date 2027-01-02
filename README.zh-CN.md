@@ -2,7 +2,7 @@
 
 # Fermix Formal — Fermix 内存安全 Lean 4 形式化元理论
 
-> **说明** *（最后同步基线：`432453f`）*：本仓库正在快速演化中，一切以源码为准。
+> **说明** *（最后同步基线：`b0ca336`）*：本仓库正在快速演化中，一切以源码为准。
 
 [![Secret and layout gate](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml)
 [![Lean 4 CI](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml)
@@ -26,7 +26,7 @@ lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```
 
-## 模块地图（48 个模块 · 1446 条定理（1278 公有 / 168 私有辅助）· 1167 个定义 · 1253 条 `#print axioms` · `Lean v4.36.0` · 零 `sorry`）
+## 模块地图（48 个模块 · 1702 条定理（1518 公有 / 184 私有辅助）· 1457 个定义/缩写 · `AuditEnv.lean` · `Lean v4.36.0` · 零 `sorry`）
 
 | 模块 | 支柱与核心范围 |
 | :--- | :--- |
@@ -88,7 +88,7 @@ lake exe fmx-tv --self-test
 - **契约与模式**：[docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md) · [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md)。
 - **路线图与决策**：[docs/ROADMAP.zh-CN.md](docs/ROADMAP.zh-CN.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/DECISIONS.md](docs/DECISIONS.md)。
 - **学术引用**：[CITATION.cff](CITATION.cff) · [.zenodo.json](.zenodo.json)。
-- **SSOT 检查**：[scripts/check_no_secrets.py](scripts/check_no_secrets.py) · [scripts/verify_ssot.py](scripts/verify_ssot.py)。
+- **SSOT 与契约检查**：[scripts/check_no_secrets.py](scripts/check_no_secrets.py) · [scripts/verify_ssot.py](scripts/verify_ssot.py) · [scripts/verify_ir_contract_sync.py](scripts/verify_ir_contract_sync.py) · [scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py)。
 
 ## 开源协议与商标
 
