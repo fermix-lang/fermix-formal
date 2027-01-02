@@ -140,14 +140,37 @@ class ParsingTests(unittest.TestCase):
                 ["match x { A.One => { return 1; }, A.Two | A.Three => { return 2; } }"]
             )
 
-    def test_match_rejects_nested_brace_in_arm_body(self) -> None:
-        with self.assertRaises(ValueError):
-            extractor.translate_block_to_lean(
-                ["match x { A.One => { if c { return 1; } return 2; } }"]
-            )
+    def test_match_supports_nested_braces_in_arm_body(self) -> None:
+        stmts = extractor.split_top_stmts(
+            "match x { "
+            "A.One => { if c { return 1; } return 2; }, "
+            "A.Two => { match y { B.X => { return 3; }, B.Y => { return 4; } } }, "
+            "_ => { return 0; } "
+            "}"
+        )
+        lean = extractor.translate_block_to_lean(stmts, indent=0)
+        self.assertEqual(
+            lean,
+            "match x with\n"
+            "| A.One =>\n"
+            "    if c then\n"
+            "      1\n"
+            "    else\n"
+            "      2\n"
+            "| A.Two =>\n"
+            "    match y with\n"
+            "    | B.X =>\n"
+            "        3\n"
+            "    | B.Y =>\n"
+            "        4\n"
+            "| _ =>\n"
+            "    0",
+        )
 
-    def test_match_rejects_unmatched_brace_and_trailing_garbage(self) -> None:
+    def test_match_rejects_unmatched_nested_brace_and_trailing_garbage(self) -> None:
         for stmt in (
+            "match x { A.One => { if c { return 1; } }",
+            "match x { A.One => { if c { return 1; } } } }",
             "match x { A.One => { return 1; } trailing }",
             "match x { A.One => { return 1; } } }",
             "match x { A.One => { return 1; }",
