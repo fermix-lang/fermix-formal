@@ -224,16 +224,17 @@ def translate_block_to_lean(stmts, indent: int = 2) -> str:
                 raise ValueError(f"Match arm {pat!r} must have a braced body in extractor")
             body_start = pos + 1
             pos = body_start
+            depth = 1
             close_idx = -1
             while pos < n:
                 ch = arms_raw[pos]
                 if ch == "{":
-                    raise ValueError(
-                        f"Nested brace in match arm {pat!r} body is unsupported in extractor"
-                    )
-                if ch == "}":
-                    close_idx = pos
-                    break
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = pos
+                        break
                 pos += 1
             if close_idx < 0:
                 raise ValueError(f"Unmatched '{{' in match arm {pat!r} body in extractor")
