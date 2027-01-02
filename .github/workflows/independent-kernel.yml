@@ -7,13 +7,12 @@ name: Independent kernel (nanoda)
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
     types: [ labeled ]
   schedule:
-    - cron: '0 3 * * 1'
+    - cron: '0 3 * * *'
 
 permissions:
   contents: read
