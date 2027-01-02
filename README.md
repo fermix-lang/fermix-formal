@@ -2,7 +2,7 @@
 
 # Fermix Formal — Lean 4 Memory Safety Metatheory
 
-> **Note** *(last synced at commit `432453f`)*: This repository evolves rapidly; source code is the source of truth.
+> **Note** *(last synced at commit `b0ca336`)*: This repository evolves rapidly; source code is the source of truth.
 
 [![Secret and layout gate](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/guards.yml)
 [![Lean 4 CI](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml/badge.svg)](https://github.com/fermix-lang/fermix-formal/actions/workflows/lean_build.yml)
@@ -26,7 +26,7 @@ lake env leanchecker FermixFormalCore
 lake exe fmx-tv --self-test
 ```
 
-## Module Map (48 modules · 1446 theorems — 1278 public / 168 private helpers · 1167 defs · 1253 `#print axioms` · `Lean v4.36.0` · zero `sorry`)
+## Module Map (48 modules · 1702 theorems — 1518 public / 184 private helpers · 1457 defs/abbrevs · `AuditEnv.lean` · `Lean v4.36.0` · zero `sorry`)
 
 | Module | Pillar & Key Scope |
 | :--- | :--- |
@@ -88,7 +88,7 @@ lake exe fmx-tv --self-test
 - **Contracts & schemas**: [docs/EMIT_LEAN_CONTRACT.md](docs/EMIT_LEAN_CONTRACT.md) · [docs/TRANSLATION_VALIDATION_SCHEMA.md](docs/TRANSLATION_VALIDATION_SCHEMA.md).
 - **Roadmap & decisions**: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/ROADMAP.zh-CN.md](docs/ROADMAP.zh-CN.md) · [docs/DECISIONS.md](docs/DECISIONS.md).
 - **Citation**: [CITATION.cff](CITATION.cff) · [.zenodo.json](.zenodo.json).
-- **SSOT checks**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py) · [scripts/verify_ssot.py](scripts/verify_ssot.py).
+- **SSOT & contract checks**: [scripts/check_no_secrets.py](scripts/check_no_secrets.py) · [scripts/verify_ssot.py](scripts/verify_ssot.py) · [scripts/verify_ir_contract_sync.py](scripts/verify_ir_contract_sync.py) · [scripts/verify_emitted_lean.py](scripts/verify_emitted_lean.py).
 
 ## License & Trademark
 
