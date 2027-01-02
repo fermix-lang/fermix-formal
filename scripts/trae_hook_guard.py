@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -444,25 +445,83 @@ def _extract_git_subcommand(tokens: list[str]) -> tuple[str, list[str]] | None:
     """Return (subcommand, remaining_args) if tokens invoke git."""
     if not tokens:
         return None
+    cur_tokens = list(tokens)
     idx = 0
-    while idx < len(tokens) and "=" in tokens[idx] and not tokens[idx].startswith("-"):
+    env_value_opts = {"-u", "--unset", "-C", "--chdir"}
+    while idx < len(cur_tokens):
+        while (
+            idx < len(cur_tokens)
+            and "=" in cur_tokens[idx]
+            and not cur_tokens[idx].startswith("-")
+        ):
+            idx += 1
+        if idx >= len(cur_tokens):
+            return None
+        if os.path.basename(cur_tokens[idx]) != "env":
+            break
         idx += 1
-    if idx >= len(tokens):
+        restarted = False
+        while idx < len(cur_tokens):
+            tok = cur_tokens[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok in env_value_opts:
+                idx += 2
+                continue
+            if tok in {"-S", "--split-string"}:
+                if idx + 1 >= len(cur_tokens):
+                    return None
+                raw_split = cur_tokens[idx + 1]
+                try:
+                    split_toks = shlex.split(raw_split)
+                except ValueError:
+                    split_toks = raw_split.split()
+                cur_tokens = split_toks + cur_tokens[idx + 2 :]
+                idx = 0
+                restarted = True
+                break
+            if tok.startswith("--split-string="):
+                raw_split = tok.split("=", 1)[1]
+                try:
+                    split_toks = shlex.split(raw_split)
+                except ValueError:
+                    split_toks = raw_split.split()
+                cur_tokens = split_toks + cur_tokens[idx + 1 :]
+                idx = 0
+                restarted = True
+                break
+            if tok.startswith(("--unset=", "--chdir=")):
+                idx += 1
+                continue
+            if tok.startswith(("-u", "-C")) and len(tok) > 2:
+                idx += 1
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            if "=" in tok:
+                idx += 1
+                continue
+            break
+        if restarted:
+            continue
+    if idx >= len(cur_tokens):
         return None
-    exe = os.path.basename(tokens[idx])
+    exe = os.path.basename(cur_tokens[idx])
     if exe != "git":
         return None
     idx += 1
     opts_with_value = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
-    while idx < len(tokens):
-        tok = tokens[idx]
+    while idx < len(cur_tokens):
+        tok = cur_tokens[idx]
         if tok in opts_with_value:
             idx += 2
             continue
         if tok.startswith("-"):
             idx += 1
             continue
-        return tok, tokens[idx + 1 :]
+        return tok, cur_tokens[idx + 1 :]
     return None
 
 
@@ -562,26 +621,45 @@ def check_shell_command(
             return "Blocked `git reset --hard` on control-plane repository."
 
         if subcmd == "push":
-            for arg in args:
-                if arg in {"-f", "--force", "--force-with-lease"} or arg.startswith(
-                    "--force-with-lease="
-                ):
-                    return f"Blocked force push (`{arg}`) on control-plane repository."
             positional: list[str] = []
             skip_next = False
-            push_value_flags = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
+            parsing_flags = True
+            push_value_flags = {
+                "-o",
+                "--push-option",
+                "--receive-pack",
+                "--exec",
+                "--repo",
+                "-c",
+            }
             for arg in args:
                 if skip_next:
                     skip_next = False
                     continue
-                if arg in push_value_flags:
+                if parsing_flags and arg == "--":
+                    parsing_flags = False
+                    continue
+                if parsing_flags and arg in push_value_flags:
                     skip_next = True
                     continue
-                if arg.startswith("-"):
+                if parsing_flags and arg.startswith("-"):
+                    if (
+                        arg in {"--force", "--force-with-lease", "--force-if-includes"}
+                        or arg.startswith("--force-with-lease=")
+                    ):
+                        return f"Blocked force push (`{arg}`) on control-plane repository."
+                    if arg.startswith("--"):
+                        continue
+                    if arg.startswith(("-o", "-c")) and len(arg) > 2:
+                        continue
+                    if "f" in arg[1:]:
+                        return f"Blocked force push (`{arg}`) on control-plane repository."
                     continue
                 positional.append(arg)
             # Check refspecs (either `git push origin main` or `git push main`)
             for ref in positional:
+                if ref.startswith("+"):
+                    return f"Blocked force push refspec (`{ref}`) on control-plane repository."
                 if _is_protected_branch_refspec(ref, active_policy.protected_branches):
                     return (
                         f"Blocked direct push to protected branch (`{ref}`). "
@@ -602,9 +680,10 @@ def _normalize_repo_relative_path(raw_path: str, repo_root: Path) -> str:
             return rel
         except ValueError:
             return candidate
-    while candidate.startswith("./"):
-        candidate = candidate[2:]
-    return candidate
+    normalized = posixpath.normpath(candidate)
+    if normalized == ".":
+        return ""
+    return normalized
 
 
 def check_file_path(
@@ -617,6 +696,8 @@ def check_file_path(
     rel = _normalize_repo_relative_path(raw_path, repo_root)
     if not rel:
         return None
+    if rel == ".." or rel.startswith("../"):
+        return f"Blocked path traversal outside repository root: `{rel}`."
     active_policy = policy if policy is not None else DEFAULT_POLICY
 
     for exemption in active_policy.protected_exemptions:

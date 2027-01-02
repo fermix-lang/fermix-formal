@@ -176,6 +176,104 @@ class TraeHookContractTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TRAE_HOOK_SKIP_LOCAL_GATE": "1"}, clear=False):
             self.assertEqual(guard.run_local_gate(ROOT, policy=policy), [])
 
+    def test_d4_path_traversal_and_repo_root_escape(self) -> None:
+        policy = guard.load_policy(repo_root=ROOT)
+        blocked_paths = (
+            "a/../lakefile.lean",
+            "a/../scripts/trae_hook_guard.py",
+            "a/../.trae/hooks.json",
+            "a/../TODO.md",
+            "a/../todo.md",
+            "a/b/../../TODO.md",
+            "./a/../lakefile.lean",
+            r"a\..\lakefile.lean",
+            "..",
+            "../secret.txt",
+            "a/../../outside.lean",
+            r"a\..\..\outside.lean",
+        )
+        for raw_path in blocked_paths:
+            with self.subTest(blocked_path=raw_path):
+                res = guard.handle_pre_tool_use(
+                    {"tool_name": "Write", "tool_input": {"file_path": raw_path}},
+                    repo_root=ROOT,
+                    policy=policy,
+                )
+                self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        allowed_paths = (
+            "src/foo.lean",
+            "docs/a/../notes.md",
+            "./docs/a/../notes.md",
+        )
+        for raw_path in allowed_paths:
+            with self.subTest(allowed_path=raw_path):
+                self.assertEqual(
+                    guard.handle_pre_tool_use(
+                        {"tool_name": "Write", "tool_input": {"file_path": raw_path}},
+                        repo_root=ROOT,
+                        policy=policy,
+                    ),
+                    {},
+                )
+
+    def test_d5_env_wrapper_and_force_push_bypasses(self) -> None:
+        policy = guard.load_policy(repo_root=ROOT)
+        blocked_commands = (
+            "env git push --force origin feat",
+            "/usr/bin/env FOO=bar git push --force origin feat",
+            "env -i git push --force origin feat",
+            "env -0 git push origin main",
+            "env --ignore-environment git push origin main",
+            "env -u FOO git push -f origin feat",
+            "env --unset=FOO git push -f origin feat",
+            "env -C /tmp git push -f origin feat",
+            "env --chdir=/tmp git push -f origin feat",
+            "env -S 'git push --force origin feat'",
+            "env -- git push --force origin feat",
+            "env FOO=1 env -i -- git reset --hard HEAD",
+            "git push -uf origin feat",
+            "git push -fu origin feat",
+            "git push -nf origin feat",
+            "git push --force-if-includes origin feat",
+            "git push origin +feat",
+            "git push origin +src:dst",
+            "git push -- origin +main",
+            "git push -- origin +feat",
+            "git push -o +foo origin main",
+        )
+        for cmd in blocked_commands:
+            with self.subTest(blocked_cmd=cmd):
+                res = guard.handle_pre_tool_use(
+                    {"tool_name": "Bash", "tool_input": {"command": cmd}},
+                    repo_root=ROOT,
+                    policy=policy,
+                )
+                self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        allowed_commands = (
+            "git push origin feat",
+            "git push -u origin feat",
+            "git push origin feat+1",
+            "git push -o +foo origin feat",
+            "git push -o -f origin feat",
+            "git push -c core.editor=true origin feat",
+            "git push --push-option +foo origin feat",
+            'git commit -m "a+b"',
+            "env FOO=bar git status",
+            "env -i -- git status -s",
+        )
+        for cmd in allowed_commands:
+            with self.subTest(allowed_cmd=cmd):
+                self.assertEqual(
+                    guard.handle_pre_tool_use(
+                        {"tool_name": "Bash", "tool_input": {"command": cmd}},
+                        repo_root=ROOT,
+                        policy=policy,
+                    ),
+                    {},
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
