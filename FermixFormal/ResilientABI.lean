@@ -1404,7 +1404,7 @@ def FMX_TRAP_RANGE_FPGA_END    : Nat := 0x03FF
 def FMX_TRAP_RANGE_EXP_BASE    : Nat := 0x8000
 def FMX_TRAP_RANGE_EXP_END     : Nat := 0xFFFF
 
-/-- Validator status codes matching `runtime/fermix_abi.h` (`0` .. `-8`). -/
+/-- Validator status codes matching `runtime/fermix_abi.h` (`0` .. `-9`). -/
 def FMX_ABI_OK                  : Int := 0
 def FMX_ABI_ERR_NULL            : Int := -1
 def FMX_ABI_ERR_SIZE            : Int := -2
@@ -1414,6 +1414,7 @@ def FMX_ABI_ERR_TOO_MANY_NODES  : Int := -5
 def FMX_ABI_ERR_CYCLE           : Int := -6
 def FMX_ABI_ERR_DUPLICATE_ID    : Int := -7
 def FMX_ABI_ERR_UNKNOWN_CRIT    : Int := -8
+def FMX_ABI_ERR_ALIGN           : Int := -9
 
 /-! ### Bounded `FmxExtHeader` Extension Chain Model -/
 
